@@ -13296,20 +13296,24 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.delete_ereceipt_account(int(body.get("account_id") or 0)))
                 elif path == "/api/expenses/ereceipts/sync":
                     aid_raw = body.get("account_id")
+                    raw_days = body.get("days")
+                    eff_days = int(raw_days) if raw_days is not None and str(raw_days).strip() != "" else 90
+                    raw_mp = body.get("max_pages")
+                    eff_mp = int(raw_mp) if raw_mp is not None and str(raw_mp).strip() != "" and int(raw_mp) > 0 else None
                     if aid_raw not in (None, "", 0, "0"):
                         self._send_json(
                             ctx.ext.sync_ereceipt_account(
                                 int(aid_raw),
-                                max_pages=int(body.get("max_pages") or 3),
-                                days=int(body.get("days") or 90),
+                                max_pages=eff_mp,
+                                days=eff_days,
                             )
                         )
                     else:
                         self._send_json(
                             ctx.ext.sync_all_ereceipt_accounts(
                                 force=bool(body.get("force", True)),
-                                max_pages=int(body.get("max_pages") or 2),
-                                days=int(body.get("days") or 60),
+                                max_pages=eff_mp,
+                                days=eff_days,
                             )
                         )
                 elif path == "/api/expenses/ereceipts/import":

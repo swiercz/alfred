@@ -2121,20 +2121,29 @@
       const erSync = t.closest("[data-er-sync]");
       if (erSync) {
         const aid = Number(erSync.dataset.erSync);
+        const selDaysEl = $("#er-sync-days");
+        const syncDays = selDaysEl ? Number(selDaysEl.value) : 90;
+        const rangeLbl = selDaysEl?.selectedOptions?.[0]?.textContent?.trim() || `${syncDays} dni`;
+        const box = $("#ereceipts-sync-banner");
         erSync.disabled = true;
+        if (box) box.innerHTML = `<div class="muted-note">⏳ Synchronizuję konto #${aid} (${esc(rangeLbl)})… Możesz śledzić postęp lub zatrzymać zadanie w zasobniku ⚙️ w górnym pasku.</div>`;
         try {
           const r = await apiJson("/api/expenses/ereceipts/sync", {
             method: "POST",
-            body: JSON.stringify({ account_id: aid, max_pages: 3, days: 90 }),
+            body: JSON.stringify({ account_id: aid, days: syncDays }),
           });
           if (r.skipped) {
             showToast(`⏳ ${r.error || "Synchronizacja już trwa"}`, true);
+            if (box) box.innerHTML = `<div class="alert alert-warn">⏳ ${esc(r.error || "Synchronizacja już trwa")}</div>`;
           } else {
+            const spanNote = r.oldest_new_date ? ` • nowe od ${esc(r.oldest_new_date)}` : "";
             showToast(`✅ Zsynchronizowano: nowych ${r.saved_new || 0}, duplikatów ${r.skipped_duplicate || 0}`);
+            if (box) box.innerHTML = `<div class="alert alert-ok">✅ <strong>${esc(r.label || "Konto")}</strong> (${esc(rangeLbl)}): nowych e-paragonów <strong>${r.saved_new || 0}</strong>, pominiętych duplikatów: <strong>${r.skipped_duplicate || 0}</strong>${spanNote}.</div>`;
           }
           await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
         } catch (err) {
           showToast(err.message, true);
+          if (box) box.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
           await loadEReceiptsPanel();
         } finally {
           erSync.disabled = false;
@@ -2173,17 +2182,20 @@
     $("#btn-ereceipts-sync-all")?.addEventListener("click", async () => {
       const btn = $("#btn-ereceipts-sync-all");
       const box = $("#ereceipts-sync-banner");
+      const selDaysEl = $("#er-sync-days");
+      const syncDays = selDaysEl ? Number(selDaysEl.value) : 90;
+      const rangeLbl = selDaysEl?.selectedOptions?.[0]?.textContent?.trim() || `${syncDays} dni`;
       if (btn) btn.disabled = true;
-      if (box) box.innerHTML = '<div class="muted-note">⏳ Synchronizuję wszystkie aktywne konta Lidl Plus i Moja Biedronka…</div>';
+      if (box) box.innerHTML = `<div class="muted-note">⏳ Synchronizuję wszystkie aktywne konta Lidl Plus i Moja Biedronka (${esc(rangeLbl)})…</div>`;
       try {
         const r = await apiJson("/api/expenses/ereceipts/sync", {
           method: "POST",
-          body: JSON.stringify({ force: true, max_pages: 2, days: 60 }),
+          body: JSON.stringify({ force: true, days: syncDays }),
         });
         if (r.skipped) {
           if (box) box.innerHTML = `<div class="alert alert-warn">⏳ ${esc(r.message || "Synchronizacja już trwa.")}</div>`;
         } else {
-          if (box) box.innerHTML = `<div class="alert alert-ok">✅ Zsynchronizowano kont: <strong>${r.synced_accounts || 0}</strong> • nowych e-paragonów: <strong>${r.saved_new || 0}</strong>.</div>`;
+          if (box) box.innerHTML = `<div class="alert alert-ok">✅ Zsynchronizowano kont: <strong>${r.synced_accounts || 0}</strong> (${esc(rangeLbl)}) • nowych e-paragonów: <strong>${r.saved_new || 0}</strong> • pominiętych duplikatów: <strong>${r.skipped_duplicate || 0}</strong>.</div>`;
           showToast(`✅ Pobrano ${r.saved_new || 0} nowych e-paragonów`);
         }
         await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);

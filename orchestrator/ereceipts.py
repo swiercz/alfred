@@ -466,14 +466,26 @@ class LidlPlusClient:
             "User-Agent": f"LidlPlus/{self.app_version} (Android)",
         }
 
-    def list_tickets(self, access_token: str, *, max_pages: int = 3) -> list[dict[str, Any]]:
-        """List recent ticket summaries across pages (tries v2 then v1 fallback)."""
+    def list_tickets(
+        self,
+        access_token: str,
+        *,
+        max_pages: int = 3,
+        cutoff_date: dt.date | None = None,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> list[dict[str, Any]]:
+        """List ticket summaries across pages (tries v2 then v1 fallback), stopping early past `cutoff_date`."""
+        from .job_tracker import check_current_job_cancelled  # noqa: PLC0415
+
         hdrs = self._headers(access_token)
         out: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
-        pages = max(1, min(10, int(max_pages or 3)))
+        pages = max(1, min(200, int(max_pages or 3)))
 
         for page in range(1, pages + 1):
+            check_current_job_cancelled()
+            if page > 3:
+                time.sleep(0.15)
             candidates = (
                 f"{self.tickets_base}/api/v2/{self.country}/tickets?pageNumber={page}&onlyFavorite=false",
                 f"{self.tickets_base}/api/v1/{self.country}/list/{page}",
@@ -503,15 +515,31 @@ class LidlPlusClient:
             if not isinstance(rows, list) or not rows:
                 break
             added_here = 0
+            page_dates: list[dt.date] = []
             for r in rows:
                 if not isinstance(r, dict):
                     continue
+                if r.get("date") or r.get("purchaseDate"):
+                    pd_row, _ = _parse_receipt_date(r.get("date") or r.get("purchaseDate"))
+                    page_dates.append(pd_row)
                 tid = str(r.get("id") or r.get("ticketId") or "").strip()
                 if tid and tid not in seen_ids:
                     seen_ids.add(tid)
                     out.append(r)
                     added_here += 1
+            if progress_cb:
+                progress_cb(
+                    {
+                        "stage": "Skanowanie stron Lidl Plus",
+                        "done": page,
+                        "total": pages if pages <= 15 else 0,
+                        "unit": "stron",
+                        "detail": f"Lidl Plus: strona {page} • znaleziono {len(out)} paragonów…",
+                    }
+                )
             if added_here == 0:
+                break
+            if cutoff_date is not None and page_dates and max(page_dates) < cutoff_date:
                 break
         return out
 
@@ -1104,7 +1132,16 @@ class BiedronkaClient:
         data, _ = self._get_json(f"{self.api_base}/users/me/?refresh=false", access_token)
         return data if isinstance(data, dict) else {}
 
-    def list_receipts(self, access_token: str, *, max_pages: int = 3) -> list[dict[str, Any]]:
+    def list_receipts(
+        self,
+        access_token: str,
+        *,
+        max_pages: int = 3,
+        cutoff_date: dt.date | None = None,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> list[dict[str, Any]]:
+        from .job_tracker import check_current_job_cancelled  # noqa: PLC0415
+
         paths = (self.receipts_path,) if self.receipts_path else self.DEFAULT_LIST_PATHS
         last_err: Exception | None = None
         for pth in paths:
@@ -1112,8 +1149,11 @@ class BiedronkaClient:
             try:
                 out: list[dict[str, Any]] = []
                 seen_ids: set[str] = set()
-                max_p = max(1, min(10, int(max_pages or 3)))
+                max_p = max(1, min(200, int(max_pages or 3)))
                 for page in range(1, max_p + 1):
+                    check_current_job_cancelled()
+                    if page > 3:
+                        time.sleep(0.15)
                     sep = "&" if "?" in base_url else "?"
                     url = f"{base_url}{sep}page={page}"
                     data, _ = self._get_json(url, access_token)
@@ -1136,9 +1176,14 @@ class BiedronkaClient:
                     if not rows:
                         break
                     added = 0
+                    page_dates: list[dt.date] = []
                     for r in rows:
                         if not isinstance(r, dict):
                             continue
+                        raw_d = r.get("date") or r.get("purchaseDate") or r.get("dataZakupu")
+                        if raw_d:
+                            pd_row, _ = _parse_receipt_date(raw_d)
+                            page_dates.append(pd_row)
                         rid = str(r.get("id") or r.get("transactionId") or r.get("receiptId") or "").strip()
                         if rid:
                             if rid in seen_ids:
@@ -1147,7 +1192,19 @@ class BiedronkaClient:
                         out.append(r)
                         added += 1
                     page_cnt = int(data.get("page_count") or 0) if isinstance(data, dict) else 0
+                    if progress_cb:
+                        progress_cb(
+                            {
+                                "stage": "Skanowanie stron Moja Biedronka",
+                                "done": page,
+                                "total": page_cnt if page_cnt > 0 else (max_p if max_p <= 15 else 0),
+                                "unit": "stron",
+                                "detail": f"Moja Biedronka: strona {page}{f'/{page_cnt}' if page_cnt > 0 else ''} • znaleziono {len(out)} transakcji…",
+                            }
+                        )
                     if added == 0 or (page_cnt > 0 and page >= page_cnt):
+                        break
+                    if cutoff_date is not None and page_dates and max(page_dates) < cutoff_date:
                         break
                 return out
             except EReceiptAuthError:
@@ -1681,7 +1738,8 @@ class ImapEReceiptClient:
             raise EReceiptAuthError("Uzupełnij dane serwera IMAP (host, login, hasło aplikacji)")
         prov = provider.strip().lower()
         keywords = ("lidl", "lidlplus") if prov == "lidl" else ("biedronka", "eparagon", "e-paragon", "jeronimo")
-        since_str = (dt.date.today() - dt.timedelta(days=max(1, min(365, int(days or 30))))).strftime("%d-%b-%Y")
+        eff_imap_days = 3650 if int(days or 0) == 0 else max(1, min(3650, int(days)))
+        since_str = (dt.date.today() - dt.timedelta(days=eff_imap_days)).strftime("%d-%b-%Y")
 
         ctx = ssl.create_default_context()
         out: list[NormalizedEReceipt] = []
@@ -1695,7 +1753,7 @@ class ImapEReceiptClient:
             st_s, data_s = conn.search(None, "SINCE", since_str)
             if st_s != "OK" or not data_s or not data_s[0]:
                 return []
-            msg_ids = data_s[0].split()[-max(1, min(120, int(max_emails or 40))) :]
+            msg_ids = data_s[0].split()[-max(1, min(500, int(max_emails or 40))) :]
             for mid in reversed(msg_ids):
                 st_h, hdr_data = conn.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])")
                 if st_h != "OK" or not hdr_data or not isinstance(hdr_data[0], tuple):
@@ -2006,11 +2064,28 @@ class EReceiptSyncService:
                 log.debug("Could not persist rotated token for receipt account #%s: %s", account.get("account_id"), exc)
         return str(new_creds["access_token"]), new_creds
 
+    @staticmethod
+    def _auto_max_pages(days: int, explicit_max_pages: int | None) -> int:
+        if explicit_max_pages is not None and int(explicit_max_pages) > 0:
+            return max(1, min(200, int(explicit_max_pages)))
+        d = int(days or 0)
+        if d == 0 or d > 730:
+            return 150
+        if d <= 30:
+            return 6
+        if d <= 90:
+            return 15
+        if d <= 180:
+            return 30
+        if d <= 365:
+            return 60
+        return 100
+
     def sync_account(
         self,
         account_id: int,
         *,
-        max_pages: int = 3,
+        max_pages: int | None = None,
         days: int = 90,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
@@ -2020,7 +2095,10 @@ class EReceiptSyncService:
         provider = str(acc["provider"]).lower()
         auth_mode = str(acc.get("auth_mode") or "oauth_token").lower()
         creds = dict(acc.get("credentials") or {})
-        cutoff_date = dt.date.today() - dt.timedelta(days=max(1, min(3650, int(days or 90))))
+        raw_days = int(days) if days is not None else 90
+        eff_days = 3650 if raw_days <= 0 else max(1, min(3650, raw_days))
+        cutoff_date = dt.date(2000, 1, 1) if raw_days <= 0 else (dt.date.today() - dt.timedelta(days=eff_days))
+        eff_max_pages = self._auto_max_pages(raw_days, max_pages)
 
         from .job_tracker import JobCancelledError, check_current_job_cancelled  # noqa: PLC0415
 
@@ -2038,9 +2116,11 @@ class EReceiptSyncService:
                     password=str(creds.get("imap_password") or ""),
                     folder=str(creds.get("imap_folder") or "INBOX"),
                 )
+                imap_max_emails = 400 if raw_days <= 0 or eff_days > 180 else (150 if eff_days > 60 else 60)
                 receipts = imap_cli.fetch_receipts(
                     provider=provider,
-                    days=min(365, int(days or 60)),
+                    days=raw_days if raw_days <= 0 else eff_days,
+                    max_emails=imap_max_emails,
                     image_ocr_fn=self.image_ocr_fn,
                 )
             elif provider == "lidl":
@@ -2050,7 +2130,12 @@ class EReceiptSyncService:
                     language=str(acc.get("language") or "pl"),
                     app_version=str(creds.get("app_version") or LIDL_DEFAULT_APP_VERSION),
                 )
-                summaries = lidl.list_tickets(token, max_pages=max_pages)
+                summaries = lidl.list_tickets(
+                    token,
+                    max_pages=eff_max_pages,
+                    cutoff_date=cutoff_date if raw_days > 0 else None,
+                    progress_cb=progress_cb,
+                )
                 tot_s = len(summaries)
                 if progress_cb:
                     progress_cb({"stage": "Pobieranie paragonów Lidl", "done": 0, "total": tot_s, "unit": "paragonów", "detail": f"Znaleziono {tot_s} paragonów Lidl Plus…"})
@@ -2109,7 +2194,12 @@ class EReceiptSyncService:
                     app_version=str(creds.get("app_version") or BIEDRONKA_DEFAULT_APP_VERSION),
                     on_app_version_upgraded=_persist_bied_ver,
                 )
-                raw_list = bied.list_receipts(token, max_pages=max_pages)
+                raw_list = bied.list_receipts(
+                    token,
+                    max_pages=eff_max_pages,
+                    cutoff_date=cutoff_date if raw_days > 0 else None,
+                    progress_cb=progress_cb,
+                )
                 tot_b = len(raw_list)
                 if progress_cb:
                     progress_cb({"stage": "Pobieranie paragonów Biedronka", "done": 0, "total": tot_b, "unit": "paragonów", "detail": f"Znaleziono {tot_b} transakcji Moja Biedronka…"})
@@ -2177,7 +2267,18 @@ class EReceiptSyncService:
                     last_error="",
                     added_count=int(res["saved_new"]),
                 )
-            return {"ok": True, "account_id": int(account_id), "provider": provider, "label": acc["label"], **res}
+            dates_seen = [r.purchase_date for r in receipts if r.purchase_date]
+            return {
+                "ok": True,
+                "account_id": int(account_id),
+                "provider": provider,
+                "label": acc["label"],
+                "days_requested": raw_days,
+                "max_pages_used": eff_max_pages,
+                "oldest_new_date": min(dates_seen).isoformat() if dates_seen else None,
+                "newest_new_date": max(dates_seen).isoformat() if dates_seen else None,
+                **res,
+            }
         except JobCancelledError:
             raise
         except EReceiptAuthError as exc:
@@ -2230,12 +2331,12 @@ class EReceiptSyncService:
         self,
         *,
         force: bool = False,
-        max_pages: int = 2,
+        max_pages: int | None = None,
         days: int = 30,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         if not hasattr(self.pg, "list_receipt_provider_accounts"):
-            return {"ok": True, "synced_accounts": 0, "saved_new": 0, "results": []}
+            return {"ok": True, "synced_accounts": 0, "saved_new": 0, "skipped_duplicate": 0, "results": []}
         accounts = self.pg.list_receipt_provider_accounts(enabled_only=True, include_secrets=False)
         now_utc = dt.datetime.now(dt.timezone.utc)
         due: list[dict[str, Any]] = []
@@ -2259,11 +2360,13 @@ class EReceiptSyncService:
 
         results: list[dict[str, Any]] = []
         total_new = 0
+        total_dup = 0
         for idx, acc in enumerate(due, start=1):
             check_current_job_cancelled()
             try:
                 r = self.sync_account(int(acc["account_id"]), max_pages=max_pages, days=days, progress_cb=progress_cb)
                 total_new += int(r.get("saved_new") or 0)
+                total_dup += int(r.get("skipped_duplicate") or 0)
                 results.append(r)
             except JobCancelledError:
                 raise
@@ -2287,6 +2390,7 @@ class EReceiptSyncService:
                             "status": "ok" if all(r.get("ok") for r in results) else "partial",
                             "synced_accounts": len(due),
                             "saved_new": total_new,
+                            "skipped_duplicate": total_dup,
                             "finished_ts": time.time(),
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
                         },
@@ -2295,4 +2399,10 @@ class EReceiptSyncService:
                 )
             except Exception:
                 pass
-        return {"ok": True, "synced_accounts": len(due), "saved_new": total_new, "results": results}
+        return {
+            "ok": True,
+            "synced_accounts": len(due),
+            "saved_new": total_new,
+            "skipped_duplicate": total_dup,
+            "results": results,
+        }

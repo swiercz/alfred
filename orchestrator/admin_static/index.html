@@ -1383,9 +1383,17 @@
             <div class="card-header">
               <div>
                 <h2>🏪 Automatyczne E-Paragony — Lidl Plus &amp; Moja Biedronka</h2>
-                <div class="muted-note mt-4">Podłącz konta <strong>Lidl Plus (PL)</strong> oraz <strong>Moja Biedronka</strong> dla Przemka i Marty (każdy domownik może mieć własne konto). Alfred automatycznie pobiera nowe e-paragony, zapisuje dokładne pozycje z wagą/sztukami i rabatami, deduplikuje względem paragonów OCR, archiwizuje oryginał w <code>/data/assets/receipts/</code> i aktualizuje pamięć L3 (<code>finance</code>).</div>
+                <div class="muted-note mt-4">Podłącz konta <strong>Lidl Plus (PL)</strong> oraz <strong>Moja Biedronka</strong> dla domowników (każdy domownik może mieć własne konto). Alfred automatycznie pobiera e-paragony, zapisuje dokładne pozycje z wagą/sztukami i rabatami, deduplikuje względem paragonów OCR, archiwizuje oryginał w <code>/data/assets/receipts/</code> i aktualizuje pamięć L3 (<code>finance</code>).</div>
               </div>
               <div class="btn-row">
+                <select id="er-sync-days" class="select-sm" title="Zakres czasowy historii (backfill) dla synchronizacji kont e-paragonów">
+                  <option value="30">📅 Ostatnie 30 dni</option>
+                  <option value="90" selected>📅 Ostatnie 90 dni</option>
+                  <option value="180">📅 Ostatnie 6 miesięcy</option>
+                  <option value="365">📅 Ostatni rok (12 mies.)</option>
+                  <option value="730">📅 Ostatnie 2 lata</option>
+                  <option value="0">🗄️ Cała dostępna historia</option>
+                </select>
                 <button type="button" id="btn-ereceipts-sync-all" class="btn btn-primary btn-sm">🔄 Synchronizuj wszystkie teraz</button>
                 <button type="button" id="btn-ereceipts-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
               </div>

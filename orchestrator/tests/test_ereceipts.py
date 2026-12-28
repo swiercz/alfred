@@ -893,6 +893,51 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         self.assertEqual(pg.expenses[0]["source"], "eparagon_biedronka")
         self.assertEqual(pg.expenses[0]["items"][0]["unit"], "kg")
 
+    def test_deep_backfill_pagination_and_cutoff_early_stop(self) -> None:
+        """Lidl & Biedronka support >10 pages for historical backfill and stop early past cutoff_date."""
+        self.assertEqual(EReceiptSyncService._auto_max_pages(30, None), 6)
+        self.assertEqual(EReceiptSyncService._auto_max_pages(90, None), 15)
+        self.assertEqual(EReceiptSyncService._auto_max_pages(365, None), 60)
+        self.assertEqual(EReceiptSyncService._auto_max_pages(0, None), 150)
+        self.assertEqual(EReceiptSyncService._auto_max_pages(90, 25), 25)
+
+        lidl_pages_hit: list[int] = []
+
+        def fake_lidl_http(url, **kwargs):
+            # Extract pageNumber=N
+            import re as _re
+
+            m = _re.search(r"pageNumber=(\d+)", url)
+            p = int(m.group(1)) if m else 1
+            lidl_pages_hit.append(p)
+            # Pages 1..12 span 2026-12 down to 2025-01; page 13 is older than cutoff
+            d = dt.date(2026, 12, 20) - dt.timedelta(days=(p - 1) * 35)
+            return 200, {"tickets": [{"id": f"T-{p}", "date": d.isoformat()}]}, b"{}"
+
+        with patch("orchestrator.ereceipts._http_request_json", side_effect=fake_lidl_http), patch("orchestrator.ereceipts.time.sleep"):
+            cli = LidlPlusClient(country="PL", language="pl")
+            rows = cli.list_tickets("tok", max_pages=50, cutoff_date=dt.date(2025, 11, 1))
+        # Must paginate past old 10-page cap (hits pages 1..13) and stop immediately once page 13 < cutoff!
+        self.assertEqual(len(lidl_pages_hit), 13)
+        self.assertEqual(len(rows), 13)
+
+        bied_pages_hit: list[int] = []
+
+        def fake_bied_get(self_cli, url, token):
+            import re as _re
+
+            m = _re.search(r"page=(\d+)", url)
+            p = int(m.group(1)) if m else 1
+            bied_pages_hit.append(p)
+            d = dt.date(2026, 12, 20) - dt.timedelta(days=(p - 1) * 40)
+            return {"transactions": [{"id": f"B-{p}", "date": d.isoformat()}], "page_count": 40}, b"{}"
+
+        with patch.object(BiedronkaClient, "_get_json", fake_bied_get), patch("orchestrator.ereceipts.time.sleep"):
+            bcli = BiedronkaClient()
+            brows = bcli.list_receipts("tok", max_pages=50, cutoff_date=dt.date(2025, 10, 1))
+        self.assertEqual(len(bied_pages_hit), 13)
+        self.assertEqual(len(brows), 13)
+
 
 if __name__ == "__main__":
     unittest.main()

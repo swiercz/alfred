@@ -6595,12 +6595,12 @@ class AdminExtensions:
     def delete_ereceipt_account(self, account_id: int) -> dict[str, Any]:
         return self.ctx.pg.delete_receipt_provider_account(int(account_id))
 
-    def sync_ereceipt_account(self, account_id: int, *, max_pages: int = 3, days: int = 90) -> dict[str, Any]:
+    def sync_ereceipt_account(self, account_id: int, *, max_pages: int | None = None, days: int = 90) -> dict[str, Any]:
         from orchestrator.ereceipts import release_ereceipts_lock, try_acquire_ereceipts_lock  # noqa: PLC0415
 
         r_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
         owner = f"admin-ui:ereceipts:{account_id}:{time.time_ns()}"
-        if not try_acquire_ereceipts_lock(r_cli, owner, ttl_s=600):
+        if not try_acquire_ereceipts_lock(r_cli, owner, ttl_s=900):
             return {"ok": False, "skipped": True, "reason": "already_running", "error": "Synchronizacja e-paragonów już trwa — poczekaj na zakończenie."}
         svc = self._ereceipt_sync_service()
         acc = self.ctx.pg.get_receipt_provider_account(int(account_id), include_secrets=False)
@@ -6640,12 +6640,12 @@ class AdminExtensions:
         finally:
             release_ereceipts_lock(r_cli, owner)
 
-    def sync_all_ereceipt_accounts(self, *, force: bool = True, max_pages: int = 2, days: int = 60) -> dict[str, Any]:
+    def sync_all_ereceipt_accounts(self, *, force: bool = True, max_pages: int | None = None, days: int = 90) -> dict[str, Any]:
         from orchestrator.ereceipts import release_ereceipts_lock, try_acquire_ereceipts_lock  # noqa: PLC0415
 
         r_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
         owner = f"admin-ui:ereceipts-all:{time.time_ns()}"
-        if not try_acquire_ereceipts_lock(r_cli, owner, ttl_s=600):
+        if not try_acquire_ereceipts_lock(r_cli, owner, ttl_s=900):
             return {"ok": False, "skipped": True, "reason": "already_running", "message": "Synchronizacja e-paragonów już działa."}
         svc = self._ereceipt_sync_service()
         trk = getattr(self.ctx, "_job_tracker", None)
