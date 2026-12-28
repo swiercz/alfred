@@ -1048,7 +1048,7 @@
         ? msgs
             .map((m) => {
               const isRes = ["przemek", "marta"].includes(String(m.sender_person_id || "").toLowerCase());
-              const kindTag = m.kind === "voice" ? '<span class="pill pill-warn">🎙️ Głosówka F25</span>' : (m.kind === "image" ? '<span class="pill pill-blue">🖼️ Zdjęcie</span>' : "");
+              const kindTag = m.kind === "voice" ? '<span class="pill pill-warn">🎙️ Głosówka F25</span>' : (m.kind === "image" ? '<span class="pill pill-blue">🖼️ Zdjęcie</span>' : (m.kind === "video" ? '<span class="pill pill-purple">🎬 Wideo</span>' : (m.kind === "file" ? '<span class="pill pill-muted">📎 Plik</span>' : "")));
               const thumb = m.has_media
                 ? `<img class="chat-msg-thumb mt-4" src="/api/media/message/${m.msg_id}?thumb=1&w=260&h=220" data-lightbox-msg="${m.msg_id}" alt="Zdjęcie" loading="lazy" />`
                 : "";

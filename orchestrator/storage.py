@@ -2276,6 +2276,19 @@ class PostgresStore:
                     ON ignored_chats (platform, room_id) WHERE room_id IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS idx_messages_archive_l2_session
                     ON messages_archive (l2_session_id, sent_at DESC) WHERE l2_session_id IS NOT NULL;
+                DO $$
+                BEGIN
+                    IF EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conname = 'messages_archive_kind_check'
+                          AND conrelid = 'messages_archive'::regclass
+                          AND pg_get_constraintdef(oid) NOT LIKE '%video%'
+                    ) THEN
+                        ALTER TABLE messages_archive DROP CONSTRAINT messages_archive_kind_check;
+                        ALTER TABLE messages_archive ADD CONSTRAINT messages_archive_kind_check
+                            CHECK (kind IN ('text', 'voice', 'image', 'video', 'file'));
+                    END IF;
+                END $$;
                 ALTER TABLE memory_l2 ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
                 ALTER TABLE memory_l3 ADD COLUMN IF NOT EXISTS fact_date DATE;
                 ALTER TABLE memory_l3 ADD COLUMN IF NOT EXISTS fact_date_source TEXT NOT NULL DEFAULT 'source';
@@ -3613,6 +3626,8 @@ class PostgresStore:
         eff_rmid = (remote_msg_id or "").strip() or None
         eff_hash = message_content_hash(content) or None
         eff_sent = sent_at or dt.datetime.now(dt.timezone.utc)
+        raw_kind = (kind or "text").strip().lower()
+        eff_kind = raw_kind if raw_kind in ("text", "voice", "image", "video", "file") else "text"
 
         with self._tx() as cur:
             # 0. Hard ignore-list guard: ignored 1:1 and group chats are NEVER archived
@@ -3843,7 +3858,7 @@ class PostgresStore:
                     sender_person_id,
                     eff_owner,
                     eff_scope,
-                    kind,
+                    eff_kind,
                     content,
                     media_url,
                     media_mime,
@@ -3871,6 +3886,10 @@ class PostgresStore:
         if (not eid and not rmid) or not (content or "").strip():
             return None
         chash = message_content_hash(content) or None
+        eff_kind = None
+        if kind is not None:
+            rk = str(kind).strip().lower()
+            eff_kind = rk if rk in ("text", "voice", "image", "video", "file") else "text"
         with self._tx() as cur:
             cur.execute(
                 """
@@ -3884,7 +3903,7 @@ class PostgresStore:
                 WHERE external_event_id = %s OR (%s IS NOT NULL AND remote_msg_id = %s)
                 RETURNING msg_id
                 """,
-                (content, chash, kind, asr_confidence, media_url, media_mime, eid, rmid, rmid),
+                (content, chash, eff_kind, asr_confidence, media_url, media_mime, eid, rmid, rmid),
             )
             row = cur.fetchone()
             return int(row[0]) if row else None

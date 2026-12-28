@@ -3668,7 +3668,7 @@ async function openLineageModal(layer, itemId) {
     const chatRows = chats.map((m) => {
       const isV = String(m.scope || "").startsWith("PRIVATE:");
       const platIcon = m.platform === "whatsapp" ? "💚" : (m.platform === "messenger" ? "💙" : "💬");
-      const kindTag = m.kind === "voice" ? '<span class="pill pill-warn">🎙️ głosówka F25</span>' : (m.kind === "image" ? '<span class="pill pill-blue">🖼️ zdjęcie</span>' : `<code>${esc(m.kind)}</code>`);
+      const kindTag = m.kind === "voice" ? '<span class="pill pill-warn">🎙️ głosówka F25</span>' : (m.kind === "image" ? '<span class="pill pill-blue">🖼️ zdjęcie</span>' : (m.kind === "video" ? '<span class="pill pill-purple">🎬 wideo</span>' : (m.kind === "file" ? '<span class="pill pill-muted">📎 plik</span>' : `<code>${esc(m.kind)}</code>`)));
       const thumb = chatThumbHtml(m);
       const senderHtml = m.sender_person_id
         ? personLinkPillHtml(m.sender_person_id, { label: m.sender_name || m.sender_person_id })
@@ -4125,7 +4125,7 @@ async function loadMemoryBrowse() {
       const thumbHtml = chatThumbHtml(r);
       const kindBadge = r.kind === "image"
         ? `<span class="pill pill-blue">🖼️ ${esc(r.kind)}</span>`
-        : (r.kind === "voice" ? `<span class="pill pill-warn">🎙️ ${esc(r.kind)}</span>` : `<code>${esc(r.kind)}</code>`);
+        : (r.kind === "voice" ? `<span class="pill pill-warn">🎙️ ${esc(r.kind)}</span>` : (r.kind === "video" ? `<span class="pill pill-purple">🎬 ${esc(r.kind)}</span>` : (r.kind === "file" ? `<span class="pill pill-muted">📎 ${esc(r.kind)}</span>` : `<code>${esc(r.kind)}</code>`)));
       const ownersArr = Array.isArray(r.seen_by_owners) ? r.seen_by_owners : [];
       const sharedPill = ownersArr.length >= 2
         ? ` <span class="pill pill-ok" title="Zdeduplikowana wiadomość widziana przez oba sparowane konta: ${esc(ownersArr.join(", "))}">👥 ${esc(ownersArr.map((x) => x.charAt(0).toUpperCase() + x.slice(1)).join(" + "))}</span>`

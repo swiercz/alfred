@@ -302,7 +302,7 @@ CREATE TABLE IF NOT EXISTS messages_archive (
     owner_user_id TEXT NOT NULL DEFAULT 'przemek',
     scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
     flags TEXT[] NOT NULL DEFAULT '{}',
-    kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'voice', 'image')),
+    kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'voice', 'image', 'video', 'file')),
     content TEXT NOT NULL,
     media_url TEXT,
     media_mime TEXT,
