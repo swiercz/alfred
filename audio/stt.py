@@ -5,13 +5,18 @@ Supported backends:
   with Polish house dictionary initial_prompt and anti-hallucination filter.
 - `sherpa-onnx`: Parakeet TDT 0.6B v3 INT8 (fast) + Canary-1B-v2 INT8 (accurate)
   (docs/transkrypcja.md — fast on CPU with zero silence hallucinations).
+- `tinyasr`: TelegramMessenger/TinyASR (pl-cs-sk) INT4 native Rust/C library (~38 MB,
+  AVX2 SIMD, explicit `lang="pl"` lock, punctuation, context biasing).
 - `mock`: deterministic backend for unit and integration tests.
 """
 
 from __future__ import annotations
 
+import ctypes
+import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -650,6 +655,244 @@ class SherpaOnnxBackend:
         )
 
 
+def _join_tinyasr_words(words: Sequence[Mapping[str, Any]]) -> str:
+    """Join TinyASR JSON word tokens (`{"text", "start", "end", "join"?}`) into clean Polish text."""
+    parts: list[str] = []
+    for w in words:
+        tok = str(w.get("text") or "")
+        if not tok:
+            continue
+        if tok in ("\n", "\n\n"):
+            if parts:
+                parts.append(" ")
+            continue
+        if w.get("join") and parts:
+            parts.append(tok)
+        elif not parts:
+            parts.append(tok)
+        else:
+            parts.append(" " + tok)
+    return re.sub(r"\s+", " ", "".join(parts)).strip()
+
+
+class TinyAsrBackend:
+    """TelegramMessenger/TinyASR native INT4 CPU backend via ctypes (`libtinyasr.so`).
+
+    Loads a packed `.tzf` INT4 Zipformer/Zapformer model (e.g. `pl-cs-sk.tzf`, ~38 MB),
+    Silero VAD ONNX, and optional `tinypar.tpar` directly via `tinyasr_load_file()`.
+    Enforces a single explicit language code (default `"pl"` so `pl-cs-sk` never drifts
+    into Czech or Slovak) and passes Alfred's Polish house vocabulary via context biasing.
+    """
+
+    def __init__(
+        self,
+        *,
+        model_name: str = "tinyasr-pl-cs-sk",
+        model_dir: str,
+        tzf_filename: str = "pl-cs-sk.tzf",
+        vad_filename: str = "silero_vad.onnx",
+        lib_filename: str = "libtinyasr.so",
+        para_filename: str = "tinypar.tpar",
+        num_threads: int = 2,
+        beam_size: int = 4,
+        default_language: str = "pl",
+        dictionary: PolishHouseDictionary | None = None,
+    ) -> None:
+        import numpy as np  # noqa: PLC0415
+
+        self._np = np
+        self.model_name = f"tinyasr:{model_name}"
+        self.model_dir = str(model_dir)
+        self.default_language = (default_language or "pl").strip().lower() or "pl"
+        self.beam_size = max(1, min(int(beam_size or 4), 8))
+        self.num_threads = max(1, min(int(num_threads or 2), 8))
+        self.dictionary = dictionary or PolishHouseDictionary()
+        self._lock = threading.Lock()
+        self._models_ptr = None
+        self._lib = None
+
+        lib_path = os.path.join(model_dir, lib_filename)
+        tzf_path = os.path.join(model_dir, tzf_filename)
+        vad_path = os.path.join(model_dir, vad_filename)
+        if not os.path.isfile(vad_path):
+            parent_vad = os.path.join(os.path.dirname(os.path.abspath(model_dir)), "silero_vad.onnx")
+            if os.path.isfile(parent_vad):
+                vad_path = parent_vad
+        if not os.path.isfile(lib_path):
+            raise FileNotFoundError(f"TinyASR native library not found: {lib_path}")
+        if not os.path.isfile(tzf_path):
+            raise FileNotFoundError(f"TinyASR model file not found: {tzf_path}")
+        if not os.path.isfile(vad_path):
+            raise FileNotFoundError(f"TinyASR Silero VAD file not found: {vad_path}")
+
+        lib = ctypes.CDLL(lib_path)
+        self._configure_ctypes(lib)
+        self._lib = lib
+
+        err_buf = ctypes.create_string_buffer(512)
+        m_ptr = lib.tinyasr_load_file(
+            tzf_path.encode("utf-8"),
+            vad_path.encode("utf-8"),
+            err_buf,
+            len(err_buf),
+        )
+        if not m_ptr:
+            reason = err_buf.value.decode("utf-8", errors="replace") or "unknown load error"
+            raise RuntimeError(f"tinyasr_load_file failed ({tzf_path}): {reason}")
+        self._models_ptr = m_ptr
+
+        lib.tinyasr_set_threads(m_ptr, ctypes.c_uint32(self.num_threads))
+
+        para_path = os.path.join(model_dir, para_filename)
+        if os.path.isfile(para_path):
+            err_p = ctypes.create_string_buffer(256)
+            lib.tinyasr_set_para_file(m_ptr, para_path.encode("utf-8"), err_p, len(err_p))
+
+        # Precompute context biasing string from PolishHouseDictionary terms (excluding generic prompt prose)
+        terms = list(getattr(self.dictionary, "extra_terms", ()) or ())
+        base_terms = ["Alfred", "Przemek", "Marta", "Romek", "Home Assistant", "Signal", "WhatsApp", "Messenger"]
+        merged_terms = list(dict.fromkeys([*base_terms, *terms]))
+        self._context_title = ", ".join(merged_terms).encode("utf-8")
+
+    @staticmethod
+    def _configure_ctypes(lib: ctypes.CDLL) -> None:
+        lib.tinyasr_version.argtypes = []
+        lib.tinyasr_version.restype = ctypes.c_uint32
+
+        lib.tinyasr_load_file.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        lib.tinyasr_load_file.restype = ctypes.c_void_p
+
+        lib.tinyasr_set_para_file.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        lib.tinyasr_set_para_file.restype = ctypes.c_int
+
+        lib.tinyasr_free.argtypes = [ctypes.c_void_p]
+        lib.tinyasr_free.restype = None
+
+        lib.tinyasr_set_threads.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        lib.tinyasr_set_threads.restype = None
+
+        lib.tinyasr_file_new.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.c_uint32,
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+        ]
+        lib.tinyasr_file_new.restype = ctypes.c_void_p
+
+        lib.tinyasr_file_set_context.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_float,
+        ]
+        lib.tinyasr_file_set_context.restype = None
+
+        lib.tinyasr_file_push.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_size_t]
+        lib.tinyasr_file_push.restype = None
+
+        lib.tinyasr_file_finish.argtypes = [ctypes.c_void_p]
+        lib.tinyasr_file_finish.restype = None
+
+        lib.tinyasr_file_next.argtypes = [ctypes.c_void_p]
+        lib.tinyasr_file_next.restype = ctypes.c_char_p
+
+        lib.tinyasr_file_free.argtypes = [ctypes.c_void_p]
+        lib.tinyasr_file_free.restype = None
+
+    def close(self) -> None:
+        with self._lock:
+            if self._models_ptr and self._lib is not None:
+                try:
+                    self._lib.tinyasr_free(self._models_ptr)
+                except Exception:
+                    pass
+                self._models_ptr = None
+
+    def __del__(self) -> None:
+        self.close()
+
+    def _resolve_lang(self, language: str | None) -> str:
+        raw = (language or self.default_language or "pl").strip().lower()
+        if raw in ("pl", "cs", "sk"):
+            return raw
+        return self.default_language
+
+    def transcribe(self, pcm16: bytes, *, language: str = "pl") -> TranscriptionResult:
+        t0 = time.monotonic()
+        n_bytes = len(pcm16) - (len(pcm16) % 2)
+        if n_bytes <= 0 or not self._models_ptr or self._lib is None:
+            return TranscriptionResult(text="", model=self.model_name, confidence=0.0, latency_ms=0.0)
+
+        np = self._np
+        raw_audio = np.frombuffer(pcm16[:n_bytes], dtype=np.int16).astype(np.float32) / 32768.0
+        # Pad with 200 ms leading + 300 ms trailing silence so TinyASR's internal Silero VAD
+        # cleanly opens & closes speech boundaries even on tight post-VAD clips.
+        pad_pre = np.zeros(int(SAMPLE_RATE * 0.20), dtype=np.float32)
+        pad_post = np.zeros(int(SAMPLE_RATE * 0.30), dtype=np.float32)
+        audio = np.ascontiguousarray(np.concatenate([pad_pre, raw_audio, pad_post]), dtype=np.float32)
+
+        lang_b = self._resolve_lang(language).encode("utf-8")
+        all_words: list[dict[str, Any]] = []
+
+        with self._lock:
+            if not self._models_ptr:
+                return TranscriptionResult(text="", model=self.model_name, confidence=0.0, latency_ms=0.0)
+            lib = self._lib
+            err_buf = ctypes.create_string_buffer(512)
+            f_ptr = lib.tinyasr_file_new(
+                self._models_ptr,
+                lang_b,
+                ctypes.c_uint32(self.beam_size),
+                err_buf,
+                len(err_buf),
+            )
+            if not f_ptr:
+                reason = err_buf.value.decode("utf-8", errors="replace") or "tinyasr_file_new failed"
+                raise RuntimeError(f"TinyASR init error (lang={lang_b.decode()}): {reason}")
+            try:
+                if self._context_title:
+                    lib.tinyasr_file_set_context(f_ptr, self._context_title, None, None, ctypes.c_float(1.5))
+
+                # Push in 2-second chunks (32000 float32 samples) and drain ready JSON pieces
+                chunk_size = SAMPLE_RATE * 2
+                total = len(audio)
+                for offset in range(0, total, chunk_size):
+                    chunk = np.ascontiguousarray(audio[offset : offset + chunk_size], dtype=np.float32)
+                    c_ptr = chunk.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+                    lib.tinyasr_file_push(f_ptr, c_ptr, ctypes.c_size_t(len(chunk)))
+                    while True:
+                        raw_json = lib.tinyasr_file_next(f_ptr)
+                        if not raw_json:
+                            break
+                        piece = json.loads(raw_json.decode("utf-8", errors="replace"))
+                        if isinstance(piece, list):
+                            all_words.extend(w for w in piece if isinstance(w, dict))
+
+                lib.tinyasr_file_finish(f_ptr)
+                while True:
+                    raw_json = lib.tinyasr_file_next(f_ptr)
+                    if not raw_json:
+                        break
+                    piece = json.loads(raw_json.decode("utf-8", errors="replace"))
+                    if isinstance(piece, list):
+                        all_words.extend(w for w in piece if isinstance(w, dict))
+            finally:
+                lib.tinyasr_file_free(f_ptr)
+
+        text = self.dictionary.normalize(_join_tinyasr_words(all_words))
+        elapsed = (time.monotonic() - t0) * 1000.0
+        conf = 0.86 if text else 0.0
+        return TranscriptionResult(
+            text=text,
+            model=self.model_name,
+            confidence=conf,
+            latency_ms=elapsed,
+            is_hallucination=is_hallucination(text),
+        )
+
+
 @dataclass(frozen=True)
 class DualPassPolicy:
     """Decides when an utterance should be queued for the accurate 2nd-pass STT model."""
@@ -781,6 +1024,16 @@ STT_MODELS_CATALOG: tuple[dict[str, Any], ...] = (
         "notes": "Najwyższa lokalna jakość dla polskiego + świetny code-switching PL/EN.",
     },
     {
+        "id": "tinyasr-pl-cs-sk",
+        "label": "Telegram TinyASR (pl-cs-sk, INT4 AVX2, język='pl')",
+        "engine": "tinyasr",
+        "supports_pass1": True,
+        "supports_pass2": True,
+        "wer_pl": "7,0% FLEURS / 6,0% CV17",
+        "speed_hint": "~0,05–0,25 s (INT4, ~45 MB RAM)",
+        "notes": "Ultralekki model INT4 (38 MB na dysku, natywny Rust/SIMD AVX2) z twardą blokadą języka polskiego, interpunkcją i biasingiem nazw domowych.",
+    },
+    {
         "id": "small",
         "label": "Faster-Whisper small (INT8, blokada language='pl')",
         "engine": "faster-whisper",
@@ -822,24 +1075,26 @@ STT_MODELS_CATALOG: tuple[dict[str, Any], ...] = (
     },
 )
 
-VALID_STT_BACKENDS: tuple[str, ...] = ("hybrid", "sherpa-onnx", "faster-whisper")
+VALID_STT_BACKENDS: tuple[str, ...] = ("hybrid", "sherpa-onnx", "faster-whisper", "tinyasr")
 VALID_STT_PASS1_MODELS: tuple[str, ...] = (
     "parakeet-guarded",
     "parakeet-tdt-0.6b-v3",
     "canary-1b-v2",
+    "tinyasr-pl-cs-sk",
     "small",
     "large-v3-turbo",
     "medium",
 )
 VALID_STT_PASS2_MODELS: tuple[str, ...] = (
     "canary-1b-v2",
+    "tinyasr-pl-cs-sk",
     "large-v3-turbo",
     "parakeet-tdt-0.6b-v3",
     "small",
     "medium",
     "none",
 )
-VALID_STT_GUARD_MODES: tuple[str, ...] = ("guarded", "canary", "parakeet", "whisper-small", "whisper-turbo")
+VALID_STT_GUARD_MODES: tuple[str, ...] = ("guarded", "canary", "parakeet", "tinyasr", "whisper-small", "whisper-turbo")
 VALID_STT_REFINE_MODES: tuple[str, ...] = ("always", "selective")
 
 
@@ -877,6 +1132,13 @@ def discover_stt_models(models_dir: str | Path = "/models/stt") -> list[dict[str
     canary_ok = canary_dir.is_dir() and all(
         (canary_dir / f).is_file() for f in ("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt")
     )
+    tinyasr_dir = root / "tinyasr-pl-cs-sk"
+    tinyasr_ok = (
+        tinyasr_dir.is_dir()
+        and (tinyasr_dir / "pl-cs-sk.tzf").is_file()
+        and (tinyasr_dir / "libtinyasr.so").is_file()
+        and ((tinyasr_dir / "silero_vad.onnx").is_file() or (root / "silero_vad.onnx").is_file())
+    )
 
     def _whisper_cache_dir(size_id: str) -> Path | None:
         patterns = {
@@ -912,6 +1174,9 @@ def discover_stt_models(models_dir: str | Path = "/models/stt") -> list[dict[str
         elif mid == "canary-1b-v2":
             installed = canary_ok
             size_mb = _dir_size_mb(canary_dir)
+        elif mid == "tinyasr-pl-cs-sk":
+            installed = tinyasr_ok
+            size_mb = _dir_size_mb(tinyasr_dir)
         elif mid == "small":
             installed = small_dir is not None
             size_mb = _dir_size_mb(small_dir) if small_dir else 0.0
@@ -947,12 +1212,15 @@ def normalize_stt_config(raw: Mapping[str, Any] | None = None) -> dict[str, Any]
         elif pass1_model in ("parakeet-tdt-0.6b-v3", "canary-1b-v2"):
             backend = "sherpa-onnx"
             fast_model = pass1_model
+        elif pass1_model == "tinyasr-pl-cs-sk":
+            backend = "tinyasr"
+            fast_model = "tinyasr-pl-cs-sk"
         else:
             backend = "faster-whisper"
             fast_model = pass1_model
     else:
         if backend == "hybrid":
-            if raw_fast_low in ("parakeet-tdt-0.6b-v3", "canary-1b-v2", "parakeet-guarded"):
+            if raw_fast_low in ("parakeet-tdt-0.6b-v3", "canary-1b-v2", "parakeet-guarded", "tinyasr-pl-cs-sk"):
                 pass1_model = raw_fast_low
                 fast_model = raw_fast_low
             else:
@@ -961,6 +1229,9 @@ def normalize_stt_config(raw: Mapping[str, Any] | None = None) -> dict[str, Any]
         elif backend == "sherpa-onnx":
             pass1_model = "canary-1b-v2" if raw_fast_low.startswith("canary") else "parakeet-tdt-0.6b-v3"
             fast_model = pass1_model
+        elif backend == "tinyasr":
+            pass1_model = "tinyasr-pl-cs-sk"
+            fast_model = "tinyasr-pl-cs-sk"
         else:
             pass1_model = raw_fast_low if raw_fast_low in VALID_STT_PASS1_MODELS else "small"
             fast_model = pass1_model
@@ -968,7 +1239,7 @@ def normalize_stt_config(raw: Mapping[str, Any] | None = None) -> dict[str, Any]
     raw_acc = str(src.get("accurate_model") or src.get("pass2_model") or os.environ.get("ALFRED_STT_ACCURATE_MODEL") or "canary-1b-v2").strip().lower()
     if raw_acc in ("off", "disabled", "0", ""):
         raw_acc = "none"
-    if raw_acc.startswith("sherpa-onnx:"):
+    if raw_acc.startswith(("sherpa-onnx:", "tinyasr:")):
         raw_acc = raw_acc.split(":", 1)[1].strip()
     accurate_model = raw_acc if raw_acc in VALID_STT_PASS2_MODELS else "canary-1b-v2"
 

@@ -27,6 +27,7 @@ from .stt import (
     FasterWhisperBackend,
     PolishGuardedSTTBackend,
     SherpaOnnxBackend,
+    TinyAsrBackend,
     apply_thread_cpu_affinity,
     parse_cpu_list,
 )
@@ -80,9 +81,26 @@ def _build_accurate_stt(
     if not raw or raw.lower() in ("none", "off", "disabled", "0"):
         return None
     norm = raw.lower()
-    if norm.startswith("sherpa-onnx:"):
+    if norm.startswith(("sherpa-onnx:", "tinyasr:")):
         raw = raw.split(":", 1)[1].strip()
         norm = raw.lower()
+    if norm.startswith("tinyasr"):
+        ta_dir = os.path.join(models_dir, raw)
+        if not os.path.isdir(ta_dir):
+            ta_dir = os.path.join(models_dir, "tinyasr-pl-cs-sk")
+        if os.path.isdir(ta_dir) and os.path.isfile(os.path.join(ta_dir, "pl-cs-sk.tzf")) and os.path.isfile(os.path.join(ta_dir, "libtinyasr.so")):
+            return _build_in_pinned_thread(
+                acc_cpus,
+                lambda: TinyAsrBackend(
+                    model_name=os.path.basename(ta_dir),
+                    model_dir=ta_dir,
+                    num_threads=acc_threads,
+                    beam_size=max(2, acc_beam),
+                ),
+            )
+        log.warning("TinyASR model/library not found in %s; falling back to canary-1b-v2", ta_dir)
+        norm = "canary-1b-v2"
+        raw = "canary-1b-v2"
     if norm.startswith("parakeet"):
         pk_dir = os.path.join(models_dir, raw)
         if not os.path.isdir(pk_dir):
@@ -228,6 +246,25 @@ def build_transcriber(args: argparse.Namespace) -> DualPassTranscriber:
             acc_cpus=acc_cpus,
         )
         return DualPassTranscriber(fast=fast, accurate=accurate, policy=policy)
+    if args.backend == "tinyasr":
+        ta_dir = os.path.join(args.models_dir, "tinyasr-pl-cs-sk")
+        fast = _build_in_pinned_thread(
+            fast_cpus,
+            lambda: TinyAsrBackend(
+                model_name="tinyasr-pl-cs-sk",
+                model_dir=ta_dir,
+                num_threads=fast_threads,
+                beam_size=4,
+            ),
+        )
+        accurate = _build_accurate_stt(
+            args.accurate_model,
+            models_dir=args.models_dir,
+            acc_threads=acc_threads,
+            acc_beam=acc_beam,
+            acc_cpus=acc_cpus,
+        )
+        return DualPassTranscriber(fast=fast, accurate=accurate, policy=policy)
     raise ValueError(f"Unknown backend: {args.backend}")
 
 
@@ -263,7 +300,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Alfred AudioGateway runner")
     parser.add_argument(
         "--backend",
-        choices=("hybrid", "faster-whisper", "sherpa-onnx"),
+        choices=("hybrid", "faster-whisper", "sherpa-onnx", "tinyasr"),
         default=os.environ.get("ALFRED_STT_BACKEND", "hybrid"),
     )
     parser.add_argument("--fast-model", default=os.environ.get("ALFRED_STT_FAST_MODEL", "small"))

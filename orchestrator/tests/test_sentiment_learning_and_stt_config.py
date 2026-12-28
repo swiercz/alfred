@@ -165,15 +165,27 @@ class GlobalSttConfigTests(unittest.TestCase):
             w_small.mkdir()
             (w_small / "model.bin").write_bytes(b"z" * 4096)
 
+            ta_dir = root / "tinyasr-pl-cs-sk"
+            ta_dir.mkdir()
+            (ta_dir / "pl-cs-sk.tzf").write_bytes(b"t" * 4096)
+            (ta_dir / "silero_vad.onnx").write_bytes(b"v" * 1024)
+            (ta_dir / "libtinyasr.so").write_bytes(b"s" * 2048)
+
             catalog = discover_stt_models(root)
             by_id = {m["id"]: m for m in catalog}
             self.assertTrue(by_id["parakeet-guarded"]["installed"])
             self.assertTrue(by_id["parakeet-tdt-0.6b-v3"]["installed"])
             self.assertTrue(by_id["canary-1b-v2"]["installed"])
+            self.assertTrue(by_id["tinyasr-pl-cs-sk"]["installed"])
             self.assertTrue(by_id["small"]["installed"])
             self.assertFalse(by_id["large-v3-turbo"]["installed"])
             self.assertFalse(by_id["medium"]["installed"])
             self.assertTrue(by_id["none"]["installed"])
+
+            # Removing libtinyasr.so must mark tinyasr-pl-cs-sk as uninstalled
+            (ta_dir / "libtinyasr.so").unlink()
+            by_id_missing = {m["id"]: m for m in discover_stt_models(root)}
+            self.assertFalse(by_id_missing["tinyasr-pl-cs-sk"]["installed"])
 
     def test_normalize_stt_config_mappings_and_clamping(self) -> None:
         # Backward compatible hybrid + small => parakeet-guarded
@@ -209,6 +221,23 @@ class GlobalSttConfigTests(unittest.TestCase):
         self.assertEqual(c3["fast_model"], "large-v3-turbo")
         self.assertEqual(c3["pass2_model"], "none")
         self.assertEqual(c3["accurate_model"], "none")
+
+        # TinyASR (pl-cs-sk) as Pass 1 + Pass 2 + voice-note guard_mode
+        c4 = normalize_stt_config({
+            "pass1_model": "tinyasr-pl-cs-sk",
+            "pass2_model": "tinyasr-pl-cs-sk",
+            "guard_mode": "tinyasr",
+        })
+        self.assertEqual(c4["backend"], "tinyasr")
+        self.assertEqual(c4["pass1_model"], "tinyasr-pl-cs-sk")
+        self.assertEqual(c4["fast_model"], "tinyasr-pl-cs-sk")
+        self.assertEqual(c4["pass2_model"], "tinyasr-pl-cs-sk")
+        self.assertEqual(c4["guard_mode"], "tinyasr")
+
+        # Backward-compatible backend="tinyasr" without explicit pass1_model
+        c5 = normalize_stt_config({"backend": "tinyasr", "accurate_model": "tinyasr:tinyasr-pl-cs-sk"})
+        self.assertEqual(c5["pass1_model"], "tinyasr-pl-cs-sk")
+        self.assertEqual(c5["accurate_model"], "tinyasr-pl-cs-sk")
 
     def test_admin_context_set_global_stt_config_persists_env_and_validates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -361,6 +390,21 @@ class GlobalSttConfigTests(unittest.TestCase):
         ):
             self.assertIn(f'id="{dom_id}"', html, f"Missing id={dom_id} in index.html")
             self.assertIn(f"#{dom_id}", ws_js, f"Missing #{dom_id} reference in workspace.js")
+        self.assertIn('value="tinyasr-pl-cs-sk"', html)
+        self.assertIn('value="tinyasr"', html)
+
+    def test_tinyasr_word_joiner_and_config_validation(self) -> None:
+        from audio.stt import _join_tinyasr_words
+
+        joined = _join_tinyasr_words([
+            {"text": "Cześć", "start": 0.1, "end": 0.4},
+            {"text": ",", "join": True},
+            {"text": "Alfred", "start": 0.5, "end": 0.9},
+            {"text": "\n\n", "join": True},
+            {"text": "jaka", "start": 1.0, "end": 1.2},
+            {"text": "pogoda?", "start": 1.2, "end": 1.6},
+        ])
+        self.assertEqual(joined, "Cześć, Alfred jaka pogoda?")
 
 
 if __name__ == "__main__":

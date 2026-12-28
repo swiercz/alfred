@@ -1740,6 +1740,21 @@ def build_local_voice_note_stt() -> STTBackend | None:
             log.warning("Could not load FasterWhisper (%s): %s", size_name, exc)
             return None
 
+    if mode == "tinyasr":
+        tinyasr_dir = os.path.join(models_dir, "tinyasr-pl-cs-sk")
+        if os.path.isdir(tinyasr_dir):
+            try:
+                from audio.stt import TinyAsrBackend
+
+                log.info("Loading TinyASR (pl-cs-sk) INT4 STT for voice notes from %s", tinyasr_dir)
+                return TinyAsrBackend(
+                    model_name="tinyasr-pl-cs-sk",
+                    model_dir=tinyasr_dir,
+                    num_threads=4,
+                    beam_size=4,
+                )
+            except Exception as exc:
+                log.warning("Could not load TinyASR STT (%s): %s", tinyasr_dir, exc)
     if mode == "canary":
         canary_dir = os.path.join(models_dir, "canary-1b-v2")
         if os.path.isdir(canary_dir):

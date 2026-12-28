@@ -3076,6 +3076,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                   <option value="parakeet-guarded">Parakeet TDT 0.6B v3 + strażnik PL (zalecany)</option>
                   <option value="parakeet-tdt-0.6b-v3">NVIDIA Parakeet TDT 0.6B v3 (INT8, czysty)</option>
                   <option value="canary-1b-v2">NVIDIA Canary-1B-v2 (INT8, PL/EN)</option>
+                  <option value="tinyasr-pl-cs-sk">⚡ Telegram TinyASR (pl-cs-sk, INT4 AVX2, 38 MB, WER 7,0%)</option>
                   <option value="small">Faster-Whisper small (INT8, language=pl)</option>
                   <option value="large-v3-turbo">Faster-Whisper large-v3-turbo (INT8, language=pl)</option>
                   <option value="medium">Faster-Whisper medium (INT8, language=pl)</option>
@@ -3085,6 +3086,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 Model Pass 2 (dokładna korekta w tle do pamięci L1/L2)
                 <select id="stt-cfg-pass2">
                   <option value="canary-1b-v2">NVIDIA Canary-1B-v2 (INT8 — zalecany, WER 6,6%)</option>
+                  <option value="tinyasr-pl-cs-sk">⚡ Telegram TinyASR (pl-cs-sk, INT4 AVX2, 38 MB, WER 7,0%)</option>
                   <option value="large-v3-turbo">Faster-Whisper large-v3-turbo (INT8, language=pl)</option>
                   <option value="parakeet-tdt-0.6b-v3">NVIDIA Parakeet TDT 0.6B v3 (INT8)</option>
                   <option value="small">Faster-Whisper small (INT8, language=pl)</option>
@@ -3105,6 +3107,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                   <option value="guarded">🛡️ Hybrydowy (Parakeet v3 + strażnik PL → Whisper-small)</option>
                   <option value="canary">🧠 NVIDIA Canary-1B-v2 (INT8, PL/EN)</option>
                   <option value="parakeet">⚡ NVIDIA Parakeet TDT 0.6B v3 (INT8)</option>
+                  <option value="tinyasr">⚡ Telegram TinyASR (pl-cs-sk, INT4, język=pl)</option>
                   <option value="whisper-small">🎙️ Faster-Whisper small (language=pl)</option>
                   <option value="whisper-turbo">🔬 Faster-Whisper large-v3-turbo (language=pl)</option>
                 </select>
@@ -3118,7 +3121,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <input type="number" id="stt-cfg-acc-threads" min="1" max="8" value="4" />
               </label>
               <label>
-                Beam size — Pass 2 (tylko Whisper, 1–5)
+                Beam size — Pass 2 (Whisper / TinyASR, 1–5)
                 <input type="number" id="stt-cfg-beam" min="1" max="5" value="2" />
               </label>
             </div>

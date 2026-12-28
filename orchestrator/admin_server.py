@@ -223,11 +223,11 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
     {"key": "SIGNAL_SENDER_NUMBER", "group": "signal", "label": "Numer telefonu Alfreda (Signal)", "secret": False, "editable": True},
     {"key": "ALFRED_AUDIO_SOURCES", "group": "audio", "label": "Opcjonalne źródła pull (kamery RTSP / legacy TCP: node=zone=url)", "secret": False, "editable": True},
     {"key": "ALFRED_GATEWAY_TOKEN", "group": "audio", "label": "Token Bearer dla Push AudioGateway (:8095, opcjonalny)", "secret": True, "editable": True},
-    {"key": "ALFRED_STT_BACKEND", "group": "audio", "label": "Backend STT (hybrid/faster-whisper/sherpa-onnx)", "secret": False, "editable": True},
-    {"key": "ALFRED_STT_FAST_MODEL", "group": "audio", "label": "Model 1. biegu szybkiego STT (parakeet-guarded / parakeet-tdt-0.6b-v3 / canary-1b-v2 / small / large-v3-turbo)", "secret": False, "editable": True},
-    {"key": "ALFRED_STT_ACCURATE_MODEL", "group": "audio", "label": "Model 2. biegu dokładnego STT (canary-1b-v2 / large-v3-turbo / parakeet-tdt-0.6b-v3 / none)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_BACKEND", "group": "audio", "label": "Backend STT (hybrid/faster-whisper/sherpa-onnx/tinyasr)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_FAST_MODEL", "group": "audio", "label": "Model 1. biegu szybkiego STT (parakeet-guarded / parakeet-tdt-0.6b-v3 / canary-1b-v2 / tinyasr-pl-cs-sk / small / large-v3-turbo)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_ACCURATE_MODEL", "group": "audio", "label": "Model 2. biegu dokładnego STT (canary-1b-v2 / tinyasr-pl-cs-sk / large-v3-turbo / parakeet-tdt-0.6b-v3 / none)", "secret": False, "editable": True},
     {"key": "ALFRED_STT_REFINE_MODE", "group": "audio", "label": "Polityka 2. biegu STT (always / selective)", "secret": False, "editable": True},
-    {"key": "ALFRED_STT_GUARD_MODE", "group": "audio", "label": "STT dla głosówek czatów i mikrofonu (guarded / canary / parakeet / whisper-small / whisper-turbo)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_GUARD_MODE", "group": "audio", "label": "STT dla głosówek czatów i mikrofonu (guarded / canary / parakeet / tinyasr / whisper-small / whisper-turbo)", "secret": False, "editable": True},
     {"key": "ALFRED_STT_FAST_THREADS", "group": "audio", "label": "Wątki CPU dla 1. biegu STT (1–8)", "secret": False, "editable": True},
     {"key": "ALFRED_STT_ACCURATE_THREADS", "group": "audio", "label": "Wątki CPU dla 2. biegu STT (1–8)", "secret": False, "editable": True},
     {"key": "ALFRED_STT_ACCURATE_BEAM", "group": "audio", "label": "Beam size dla Whisper w 2. biegu STT (1–5)", "secret": False, "editable": True},
@@ -5659,9 +5659,9 @@ class AlfredAdminContext:
         by_id = {m["id"]: m for m in models}
         p1_meta = by_id.get(cfg["pass1_model"])
         p2_meta = by_id.get(cfg["pass2_model"])
-        if p1_meta and not p1_meta.get("installed") and cfg["pass1_model"] in ("parakeet-guarded", "parakeet-tdt-0.6b-v3", "canary-1b-v2"):
+        if p1_meta and not p1_meta.get("installed") and cfg["pass1_model"] in ("parakeet-guarded", "parakeet-tdt-0.6b-v3", "canary-1b-v2", "tinyasr-pl-cs-sk"):
             raise ValueError(f"Model Pass 1 ({cfg['pass1_model']}) nie jest pobrany w {self._stt_models_dir()}")
-        if p2_meta and not p2_meta.get("installed") and cfg["pass2_model"] in ("parakeet-tdt-0.6b-v3", "canary-1b-v2"):
+        if p2_meta and not p2_meta.get("installed") and cfg["pass2_model"] in ("parakeet-tdt-0.6b-v3", "canary-1b-v2", "tinyasr-pl-cs-sk"):
             raise ValueError(f"Model Pass 2 ({cfg['pass2_model']}) nie jest pobrany w {self._stt_models_dir()}")
 
         updates = {
