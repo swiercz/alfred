@@ -414,12 +414,18 @@ class SignalChatWorker:
         self.max_message_age_s = float(max_message_age_s)
 
         self._lock = threading.Lock()
+        self._connectors: dict[str, SignalConnector] = {}
+        if signal_connector.sender_number:
+            self._connectors[signal_connector.sender_number] = signal_connector
+        self._account_stats: dict[str, dict[str, Any]] = {}
         self._sent_ts: deque[int] = deque(maxlen=256)
         self._sent_hashes: deque[str] = deque(maxlen=256)
         self._seen_keys: deque[str] = deque(maxlen=512)
         self._stats: dict[str, Any] = {
             "connected": False,
             "account": "",
+            "accounts_connected": [],
+            "accounts": {},
             "topology": "unpaired",
             "owner_person_id": None,
             "messages_seen": 0,
@@ -428,6 +434,43 @@ class SignalChatWorker:
             "last_reply_at": None,
             "last_error": None,
         }
+
+    def _get_account_connector(self, account_number: str) -> SignalConnector:
+        num = (account_number or "").strip()
+        if not num or num == self.signal.sender_number or not self.signal.base_url or getattr(self.signal, "_explicit_dry_run", False):
+            return self.signal
+        with self._lock:
+            existing = self._connectors.get(num)
+            if existing is not None:
+                return existing
+            conn = SignalConnector(
+                base_url=self.signal.base_url,
+                sender_number=num,
+                timeout=getattr(self.signal, "timeout", 15),
+                auto_discover=True,
+            )
+            self._connectors[num] = conn
+            return conn
+
+    def _connector_for_person(self, reg: PersonRegistry, person_id: str) -> tuple[SignalConnector, str] | None:
+        """If `person_id` has their own linked Signal account, return `(connector, account_number)` for direct Note-to-Self delivery."""
+        pid = (person_id or "").strip().lower()
+        if not pid:
+            return None
+        prof = reg.get(pid)
+        if prof is None:
+            return None
+        target_tails = {_digits_tail9(ph) for ph in prof.all_phones() if _digits_tail9(ph)}
+        if not target_tails:
+            return None
+        with self._lock:
+            known_nums = list(self._connectors.keys())
+        if self.signal.sender_number and self.signal.sender_number not in known_nums:
+            known_nums.append(self.signal.sender_number)
+        for num in known_nums:
+            if _digits_tail9(num) in target_tails:
+                return self._get_account_connector(num), num
+        return None
 
     def _get_registry(self) -> PersonRegistry:
         if self._registry_provider is not None:
@@ -454,15 +497,23 @@ class SignalChatWorker:
             return p
         return None
 
-    def _resolve_sender(self, reg: PersonRegistry, msg: dict[str, Any], own_owner: PersonProfile | None) -> PersonProfile | None:
+    def _resolve_sender(
+        self,
+        reg: PersonRegistry,
+        msg: dict[str, Any],
+        own_owner: PersonProfile | None,
+        *,
+        sig_conn: SignalConnector | None = None,
+    ) -> PersonProfile | None:
+        conn = sig_conn or self.signal
         src = str(msg.get("source") or "").strip()
         src_uuid = str(msg.get("source_uuid") or "").strip()
         src_name = str(msg.get("source_name") or "").strip()
-        own_num = self.signal.sender_number
+        own_num = conn.sender_number
         if own_owner is not None and (
             msg.get("is_sync_sent")
             or (_digits_tail9(src) and _digits_tail9(src) == _digits_tail9(own_num))
-            or (self.signal.account_aci and src_uuid.lower() == self.signal.account_aci.lower())
+            or (conn.account_aci and src_uuid.lower() == conn.account_aci.lower())
         ):
             return own_owner
         return reg.resolve_contact(
@@ -507,9 +558,30 @@ class SignalChatWorker:
                 pass
         return False
 
-    def _mark_and_check_seen(self, msg: dict[str, Any]) -> bool:
-        """Return True if this exact Signal message was already processed."""
-        key = f"{msg.get('source') or ''}:{msg.get('group_id') or msg.get('destination') or ''}:{msg.get('timestamp') or ''}"
+    def _mark_and_check_seen(
+        self,
+        msg: dict[str, Any],
+        *,
+        sender: PersonProfile | None = None,
+        owner_id: str = "",
+    ) -> bool:
+        """Return True if this exact Signal message was already processed (canonical across multi-account residents)."""
+        src_raw = str(msg.get("source") or "").strip()
+        src_key = sender.person_id if sender is not None else (_digits_tail9(src_raw) or src_raw)
+        gid = str(msg.get("group_id") or "").strip()
+        if gid:
+            chat_key = f"grp:{gid}"
+        elif msg.get("is_note_to_self"):
+            chat_key = f"nts:{owner_id or src_key}"
+        else:
+            dst_raw = str(msg.get("destination") or "").strip()
+            t_src = _digits_tail9(src_raw)
+            t_dst = _digits_tail9(dst_raw)
+            if t_src and t_dst:
+                chat_key = "dm:" + "+".join(sorted((t_src, t_dst)))
+            else:
+                chat_key = f"dm:{dst_raw or src_raw}"
+        key = f"{src_key}:{chat_key}:{msg.get('timestamp') or ''}"
         with self._lock:
             if key in self._seen_keys:
                 return True
@@ -527,7 +599,16 @@ class SignalChatWorker:
         if self.redis is None:
             return
         try:
-            snap = dict(self._stats)
+            with self._lock:
+                acct_snap = {k: dict(v) for k, v in self._account_stats.items()}
+                connected_accts = [k for k, v in acct_snap.items() if v.get("connected")]
+                snap = dict(self._stats)
+                snap["accounts"] = acct_snap
+                snap["accounts_connected"] = connected_accts
+                if acct_snap:
+                    snap["connected"] = len(connected_accts) > 0
+                    if not snap.get("account") and connected_accts:
+                        snap["account"] = connected_accts[0]
             snap["updated_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
             self.redis.setex(SIGNAL_STATUS_REDIS_KEY, 180, json.dumps(snap, ensure_ascii=False))
         except Exception:
@@ -540,12 +621,13 @@ class SignalChatWorker:
                 return str(gm[k]).strip().lower()
         return "off"
 
-    def _lookup_group_info(self, group_id: str) -> dict[str, Any] | None:
+    def _lookup_group_info(self, group_id: str, *, sig_conn: SignalConnector | None = None) -> dict[str, Any] | None:
         if not group_id:
             return None
+        conn = sig_conn or self.signal
         api_gid = encode_signal_api_group_id(group_id)
         try:
-            for g in self.signal.list_groups():
+            for g in conn.list_groups():
                 if g.get("internal_id") == group_id or g.get("id") == group_id or g.get("id") == api_gid:
                     return g
         except Exception:
@@ -864,15 +946,19 @@ class SignalChatWorker:
         edit_in_place: bool = False,
         board_key: str | None = None,
         entry_key: str = "",
+        sig_conn: SignalConnector | None = None,
     ) -> dict[str, Any]:
         clean = (text or "").strip()
         if not clean:
             return {"status": "empty"}
+        eff_conn = sig_conn or self.signal
         body = f"{prefix}{clean}" if (use_prefix and prefix) else clean
         # Pre-record hash BEFORE sending so an ultra-fast syncMessage echo is always caught!
         self._mark_sent(target, body, None)
         if is_group and edit_in_place and self.signal_board is not None:
-            self.signal_board.signal = self.signal
+            # Pin group board edits to primary connector when available so Signal edit target_sent_timestamp always matches author
+            board_conn = self.signal if (self.signal.sender_number and not self.signal.dry_run) else eff_conn
+            self.signal_board.signal = board_conn
             if board_key:
                 res = self.signal_board.upsert_board_message(
                     board_key=board_key,
@@ -890,31 +976,39 @@ class SignalChatWorker:
                     board_prefix="household:chat",
                 )
         else:
-            res = self.signal.send_message(target, body, is_group=is_group)
+            res = eff_conn.send_message(target, body, is_group=is_group)
         self._mark_sent(target, body, res.get("timestamp"))
-        self._stats["replies_sent"] = int(self._stats.get("replies_sent") or 0) + 1
-        self._stats["last_reply_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        with self._lock:
+            self._stats["replies_sent"] = int(self._stats.get("replies_sent") or 0) + 1
+            now_iso = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            self._stats["last_reply_at"] = now_iso
+            snum = eff_conn.sender_number or ""
+            if snum and snum in self._account_stats:
+                self._account_stats[snum]["replies_sent"] = int(self._account_stats[snum].get("replies_sent") or 0) + 1
+                self._account_stats[snum]["last_reply_at"] = now_iso
         self._publish_status()
         return res
 
-    def handle_message(self, msg: dict[str, Any]) -> dict[str, Any]:
-        """Process one incoming Signal message (1:1 DM, Note-to-Self, or Signal Group)."""
+    def handle_message(self, msg: dict[str, Any], *, signal_connector: SignalConnector | None = None) -> dict[str, Any]:
+        """Process one incoming Signal message (1:1 DM, Note-to-Self, or Signal Group) from any paired resident account."""
         cfg = load_signal_chat_config(self.redis)
         if not cfg.get("enabled", True):
             return {"action": "disabled"}
 
+        eff_conn = signal_connector or self.signal
         reg = self._get_registry()
-        own_num = self.signal.ensure_sender_number()
+        own_num = eff_conn.ensure_sender_number()
         own_owner = self._account_owner(reg, own_num)
         is_linked_resident_phone = own_owner is not None
         owner_id = own_owner.person_id if own_owner is not None else "przemek"
-        self._stats["account"] = own_num
-        self._stats["topology"] = "linked_device" if is_linked_resident_phone else "dedicated_number"
-        self._stats["owner_person_id"] = own_owner.person_id if own_owner else None
+        if eff_conn is self.signal:
+            self._stats["account"] = own_num
+            self._stats["topology"] = "linked_device" if is_linked_resident_phone else "dedicated_number"
+            self._stats["owner_person_id"] = own_owner.person_id if own_owner else None
 
         gid = str(msg.get("group_id") or "").strip()
         is_group = bool(gid)
-        api_gid = self.signal.resolve_send_group_id(gid) if is_group else ""
+        api_gid = eff_conn.resolve_send_group_id(gid) if is_group else ""
         is_nts = bool(msg.get("is_note_to_self"))
         is_sync = bool(msg.get("is_sync_sent"))
         raw_text = str(msg.get("text") or "").strip()
@@ -930,17 +1024,23 @@ class SignalChatWorker:
         else:
             reply_target = str(msg.get("source") or "").strip()
 
-        # 1. Anti-loop & deduplication checks (MUST run first!)
+        sender = self._resolve_sender(reg, msg, own_owner, sig_conn=eff_conn)
+
+        # 1. Anti-loop & canonical cross-account deduplication checks (MUST run first!)
         if self._is_own_bot_echo(reply_target, raw_text, msg.get("timestamp")):
             return {"action": "ignored_self_echo"}
-        if self._mark_and_check_seen(msg):
+        if self._mark_and_check_seen(msg, sender=sender, owner_id=owner_id):
             return {"action": "ignored_duplicate"}
 
-        self._stats["messages_seen"] = int(self._stats.get("messages_seen") or 0) + 1
-        self._stats["last_event_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        with self._lock:
+            now_iso = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            self._stats["messages_seen"] = int(self._stats.get("messages_seen") or 0) + 1
+            self._stats["last_event_at"] = now_iso
+            if own_num and own_num in self._account_stats:
+                self._account_stats[own_num]["messages_seen"] = int(self._account_stats[own_num].get("messages_seen") or 0) + 1
+                self._account_stats[own_num]["last_event_at"] = now_iso
 
-        sender = self._resolve_sender(reg, msg, own_owner)
-        group_info = self._lookup_group_info(gid) if is_group else None
+        group_info = self._lookup_group_info(gid, sig_conn=eff_conn) if is_group else None
 
         # 2. Age guard (never reply to stale history sync messages older than max_message_age_s)
         sent_at = epoch_to_utc(msg.get("timestamp"))
@@ -1204,6 +1304,7 @@ class SignalChatWorker:
                 prefix=prefix,
                 edit_in_place=edit_group,
                 entry_key=f"receipt:{msg.get('timestamp') or ''}",
+                sig_conn=eff_conn,
             )
             return {
                 "action": "replied_receipt",
@@ -1309,12 +1410,16 @@ class SignalChatWorker:
                     )
                     priv_text = "\n\n".join(p for p in (priv_res.text.strip(), (priv_res.signal_details or "").strip()) if p)
                     if priv_text:
+                        own_sender_conn = self._connector_for_person(reg, sender.person_id)
+                        priv_conn = own_sender_conn[0] if own_sender_conn is not None else eff_conn
+                        priv_dest = own_sender_conn[1] if own_sender_conn is not None else priv_target
                         self._send_reply(
-                            target=priv_target,
+                            target=priv_dest,
                             text=f"🔐 (Prywatna odpowiedź z sejfu na pytanie z grupy):\n{priv_text}",
                             is_group=False,
-                            use_prefix=is_linked_resident_phone,
+                            use_prefix=(own_sender_conn is not None or is_linked_resident_phone),
                             prefix=prefix,
+                            sig_conn=priv_conn,
                         )
                         private_redirect_sent = True
                         reply_parts = ["🔐 Odpowiedź zawiera dane z Twojego sejfu osobistego — wysłałem ją prywatnie 1:1."]
@@ -1345,6 +1450,7 @@ class SignalChatWorker:
             edit_in_place=edit_group,
             board_key=use_board_key,
             entry_key=f"q:{sender.person_id}:{question[:32].lower()}",
+            sig_conn=eff_conn,
         )
         return {
             "action": "replied",
@@ -1360,71 +1466,163 @@ class SignalChatWorker:
             "send": send_res,
         }
 
-    def run_forever(self, stop_event: threading.Event) -> None:
-        """Main daemon loop: discovers paired account, listens in real-time via WebSocket (or REST fallback)."""
-        while not stop_event.is_set():
+    def _run_account_listener(self, account_number: str, acc_stop: threading.Event, global_stop: threading.Event) -> None:
+        """Listen in real-time on a single paired Signal account (WebSocket json-rpc or REST fallback)."""
+        conn = self._get_account_connector(account_number)
+        while not (acc_stop.is_set() or global_stop.is_set()):
             try:
-                num = self.signal.ensure_sender_number(force=not bool(self.signal.sender_number))
-                if not num or self.signal.dry_run:
-                    self._stats["connected"] = False
-                    self._stats["account"] = ""
-                    self._stats["topology"] = "unpaired"
-                    self._stats["last_error"] = "Brak sparowanego konta Signal"
+                num = conn.ensure_sender_number(force=not bool(conn.sender_number))
+                if not num or conn.dry_run:
+                    with self._lock:
+                        self._account_stats[account_number] = {
+                            **self._account_stats.get(account_number, {}),
+                            "account": account_number,
+                            "connected": False,
+                            "last_error": "Konto niedostępne",
+                        }
                     self._publish_status()
-                    stop_event.wait(10.0)
+                    acc_stop.wait(5.0)
                     continue
 
-                about = self.signal.get_about()
+                about = conn.get_about()
                 mode = str(about.get("mode") or "")
                 reg = self._get_registry()
                 own_owner = self._account_owner(reg, num)
-                self._stats["account"] = num
-                self._stats["topology"] = "linked_device" if own_owner else "dedicated_number"
-                self._stats["owner_person_id"] = own_owner.person_id if own_owner else None
-                self._stats["last_error"] = None
+                topo = "linked_device" if own_owner else "dedicated_number"
+                with self._lock:
+                    cur = dict(self._account_stats.get(num) or {})
+                    cur.update(
+                        {
+                            "account": num,
+                            "connected": True,
+                            "topology": topo,
+                            "owner_person_id": own_owner.person_id if own_owner else None,
+                            "last_error": None,
+                        }
+                    )
+                    self._account_stats[num] = cur
+                    if conn is self.signal or not self._stats.get("account"):
+                        self._stats["account"] = num
+                        self._stats["topology"] = topo
+                        self._stats["owner_person_id"] = own_owner.person_id if own_owner else None
+                        self._stats["last_error"] = None
+                self._publish_status()
 
+                combined_stop = threading.Event()
                 if mode == "json-rpc":
-                    self._stats["connected"] = True
-                    self._publish_status()
                     log.info(
-                        "SignalChatWorker connected via WebSocket (account=%s, topology=%s)",
+                        "SignalChatWorker connected via WebSocket (account=%s, owner=%s, topology=%s)",
                         num,
-                        self._stats["topology"],
+                        own_owner.person_id if own_owner else "bot",
+                        topo,
                     )
                     last_hb = time.monotonic()
-                    for msg in self.signal.iter_messages_ws(stop_event=stop_event, read_timeout=2.0):
+                    for msg in conn.iter_messages_ws(stop_event=acc_stop, read_timeout=2.0):
+                        if acc_stop.is_set() or global_stop.is_set():
+                            break
                         try:
-                            out = self.handle_message(msg)
+                            out = self.handle_message(msg, signal_connector=conn)
                             if out.get("action") in ("replied", "replied_receipt"):
                                 log.info(
-                                    "SignalChatWorker replied (%s, route=%s, group=%s, requester=%s)",
+                                    "SignalChatWorker replied (account=%s, %s, route=%s, group=%s, requester=%s)",
+                                    num,
                                     out.get("action"),
                                     out.get("route"),
                                     out.get("is_group"),
                                     out.get("requester"),
                                 )
                         except Exception as exc:
-                            log.error("SignalChatWorker message handling error: %s", exc)
-                            self._stats["last_error"] = str(exc)[:160]
+                            log.error("SignalChatWorker message handling error (%s): %s", num, exc)
+                            with self._lock:
+                                self._stats["last_error"] = str(exc)[:160]
+                                if num in self._account_stats:
+                                    self._account_stats[num]["last_error"] = str(exc)[:160]
                         if (time.monotonic() - last_hb) >= 30.0:
                             self._publish_status()
                             last_hb = time.monotonic()
                 else:
-                    # REST polling fallback for `normal` / `native` mode
-                    self._stats["connected"] = True
-                    self._publish_status()
-                    msgs = self.signal.receive_messages()
+                    msgs = conn.receive_messages()
                     for msg in msgs:
-                        if stop_event.is_set():
+                        if acc_stop.is_set() or global_stop.is_set():
                             break
                         try:
-                            self.handle_message(msg)
+                            self.handle_message(msg, signal_connector=conn)
                         except Exception as exc:
-                            log.error("SignalChatWorker message error: %s", exc)
-                    stop_event.wait(2.0)
+                            log.error("SignalChatWorker message error (%s): %s", num, exc)
+                    acc_stop.wait(2.0)
             except Exception as exc:
-                self._stats["connected"] = False
-                self._stats["last_error"] = str(exc)[:180]
+                with self._lock:
+                    cur = dict(self._account_stats.get(account_number) or {"account": account_number})
+                    cur["connected"] = False
+                    cur["last_error"] = str(exc)[:180]
+                    self._account_stats[account_number] = cur
+                    if account_number == self._stats.get("account"):
+                        self._stats["last_error"] = str(exc)[:180]
                 self._publish_status()
-                log.warning("SignalChatWorker reconnecting after error: %s", exc)
-                stop_event.wait(4.0)
+                log.warning("SignalChatWorker (%s) reconnecting after error: %s", account_number, exc)
+                acc_stop.wait(4.0)
+
+    def run_forever(self, stop_event: threading.Event) -> None:
+        """Multi-account supervisor: dynamically discovers ALL paired Signal accounts and listens on each simultaneously."""
+        workers: dict[str, tuple[threading.Event, threading.Thread]] = {}
+        try:
+            while not stop_event.is_set():
+                try:
+                    raw_accts = self.signal.list_accounts() if (self.signal.base_url and not getattr(self.signal, "_explicit_dry_run", False)) else []
+                    acct_nums = [str(a.get("number") or "").strip() for a in raw_accts if str(a.get("number") or "").strip()]
+                    if not acct_nums and self.signal.sender_number and not self.signal.dry_run:
+                        acct_nums = [self.signal.sender_number]
+                except Exception as exc:
+                    log.debug("SignalChatWorker account discovery failed: %s", exc)
+                    acct_nums = list(workers.keys())
+
+                desired = set(acct_nums)
+
+                # Stop listeners for removed/unlinked accounts
+                for old_num in list(workers.keys()):
+                    if old_num not in desired:
+                        ev, _thr = workers.pop(old_num)
+                        ev.set()
+                        with self._lock:
+                            self._account_stats.pop(old_num, None)
+                            if old_num != self.signal.sender_number:
+                                self._connectors.pop(old_num, None)
+                        log.info("SignalChatWorker stopped listener for removed account: %s", old_num)
+
+                # Keep primary connector aligned with first active account
+                if acct_nums:
+                    if not self.signal.sender_number or self.signal.sender_number not in desired:
+                        self.signal.sender_number = acct_nums[0]
+                        self.signal.dry_run = False
+                        with self._lock:
+                            self._connectors[acct_nums[0]] = self.signal
+                else:
+                    with self._lock:
+                        self._stats["connected"] = False
+                        self._stats["account"] = ""
+                        self._stats["topology"] = "unpaired"
+                        self._stats["last_error"] = "Brak sparowanego konta Signal"
+                    self._publish_status()
+                    stop_event.wait(8.0)
+                    continue
+
+                # Spawn listener thread for every newly paired resident account (0 restart needed!)
+                for num in acct_nums:
+                    existing = workers.get(num)
+                    if existing is None or not existing[1].is_alive():
+                        acc_stop = threading.Event()
+                        t = threading.Thread(
+                            target=self._run_account_listener,
+                            args=(num, acc_stop, stop_event),
+                            name=f"alfred-sig-{_digits_tail9(num) or num}",
+                            daemon=True,
+                        )
+                        workers[num] = (acc_stop, t)
+                        t.start()
+                        log.info("SignalChatWorker started listener thread for account: %s", num)
+
+                self._publish_status()
+                stop_event.wait(8.0)
+        finally:
+            for ev, _thr in workers.values():
+                ev.set()

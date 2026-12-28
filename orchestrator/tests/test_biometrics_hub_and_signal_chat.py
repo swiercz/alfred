@@ -524,6 +524,30 @@ class BiometricsHubAndCleanupTests(unittest.TestCase):
         self.assertTrue(upd["ok"])
         self.assertEqual(upd["config"]["group_modes"]["group.TEST123"], "always")
 
+        # Multi-resident summary exposes BOTH Przemek (paired) and Marta (unpaired, ready to pair QR) on Signal
+        self.ctx.pg.admin_chat_apps_stats = lambda include_vaults=False: {"whatsapp": {}, "messenger": {}, "signal": {}}  # type: ignore[attr-defined]
+        self.ctx.pg.admin_bridge_paired_accounts = lambda: {"whatsapp": [], "messenger": []}  # type: ignore[attr-defined]
+        accs = self._req("/api/bridges/accounts")
+        sig_res = {r["owner"]: r for r in accs["signal"]["residents"]}
+        self.assertIn("przemek", sig_res)
+        self.assertIn("marta", sig_res)
+        self.assertTrue(sig_res["przemek"]["connected"])
+        self.assertEqual(sig_res["przemek"]["number"], "+48665763670")
+        self.assertFalse(sig_res["marta"]["connected"])
+        self.assertTrue(sig_res["marta"]["expected_phone"])
+
+        # Pairing QR supports resident-specific owner & device_name, and remove endpoint unlinks single account cleanly
+        qr_calls: list[str] = []
+        rem_calls: list[str] = []
+        self.ctx.bridges.signal_qr_data_url = lambda device_name="alfred": (qr_calls.append(device_name) or {"qr_data_url": "data:image/png;base64,AA==", "device_name": device_name})  # type: ignore[method-assign]
+        self.ctx.bridges.signal_remove_account = lambda number: (rem_calls.append(number) or {"account": number, "status": "removed", "http": 204})  # type: ignore[method-assign]
+        qr_marta = self._req("/api/bridges/signal/qr?owner=marta")
+        self.assertEqual(qr_marta["owner"], "marta")
+        self.assertEqual(qr_calls[-1], "alfred-marta")
+        rem_res = self._req("/api/bridges/signal/remove", {"number": "+48517459221"})
+        self.assertEqual(rem_res["status"], "removed")
+        self.assertEqual(rem_calls, ["+48517459221"])
+
     def test_dual_pass_background_stt_refines_transcript_l1_and_inbox(self) -> None:
         # Attach a deterministic 2nd-pass accurate STT mock that corrects the fast draft
         self.ctx._stt_accurate_override = _StubSTT("Kupiliśmy chleb żytni i masło z Biedronki.")
@@ -855,6 +879,95 @@ class SignalChat1to1AndGroupsTests(unittest.TestCase):
             }
         )
         self.assertEqual(r_stranger["action"], "ignored_non_resident_in_group")
+
+    def test_multi_account_resident_signal_dedup_nts_and_private_redirect(self) -> None:
+        dom_internal = "DOM_MULTI_INTERNAL"
+        dom_api = encode_signal_api_group_id(dom_internal)
+        groups = [{"id": dom_api, "internal_id": dom_internal, "name": "Dom (Alfred)", "members": ["+48665763670", "+48517459221"]}]
+        sig_przemek = _StubSignalConnector(sender_number="+48665763670", aci="aci-przemek", groups=groups)
+        sig_marta = _StubSignalConnector(sender_number="+48517459221", aci="aci-marta", groups=groups)
+        th = _StubTurnHandler(reply_text="Oto odpowiedź.")
+        ret = _StubRetriever(vault_withheld_on_public=False)
+        pg = _FakePG()
+        redis = _FakeRedis()
+        save_signal_chat_config(
+            redis,
+            {"enabled": True, "note_to_self_enabled": True, "edit_in_place_enabled": False, "group_modes": {dom_api: "always"}},
+        )
+        worker = SignalChatWorker(
+            signal_connector=sig_przemek,
+            turn_handler=th,  # type: ignore[arg-type]
+            retriever=ret,  # type: ignore[arg-type]
+            pg=pg,
+            redis_client=redis,
+            person_registry_provider=pg.load_persons,
+        )
+        # Register Marta's second linked Signal account alongside Przemek's
+        worker._connectors["+48517459221"] = sig_marta
+        now_ms = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+
+        # 1. Both linked accounts receive the SAME group message -> ONLY ONE replies (0 duplicates!)
+        msg_przemek_view = {
+            "source": "+48517459221",
+            "timestamp": now_ms,
+            "text": "Która godzina wizyty Romka?",
+            "group_id": dom_internal,
+            "is_sync_sent": False,
+            "is_note_to_self": False,
+        }
+        msg_marta_view = {
+            "source": "+48517459221",
+            "timestamp": now_ms,
+            "text": "Która godzina wizyty Romka?",
+            "group_id": dom_internal,
+            "is_sync_sent": True,
+            "is_note_to_self": False,
+        }
+        r1 = worker.handle_message(msg_przemek_view, signal_connector=sig_przemek)
+        r2 = worker.handle_message(msg_marta_view, signal_connector=sig_marta)
+        self.assertEqual(r1["action"], "replied")
+        self.assertEqual(r2["action"], "ignored_duplicate")
+        self.assertEqual(len(sig_przemek.sent) + len(sig_marta.sent), 1)
+
+        # 2. Marta writes in HER OWN Note-to-Self -> SOLO_MARTA private vault, replied via Marta's connector!
+        r_marta_nts = worker.handle_message(
+            {
+                "source": "+48517459221",
+                "destination": "+48517459221",
+                "timestamp": now_ms + 100,
+                "text": "Pokaż moje prywatne notatki",
+                "group_id": "",
+                "is_sync_sent": True,
+                "is_note_to_self": True,
+            },
+            signal_connector=sig_marta,
+        )
+        self.assertEqual(r_marta_nts["action"], "replied")
+        self.assertEqual(r_marta_nts["requester"], "marta")
+        self.assertEqual(r_marta_nts["channel"], "private")
+        self.assertEqual(th.calls[-1]["privacy"].mode, HouseMode.SOLO_MARTA)
+        self.assertEqual(len(sig_marta.sent), 1)
+        self.assertEqual(sig_marta.sent[-1]["recipient"], "+48517459221")
+        self.assertIn("[SEJF:marta]", sig_marta.sent[-1]["message"])
+
+        # 3. Private vault redirect from group for Marta -> routed straight to Marta's own linked Note-to-Self!
+        ret.vault_withheld_on_public = True
+        r_redir = worker.handle_message(
+            {
+                "source": "+48517459221",
+                "timestamp": now_ms + 200,
+                "text": "Jaki jest mój prywatny PIN?",
+                "group_id": dom_internal,
+                "is_sync_sent": False,
+                "is_note_to_self": False,
+            },
+            signal_connector=sig_przemek,
+        )
+        self.assertTrue(r_redir["private_redirect_sent"])
+        # Private answer went through sig_marta (Marta's own Note-to-Self, NOT Przemek's DM!)
+        self.assertEqual(len(sig_marta.sent), 2)
+        self.assertEqual(sig_marta.sent[-1]["recipient"], "+48517459221")
+        self.assertIn("[SEJF:marta]", sig_marta.sent[-1]["message"])
 
 
 if __name__ == "__main__":

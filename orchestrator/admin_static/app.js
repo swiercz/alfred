@@ -6958,11 +6958,37 @@ async function loadBridgesTab() {
     }
     for (const a of (data.signal?.accounts || [])) {
       if (a.number) {
-        opts.push({ v: `signal:${a.number}`, lbl: `💬 Signal: ${a.number}` });
+        const nm = a.display_name || findPersonInCache(a.number)?.display_name || "";
+        opts.push({ v: `signal:${a.number}`, lbl: `💬 Signal: ${nm ? `${nm} (${a.number})` : a.number}` });
       }
     }
     bfAcctSel.innerHTML = opts.map((o) => `<option value="${esc(o.v)}">${esc(o.lbl)}</option>`).join("");
     if (opts.some((o) => o.v === prevVal)) bfAcctSel.value = prevVal;
+  }
+
+  // Keep WhatsApp / Messenger / Signal resident dropdowns synced with dynamic adult household residents
+  const dynResidents = Array.isArray(data.residents) && data.residents.length
+    ? data.residents
+    : [
+        { owner: "przemek", display_name: "Przemek", phone_number: data.resident_phones?.przemek || "" },
+        { owner: "marta", display_name: "Marta", phone_number: data.resident_phones?.marta || "" },
+      ];
+  for (const selId of ["#wa-user", "#fb-user"]) {
+    const sel = $(selId);
+    if (!sel) continue;
+    const prevU = sel.value || "przemek";
+    sel.innerHTML = dynResidents
+      .map((r) => `<option value="${esc(r.owner)}">@${esc(r.owner)}:alfred.local (${esc(r.display_name || r.owner)})</option>`)
+      .join("");
+    if (dynResidents.some((r) => r.owner === prevU)) sel.value = prevU;
+  }
+  const sigPairSel = $("#signal-pair-owner");
+  if (sigPairSel) {
+    const prevS = sigPairSel.value;
+    sigPairSel.innerHTML = dynResidents
+      .map((r) => `<option value="${esc(r.owner)}">${esc(r.display_name || r.owner)}${r.phone_number ? ` (${esc(r.phone_number)})` : ""}</option>`)
+      .join("") + `<option value="">Inne urządzenie / dedykowany numer</option>`;
+    if (Array.from(sigPairSel.options).some((o) => o.value === prevS)) sigPairSel.value = prevS;
   }
 
   // Visual Paired Accounts Cards (WhatsApp RO, Messenger RO, Signal 1:1)
@@ -7011,37 +7037,68 @@ async function loadBridgesTab() {
 
   const sig = data.signal || {};
   const sigOn = (sig.paired_count || 0) > 0;
-  const sigRows = sigOn
-    ? (sig.accounts || []).map((a) => {
-        const sigPerson = findPersonInCache(a.number);
-        const sigOwnerBadge = sigPerson ? ` ${personLinkPillHtml(sigPerson)}` : "";
-        return `<div class="acct-row is-on">
-        <div>
-          <div class="acct-title">${esc(a.number)}${sigOwnerBadge} <span class="pill pill-ok">● POŁĄCZONY</span></div>
-          <div class="acct-sub">Dwukierunkowy czat 1:1 z Alfredem + sejfy</div>
-        </div>
-        <div class="btn-row">
-          ${renderArchiveDropdown("signal", `signal:${a.number}`)}
-          <button type="button" class="btn btn-secondary btn-sm" data-signal-qr-btn="1">📷 QR</button>
-        </div>
-      </div>`;
-      }).join("")
-    : `<div class="acct-row">
-        <div>
-          <div class="acct-title">Brak sparowanego urządzenia <span class="pill pill-muted">○ Niesparowany</span></div>
-          <div class="acct-sub">Sparuj jako Linked Device (kod QR poniżej)</div>
-        </div>
-        <button type="button" class="btn btn-primary btn-sm" data-signal-qr-btn="1">📷 Paruj QR</button>
-      </div>`;
+  const sigResidents = Array.isArray(sig.residents) && sig.residents.length
+    ? sig.residents
+    : dynResidents.map((r) => {
+        const hit = (sig.accounts || []).find((a) => a.owner === r.owner || (r.phone_number && a.number && a.number.slice(-9) === String(r.phone_number).replace(/\D+/g, "").slice(-9)));
+        return {
+          owner: r.owner,
+          display_name: r.display_name || r.owner,
+          expected_phone: r.phone_number || "",
+          connected: !!hit,
+          number: hit?.number || "",
+          worker_connected: !!hit?.worker_connected,
+        };
+      });
+  const sigExtra = Array.isArray(sig.extra_accounts) ? sig.extra_accounts : [];
+  const sigResRows = sigResidents.map((r) => {
+    const statusBadge = r.connected
+      ? `<span class="pill pill-ok">● POŁĄCZONY</span>${r.worker_connected ? ' <span class="pill pill-blue" title="Aktywny nasłuch WebSocket">live</span>' : ""}`
+      : `<span class="pill pill-muted">○ Niesparowany</span>`;
+    const subTxt = r.connected
+      ? `${esc(r.number)} • Notatka dla siebie (sejf) + Grupy`
+      : `${r.expected_phone ? `${esc(r.expected_phone)} • ` : ""}Gotowy do parowania QR (Linked Device)`;
+    const actionBtns = r.connected
+      ? `${renderArchiveDropdown("signal", `signal:${r.number}`)}
+         <button type="button" class="btn btn-danger btn-sm" data-signal-logout-num="${esc(r.number)}" data-owner="${esc(r.owner)}">🔓 Wyloguj</button>`
+      : `<button type="button" class="btn btn-primary btn-sm" data-signal-qr-btn="1" data-owner="${esc(r.owner)}" data-expected-phone="${esc(r.expected_phone || "")}">📷 Paruj QR</button>`;
+    return `<div class="acct-row ${r.connected ? "is-on" : ""}">
+      <div>
+        <div class="acct-title">${personLinkPillHtml(r.owner, { label: `@${r.owner}` })} ${statusBadge}</div>
+        <div class="acct-sub">${subTxt}</div>
+      </div>
+      <div class="btn-row">${actionBtns}</div>
+    </div>`;
+  }).join("");
+  const sigExtraRows = sigExtra.map((a) => {
+    const sigPerson = findPersonInCache(a.number);
+    const sigOwnerBadge = sigPerson ? ` ${personLinkPillHtml(sigPerson)}` : "";
+    return `<div class="acct-row is-on">
+      <div>
+        <div class="acct-title">${esc(a.number)}${sigOwnerBadge} <span class="pill pill-ok">● POŁĄCZONY</span></div>
+        <div class="acct-sub">Dodatkowe / dedykowane konto Signal</div>
+      </div>
+      <div class="btn-row">
+        ${renderArchiveDropdown("signal", `signal:${a.number}`)}
+        <button type="button" class="btn btn-danger btn-sm" data-signal-logout-num="${esc(a.number)}" data-owner="${esc(a.owner || "")}">🔓 Wyloguj</button>
+      </div>
+    </div>`;
+  }).join("");
+  const sigHeaderBadge = sigExtra.length
+    ? `${sig.paired_count || 0} kont`
+    : `${sig.paired_count || 0}/${sigResidents.length} sparow.`;
 
   const sigCard = `<div class="acct-card ${sigOn ? "connected" : ""}">
     <div class="card-header">
-      <div><strong>💬 Signal 1:1</strong><div class="acct-sub">Tryb: Dwukierunkowy czat z Alfredem</div></div>
-      <span class="pill ${sigOn ? "pill-ok" : "pill-warn"}">${sig.paired_count || 0} kont</span>
+      <div><strong>💬 Signal 1:1 i Grupy</strong><div class="acct-sub">Dwukierunkowy czat i sejfy dla każdego domownika</div></div>
+      <span class="pill ${sigOn ? "pill-ok" : "pill-warn"}">${esc(sigHeaderBadge)}</span>
     </div>
-    ${sigRows}
+    ${sigResRows}${sigExtraRows}
     <div class="kv-row"><span class="kv-key">Daemon signal-api</span><span class="kv-val">${sig.ok ? `<span class="pill pill-ok">v${esc(sig.about?.version || "?")} (${esc(sig.about?.mode || "?")})</span>` : `<span class="pill pill-err">OFFLINE</span>`}</span></div>
     <div class="kv-row"><span class="kv-key">Wiadomości w archiwum</span><span class="kv-val"><strong>${sig.stats?.messages_total ?? 0}</strong> (czeka L2: ${sig.stats?.uncompressed_count ?? 0})</span></div>
+    <div class="btn-row mt-8" style="justify-content:flex-end">
+      <button type="button" class="btn btn-secondary btn-xs" data-signal-qr-btn="1" data-owner="">➕ Paruj kolejne konto / numer</button>
+    </div>
   </div>`;
 
   $("#paired-accounts-grid").innerHTML =
@@ -7087,10 +7144,15 @@ function renderSignalChatPanel(chat) {
   if (!chat) return;
   signalChatOverviewCache = chat;
   const w = chat.worker || {};
+  const acctsDetail = Array.isArray(chat.accounts_detail) && chat.accounts_detail.length
+    ? chat.accounts_detail
+    : (chat.accounts || []).map((n) => ({ number: n, display_name: n, worker_connected: !!w.connected }));
+  const connectedCount = acctsDetail.filter((a) => a.worker_connected).length;
   const wPill = $("#signal-worker-pill");
   if (wPill) {
-    if (w.connected) {
-      wPill.textContent = `🟢 Nasłuchuje na żywo (odp.: ${w.replies_sent ?? 0})`;
+    if (w.connected || connectedCount > 0) {
+      const cntLbl = acctsDetail.length > 1 ? ` • ${connectedCount}/${acctsDetail.length} kont` : "";
+      wPill.textContent = `🟢 Nasłuchuje na żywo${cntLbl} (odp.: ${w.replies_sent ?? 0})`;
       wPill.className = "pill pill-ok";
     } else if (chat.account) {
       wPill.textContent = `🟡 Konto sparowane • worker uruchamia się`;
@@ -7104,16 +7166,31 @@ function renderSignalChatPanel(chat) {
   const howto = $("#signal-howto-box");
   if (howto) {
     if (!chat.account) {
-      howto.innerHTML = '<div class="alert alert-warn">Sparuj konto Signal kodem QR poniżej, aby uruchomić rozmowy 1:1 i czat grupowy z Alfredem.</div>';
+      howto.innerHTML = '<div class="alert alert-warn">Sparuj konto Signal kodem QR poniżej (dla Przemka i/lub Marty), aby uruchomić rozmowy 1:1 i czat grupowy z Alfredem.</div>';
+    } else if (chat.topology === "multi_linked_device") {
+      const pills = acctsDetail
+        .map((a) => `<span class="pill ${a.worker_connected ? "pill-ok" : "pill-warn"}">${esc(a.display_name || a.number)} (${esc(a.number)})</span>`)
+        .join(" ");
+      howto.innerHTML = `<div class="signal-howto-grid">
+        <div class="signal-howto-box">
+          <strong>📝 Osobne rozmowy 1:1 i sejfy dla każdego domownika:</strong><br/>
+          <div class="mt-4">${pills}</div>
+          <div class="mt-4">Każdy ze sparowanych domowników otwiera na swoim telefonie czat <strong>„Notatka dla siebie” (Note to Self)</strong> i pisze bezpośrednio do Alfreda — odpowiedzi i prywatne alerty trafiają wyłącznie do jego własnego sejfu (bez widoczności u drugiego domownika).</div>
+        </div>
+        <div class="signal-howto-box">
+          <strong>👥 Czat grupowy (wspólny kanał domowy):</strong><br/>
+          Alfred słucha obu kont równolegle z automatyczną deduplikacją — na wspólnej grupie (np. <strong>Dom (Alfred)</strong>) odpowiada <strong>dokładnie raz</strong> (0 duplikatów) i edytuje tablicę zakupów/wydatków w miejscu. Prywatne pytania zadane na grupie kieruje bezpośrednio do „Notatki dla siebie” pytającego.
+        </div>
+      </div>`;
     } else if (chat.topology === "linked_device") {
       const ownerName = esc(chat.owner_display_name || chat.owner_person_id || "Domownik");
       const martaNum = esc(chat.resident_phones?.marta || "+48517459221");
       howto.innerHTML = `<div class="signal-howto-grid">
         <div class="signal-howto-box">
           <strong>📝 Rozmowa 1:1 z Alfredem (Twój sejf):</strong><br/>
-          Sparowano Twój numer (<strong>${esc(chat.account)}</strong> — ${ownerName}) jako <em>Linked Device</em>.<br/>
+          Sparowano numer (<strong>${esc(chat.account)}</strong> — ${ownerName}) jako <em>Linked Device</em>.<br/>
           Otwórz w Signalu czat <strong>„Notatka dla siebie” (Note to Self)</strong> i po prostu napisz pytanie! Alfred odpowie w tym samym czacie z prefiksem <code>🤖 Alfred:</code> (pełny dostęp do Twojego sejfu lokalnie na Bocianie).<br/>
-          <em>W DM z Martą możesz też wywołać Alfreda pisząc <code>Alfred, ...</code>.</em>
+          <em>W zakładce „Konta i Parowanie” (lub poniżej) możesz również sparować telefon drugiego domownika, aby miał własną prywatną „Notatkę dla siebie” i osobisty sejf!</em>
         </div>
         <div class="signal-howto-box">
           <strong>👥 Czat grupowy (Przemek + Marta + Alfred):</strong><br/>
@@ -7129,7 +7206,7 @@ function renderSignalChatPanel(chat) {
       howto.innerHTML = `<div class="signal-howto-grid">
         <div class="signal-howto-box">
           <strong>💬 Rozmowa 1:1 (dedykowany numer Alfreda):</strong><br/>
-          Przemek i Marta mogą pisać zwykłe wiadomości 1:1 na numer <strong>${esc(chat.account)}</strong> — każdy domownik dostaje swój własny kanał 1:1 i dostęp wyłącznie do własnego sejfu.
+          Domownicy mogą pisać zwykłe wiadomości 1:1 na numer <strong>${esc(chat.account)}</strong> — każdy domownik dostaje swój własny kanał 1:1 i dostęp wyłącznie do własnego sejfu.
         </div>
         <div class="signal-howto-box">
           <strong>👥 Czat grupowy:</strong><br/>
@@ -7206,13 +7283,31 @@ function renderSignalChatPanel(chat) {
     }
   }
 
-  // Populate datalist for 1:1 / Group test send
+  // Populate sender selector & target datalist for 1:1 / Group test send
+  const sndSel = $("#signal-test-sender");
+  if (sndSel) {
+    const prevSnd = sndSel.value;
+    const sOpts = acctsDetail.length
+      ? acctsDetail.map((a) => `<option value="${esc(a.number)}">${esc(a.display_name || a.number)} (${esc(a.number)})</option>`)
+      : ['<option value="">Brak sparowanego konta</option>'];
+    sndSel.innerHTML = sOpts.join("");
+    if (prevSnd && acctsDetail.some((a) => a.number === prevSnd)) sndSel.value = prevSnd;
+  }
   const dl = $("#signal-test-targets");
   if (dl) {
     const opts = [];
-    if (chat.account) opts.push(`<option value="${esc(chat.account)}">📝 Notatka dla siebie (${esc(chat.account)})</option>`);
+    const seenT = new Set();
+    for (const a of acctsDetail) {
+      if (a.number && !seenT.has(a.number)) {
+        seenT.add(a.number);
+        opts.push(`<option value="${esc(a.number)}">📝 Notatka dla siebie — ${esc(a.display_name || a.number)} (${esc(a.number)})</option>`);
+      }
+    }
     for (const [k, ph] of Object.entries(chat.resident_phones || {})) {
-      if (ph && ph !== chat.account) opts.push(`<option value="${esc(ph)}">👤 ${esc(k)} (${esc(ph)})</option>`);
+      if (ph && !seenT.has(ph)) {
+        seenT.add(ph);
+        opts.push(`<option value="${esc(ph)}">👤 ${esc(k)} (${esc(ph)})</option>`);
+      }
     }
     for (const g of groups) {
       opts.push(`<option value="${esc(g.id)}">👥 Grupa: ${esc(g.name)}</option>`);
@@ -8146,11 +8241,11 @@ function closePairModal() {
   $("#pair-modal")?.classList.add("hidden");
 }
 
-async function openPairModal({ platform, user = "przemek", mode = "qr" }) {
+async function openPairModal({ platform, user = "przemek", mode = "qr", expectedPhone = "" }) {
   const modal = $("#pair-modal");
   if (!modal) return;
   stopBridgePolling();
-  pairModalState = { platform, user, mode, initialSigCount: 0 };
+  pairModalState = { platform, user, mode, expectedPhone, initialSigCount: 0, initialSigAccounts: [] };
 
   const daysSel = $("#pair-modal-days");
   const srcDays = platform === "whatsapp" ? $("#wa-pair-backfill-days")
@@ -8197,8 +8292,11 @@ async function openPairModal({ platform, user = "przemek", mode = "qr" }) {
     modal.classList.remove("hidden");
     await startPairModalFlow();
   } else if (platform === "signal") {
-    $("#pair-modal-title").textContent = "💬 Parowanie Signal 1:1 (Linked Device)";
-    $("#pair-modal-sub").textContent = "Dwukierunkowy czat 1:1 z Alfredem + dostęp do sejfów osobistych.";
+    const whoLbl = user ? ` — @${user}${expectedPhone ? ` (${expectedPhone})` : ""}` : " (kolejne urządzenie)";
+    $("#pair-modal-title").textContent = `💬 Parowanie Signal${whoLbl}`;
+    $("#pair-modal-sub").textContent = user
+      ? `Dwukierunkowy czat 1:1 (Notatka dla siebie + sejf PRIVATE:${user}) i wspólne grupy. Nie nadpisuje już sparowanych kont innych domowników.`
+      : "Dwukierunkowy czat 1:1 z Alfredem + sejfy osobiste (wiele kont równolegle).";
     modal.classList.remove("hidden");
     await startPairModalFlow();
   }
@@ -8236,31 +8334,48 @@ async function startPairModalFlow() {
       fbPollTimer = setInterval(() => pollMatrixBridge("messenger"), 3000);
     }
   } else if (platform === "signal") {
-    stBox.innerHTML = `<div class="alert alert-info">⏳ Generuję kod QR Signal Linked Device…</div>`;
+    const ownerTag = (user || "").trim().toLowerCase();
+    const devName = ownerTag ? `alfred-${ownerTag}` : "alfred";
+    const expPh = pairModalState?.expectedPhone || "";
+    stBox.innerHTML = `<div class="alert alert-info">⏳ Generuję kod QR Signal Linked Device${ownerTag ? ` dla <strong>@${esc(ownerTag)}</strong>` : ""}…</div>`;
     qrWrap.classList.add("hidden");
     try {
-      const pre = await apiJson("/api/bridges/signal/status").catch(() => ({ accounts: [] }));
-      pairModalState.initialSigCount = (pre.accounts || []).length;
-      const data = await apiJson(`/api/bridges/signal/qr?device_name=alfred&backfill_days=${encodeURIComponent(days)}`);
-      qrEl.innerHTML = `<img src="${data.qr_data_url}" alt="Signal QR" /><span>Signal → Ustawienia → Powiązane urządzenia → +</span>`;
+      const pre = await apiJson("/api/bridges/signal/status?refresh=1").catch(() => ({ accounts: [] }));
+      const preList = Array.isArray(pre.accounts) ? pre.accounts : [];
+      pairModalState.initialSigCount = preList.length;
+      pairModalState.initialSigAccounts = preList;
+      const qrParams = new URLSearchParams({
+        device_name: devName,
+        backfill_days: String(days),
+      });
+      if (ownerTag) qrParams.set("owner", ownerTag);
+      const data = await apiJson(`/api/bridges/signal/qr?${qrParams.toString()}`);
+      const phoneHint = ownerTag
+        ? `Telefon @${ownerTag}${expPh ? ` (${expPh})` : ""}: Signal → Ustawienia → Powiązane urządzenia → +`
+        : "Signal → Ustawienia → Powiązane urządzenia → +";
+      qrEl.innerHTML = `<img src="${data.qr_data_url}" alt="Signal QR" /><span>${esc(phoneHint)}</span>`;
       stepsEl.textContent = data.history_transfer_hint || "Zeskanuj kod w aplikacji Signal na telefonie i zatwierdź transfer historii (~45 dni).";
       qrWrap.classList.remove("hidden");
-      stBox.innerHTML = `<div class="alert alert-info">📱 Zeskanuj kod QR aplikacją Signal na telefonie. Okno automatycznie wykryje sparowane urządzenie.</div>`;
+      stBox.innerHTML = `<div class="alert alert-info">📱 Zeskanuj kod QR aplikacją Signal${ownerTag ? ` na telefonie <strong>@${esc(ownerTag)}</strong>` : " na telefonie"}. Okno automatycznie wykryje nowe sparowane konto.</div>`;
       // Also mirror into inline box on the page
       const box = $("#signal-qr-box");
       if (box) {
-        box.innerHTML = `<img src="${data.qr_data_url}" alt="Signal QR" /><span>Zeskanuj w Signal → Urządzenia powiązane</span>`;
+        box.innerHTML = `<img src="${data.qr_data_url}" alt="Signal QR" /><span>${esc(phoneHint)}</span>`;
         box.classList.remove("hidden");
       }
       if (sigPollTimer) clearInterval(sigPollTimer);
       sigPollTimer = setInterval(async () => {
         try {
-          const st = await apiJson("/api/bridges/signal/status");
-          if ((st.accounts || []).length > (pairModalState?.initialSigCount ?? 0)) {
+          const st = await apiJson("/api/bridges/signal/status?refresh=1");
+          const nowList = Array.isArray(st.accounts) ? st.accounts : [];
+          const prevSet = new Set(pairModalState?.initialSigAccounts || []);
+          const added = nowList.filter((a) => !prevSet.has(a));
+          if (added.length > 0 || nowList.length > (pairModalState?.initialSigCount ?? 0)) {
             stopBridgePolling();
             qrWrap.classList.add("hidden");
-            stBox.innerHTML = `<div class="alert alert-ok">✅ <strong>Signal sparowany!</strong> Wykryto konto: <code>${esc((st.accounts || []).join(", "))}</code>.</div>`;
-            showToast("Signal sparowany pomyślnie!");
+            const addedLbl = added.length ? added.join(", ") : nowList.join(", ");
+            stBox.innerHTML = `<div class="alert alert-ok">✅ <strong>Signal sparowany!</strong> Dodano konto: <code>${esc(addedLbl)}</code>. Worker automatycznie uruchomi nasłuch w ciągu kilku sekund.</div>`;
+            showToast(`Sparowano konto Signal: ${addedLbl}`);
             loadBridgesTab().catch(() => {});
           }
         } catch {}
@@ -11095,7 +11210,23 @@ document.addEventListener("DOMContentLoaded", () => {
       switchSectionSubtab("bridges", "backfill");
       await runBridgesBackfill();
     } else if (t.dataset.signalQrBtn) {
-      await openPairModal({ platform: "signal", user: "przemek", mode: "qr" });
+      await openPairModal({
+        platform: "signal",
+        user: t.dataset.owner || "",
+        mode: "qr",
+        expectedPhone: t.dataset.expectedPhone || "",
+      });
+    } else if (t.dataset.signalLogoutNum) {
+      const num = t.dataset.signalLogoutNum;
+      const owner = t.dataset.owner || "";
+      const who = owner ? ` (@${owner})` : "";
+      if (!confirm(`Odłączyć konto Signal ${num}${who} z Alfreda?\n\nUsunie to tylko sesję Linked Device na serwerze Alfreda (konto na telefonie oraz konta innych domowników pozostaną nietknięte).`)) return;
+      await apiJson("/api/bridges/signal/remove", {
+        method: "POST",
+        body: JSON.stringify({ number: num }),
+      });
+      showToast(`Odłączono konto Signal ${num}`);
+      await loadBridgesTab();
     } else if (t.dataset.pickDelChat) {
       switchTab("cleanup", "chat");
       $("#del-chat-platform").value = t.dataset.pickDelChat;
@@ -12450,20 +12581,23 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
   $("#btn-signal-test-self")?.addEventListener("click", () => {
-    const acc = signalChatOverviewCache?.account || "";
+    const acc = ($("#signal-test-sender")?.value || signalChatOverviewCache?.account || "").trim();
     if (!acc) { showToast("Brak sparowanego konta Signal", true); return; }
     if ($("#signal-test-to")) $("#signal-test-to").value = acc;
     if ($("#signal-test-msg")) $("#signal-test-msg").value = "Cześć! Test Notatki dla siebie z panelu Alfreda.";
   });
   $("#btn-signal-qr").addEventListener("click", () => {
-    openPairModal({ platform: "signal", user: "przemek", mode: "qr" }).catch((e) => showToast(e.message, true));
+    const owner = ($("#signal-pair-owner")?.value || "").trim();
+    const expPh = owner ? (findPersonInCache(owner)?.phone_number || signalChatOverviewCache?.resident_phones?.[owner] || "") : "";
+    openPairModal({ platform: "signal", user: owner, mode: "qr", expectedPhone: expPh }).catch((e) => showToast(e.message, true));
   });
   $("#btn-signal-test").addEventListener("click", async () => {
     try {
       const target = ($("#signal-test-to").value || "").trim();
+      const sender = ($("#signal-test-sender")?.value || "").trim();
       const r = await apiJson("/api/bridges/signal/test", {
         method: "POST",
-        body: JSON.stringify({ recipient: target, message: $("#signal-test-msg").value, is_group: target.startsWith("group.") }),
+        body: JSON.stringify({ sender, recipient: target, message: $("#signal-test-msg").value, is_group: target.startsWith("group.") }),
       });
       $("#signal-test-result").innerHTML = `<div class="alert alert-ok">✅ Wysłano! <code>${esc(JSON.stringify(r))}</code></div>`;
     } catch (e) {

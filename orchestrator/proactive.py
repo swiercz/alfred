@@ -1134,7 +1134,27 @@ class NotificationBroker:
                                 except TypeError:
                                     res = self.signal_connector.send_message(canonical_target, sig_msg)
                         else:
-                            res = self.signal_connector.send_message(canonical_target, sig_msg)
+                            # If target resident has their own linked Signal account, send straight to their own Note-to-Self
+                            # so private alerts never appear in the other resident's DM chat!
+                            send_conn = self.signal_connector
+                            if isinstance(self.signal_connector, SignalConnector) and not self.signal_connector.dry_run and self.signal_connector.base_url:
+                                t_tail = re.sub(r"\D+", "", str(canonical_target or ""))[-9:]
+                                if t_tail and t_tail != re.sub(r"\D+", "", str(self.signal_connector.sender_number or ""))[-9:]:
+                                    try:
+                                        accts = self.signal_connector.list_accounts()
+                                        for a in accts:
+                                            anum = str(a.get("number") or "").strip()
+                                            if anum and re.sub(r"\D+", "", anum)[-9:] == t_tail:
+                                                send_conn = SignalConnector(
+                                                    base_url=self.signal_connector.base_url,
+                                                    sender_number=anum,
+                                                    timeout=self.signal_connector.timeout,
+                                                )
+                                                canonical_target = anum
+                                                break
+                                    except Exception:
+                                        pass
+                            res = send_conn.send_message(canonical_target, sig_msg)
                         if isinstance(res, dict) and res.get("timestamp") is not None:
                             record_signal_outbound_echo(
                                 self.redis_client,

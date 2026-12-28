@@ -2981,9 +2981,15 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
             <!-- Pairing QR & Quick Test Send (1:1 or Group) -->
             <details class="mt-12">
-              <summary class="drawer-summary">📷 Parowanie QR (Linked Device) i wysyłka testowa (1:1 lub Grupa)</summary>
+              <summary class="drawer-summary">📷 Parowanie QR (Linked Device dla domowników) i wysyłka testowa (1:1 lub Grupa)</summary>
               <div class="inline-controls mt-8">
-                <span class="muted-note">📅 Okno historii przy parowaniu/backfillu:</span>
+                <span class="muted-note">👤 Konto domownika:</span>
+                <select id="signal-pair-owner" class="select-sm">
+                  <option value="przemek">Przemek</option>
+                  <option value="marta">Marta</option>
+                  <option value="">Inne urządzenie / dedykowany numer</option>
+                </select>
+                <span class="muted-note">📅 Okno historii:</span>
                 <select id="signal-pair-backfill-days" class="select-sm">
                   <option value="7">7 dni</option>
                   <option value="30">30 dni</option>
@@ -2998,6 +3004,11 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
               <div class="muted-note mt-12">Wyślij testową wiadomość (1:1, Notatka dla siebie lub wybrana grupa):</div>
               <div class="controls-grid mt-8">
+                <label>Konto nadawcy (Signal)
+                  <select id="signal-test-sender" class="select-sm">
+                    <option value="">Domyślne (pierwsze sparowane)</option>
+                  </select>
+                </label>
                 <label>Cel (wybierz lub wpisz +48… / group.…)
                   <input id="signal-test-to" type="text" list="signal-test-targets" placeholder="+48665763670 lub group...." />
                   <datalist id="signal-test-targets"></datalist>

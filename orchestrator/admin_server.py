@@ -4227,12 +4227,67 @@ class AlfredAdminContext:
             "assets": self.get_assets_status(),
         }
 
+    def _effective_person_registry(self) -> PersonRegistry:
+        reg = self.hps.registry
+        try:
+            if hasattr(self.pg, "load_persons"):
+                db_reg = self.pg.load_persons()
+                if db_reg and db_reg.all():
+                    reg = db_reg
+        except Exception:
+            pass
+        return reg
+
+    def _household_residents_for_bridges(self) -> list[dict[str, Any]]:
+        """Return ordered adult household residents (`przemek`, `marta`, + any extra `domownik`/`voice_access=full`)."""
+        reg = self._effective_person_registry()
+        res_phones = self._resident_phones()
+        ordered_ids: list[str] = ["przemek", "marta"]
+        for p in reg.all():
+            pid = str(p.person_id or "").strip().lower()
+            if not pid or pid in ordered_ids:
+                continue
+            rel = str(p.relation or "").strip().lower()
+            if p.voice_access == "full" or rel == "domownik":
+                ordered_ids.append(pid)
+
+        out: list[dict[str, Any]] = []
+        for pid in ordered_ids:
+            prof = reg.get(pid)
+            primary_ph = (prof.phone_number if prof and prof.phone_number else "") or str(res_phones.get(pid) or "")
+            all_ph: list[str] = []
+            if primary_ph:
+                all_ph.append(primary_ph)
+            if prof is not None:
+                for ph in prof.all_phones():
+                    if ph and ph not in all_ph:
+                        all_ph.append(ph)
+            out.append(
+                {
+                    "owner": pid,
+                    "display_name": (prof.display_name if prof and prof.display_name else pid.capitalize()),
+                    "phone_number": primary_ph,
+                    "all_phones": all_ph,
+                }
+            )
+        return out
+
+    def remove_signal_account(self, number: str) -> dict[str, Any]:
+        """Unlink a single Signal Linked Device without touching other residents' paired Signal accounts."""
+        num = (number or "").strip()
+        if not num:
+            raise ValueError("Podaj numer konta Signal do odłączenia")
+        res = self.bridges.signal_remove_account(num)
+        self._signal_connector_cache = {}
+        self._backfill_targets_cache = None
+        return res
+
     def bridges_accounts_summary(self) -> dict[str, Any]:
         """Unified visual summary of paired WhatsApp, Messenger, and Signal accounts + archive stats & chat scopes."""
         health = self.bridge_monitor.check_all()
         chat_stats = self.pg.admin_chat_apps_stats(include_vaults=self.debug_mode)
         paired = self.pg.admin_bridge_paired_accounts()
-        sig = self.bridges.signal_status()
+        sig = self._call_signal_status(force=False)
         configured_mx = dict(parse_matrix_sync_accounts(
             self.env_mgr._read_raw_map().get("MATRIX_SYNC_ACCOUNTS", os.environ.get("MATRIX_SYNC_ACCOUNTS", ""))
         ))
@@ -4241,6 +4296,8 @@ class AlfredAdminContext:
             if hasattr(self.pg, "list_archived_chats_with_scopes")
             else []
         )
+        household_residents = self._household_residents_for_bridges()
+        reg = self._effective_person_registry()
 
         def _build_matrix_platform(plat: str, health_key: str) -> dict[str, Any]:
             db_logins = paired.get(plat, [])
@@ -4248,11 +4305,13 @@ class AlfredAdminContext:
             for row in db_logins:
                 by_owner.setdefault(row["owner"], []).append(row)
             residents: list[dict[str, Any]] = []
-            for owner in ("przemek", "marta"):
+            for r_info in household_residents:
+                owner = r_info["owner"]
                 owner_logins = by_owner.get(owner, [])
                 residents.append(
                     {
                         "owner": owner,
+                        "display_name": r_info["display_name"],
                         "mxid": f"@{owner}:alfred.local",
                         "has_matrix_token": owner in configured_mx,
                         "connected": len(owner_logins) > 0,
@@ -4269,26 +4328,74 @@ class AlfredAdminContext:
                 "stats": chat_stats.get(plat, {}),
             }
 
-        sig_accounts: list[dict[str, Any]] = []
-        detail_by_num = {a["number"]: a for a in (sig.get("accounts_detail") or []) if isinstance(a, dict) and a.get("number")}
-        for num in sig.get("accounts") or []:
-            n_str = str(num.get("number") if isinstance(num, dict) else num).strip()
-            if n_str:
-                sig_accounts.append({"number": n_str, "aci": (detail_by_num.get(n_str) or {}).get("aci", ""), "connected": True})
-
         sig_chat_ov: dict[str, Any] = {}
         try:
             sig_chat_ov = self.signal_chat_overview(force_refresh_groups=False, sig_status=sig)
         except Exception as exc:
             log.debug("Signal chat overview enrichment skipped: %s", exc)
 
+        worker_accts = ((sig_chat_ov.get("worker") or {}).get("accounts") or {}) if isinstance(sig_chat_ov, dict) else {}
+        sig_accounts: list[dict[str, Any]] = []
+        detail_by_num = {a["number"]: a for a in (sig.get("accounts_detail") or []) if isinstance(a, dict) and a.get("number")}
+        for num in sig.get("accounts") or []:
+            n_str = str(num.get("number") if isinstance(num, dict) else num).strip()
+            if not n_str:
+                continue
+            prof = reg.resolve_contact(platform="signal", sender_id=n_str, phone=n_str)
+            w_info = worker_accts.get(n_str) or {}
+            sig_accounts.append(
+                {
+                    "number": n_str,
+                    "aci": (detail_by_num.get(n_str) or {}).get("aci", ""),
+                    "connected": True,
+                    "owner": prof.person_id if prof is not None else None,
+                    "display_name": prof.display_name if prof is not None else None,
+                    "worker_connected": bool(w_info.get("connected", False)),
+                }
+            )
+
+        # Match paired Signal accounts to each adult household resident so EVERY resident has a dedicated pair/unlink row!
+        matched_sig_nums: set[str] = set()
+        sig_residents: list[dict[str, Any]] = []
+        for r_info in household_residents:
+            owner = r_info["owner"]
+            tails = {re.sub(r"\D+", "", ph)[-9:] for ph in (r_info.get("all_phones") or []) if len(re.sub(r"\D+", "", ph)) >= 9}
+            hit = None
+            for sa in sig_accounts:
+                sa_tail = re.sub(r"\D+", "", sa["number"])[-9:]
+                if sa.get("owner") == owner or (sa_tail and sa_tail in tails):
+                    hit = sa
+                    break
+            if hit is not None:
+                matched_sig_nums.add(hit["number"])
+            sig_residents.append(
+                {
+                    "owner": owner,
+                    "display_name": r_info["display_name"],
+                    "expected_phone": r_info.get("phone_number") or "",
+                    "connected": hit is not None,
+                    "number": hit["number"] if hit is not None else "",
+                    "aci": hit.get("aci", "") if hit is not None else "",
+                    "worker_connected": bool(hit.get("worker_connected", False)) if hit is not None else False,
+                }
+            )
+        sig_extra_accounts = [sa for sa in sig_accounts if sa["number"] not in matched_sig_nums]
+
         meta_plat = _build_matrix_platform("messenger", "mautrix-meta")
-        meta_plat["e2ee_backfill_enabled"] = self.docker.read_messenger_e2ee_backfill()
+        meta_plat["e2ee_backfill_enabled"] = (
+            self.docker.read_messenger_e2ee_backfill()
+            if hasattr(self.docker, "read_messenger_e2ee_backfill")
+            else None
+        )
         ignored_list = self.pg.list_ignored_chats() if hasattr(self.pg, "list_ignored_chats") else []
         return {
             "debug_mode": self.debug_mode,
             "vaults_accessible": bool(self.debug_mode),
             "resident_phones": self._resident_phones(),
+            "residents": [
+                {"owner": r["owner"], "display_name": r["display_name"], "phone_number": r["phone_number"]}
+                for r in household_residents
+            ],
             "default_backfill_days": self._default_backfill_days(),
             "backfill_job": self._backfill_state_snapshot(),
             "chats": chats_list,
@@ -4305,6 +4412,8 @@ class AlfredAdminContext:
                 "error": sig.get("error"),
                 "paired_count": len(sig_accounts),
                 "accounts": sig_accounts,
+                "residents": sig_residents,
+                "extra_accounts": sig_extra_accounts,
                 "stats": chat_stats.get("signal", {}),
                 "chat": sig_chat_ov,
             },
@@ -4363,13 +4472,27 @@ class AlfredAdminContext:
         except Exception:
             pass
 
-        reg = self.hps.registry
-        try:
-            db_reg = self.pg.load_persons()
-            if db_reg and db_reg.all():
-                reg = db_reg
-        except Exception:
-            pass
+        reg = self._effective_person_registry()
+
+        accounts_detail: list[dict[str, Any]] = []
+        linked_resident_count = 0
+        worker_accts = worker_status.get("accounts") if isinstance(worker_status.get("accounts"), dict) else {}
+        for acc in accounts:
+            ap = reg.resolve_contact(platform="signal", sender_id=acc, phone=acc)
+            is_res = bool(ap is not None and ap.voice_access == "full")
+            if is_res:
+                linked_resident_count += 1
+            wa = worker_accts.get(acc) if isinstance(worker_accts, dict) else None
+            accounts_detail.append(
+                {
+                    "number": acc,
+                    "owner_person_id": ap.person_id if ap else None,
+                    "display_name": ap.display_name if ap else acc,
+                    "is_resident": is_res,
+                    "worker_connected": bool(wa.get("connected")) if isinstance(wa, dict) else bool(worker_status.get("connected") and acc == primary),
+                    "replies_sent": int(wa.get("replies_sent") or 0) if isinstance(wa, dict) else 0,
+                }
+            )
 
         owner_prof = (
             reg.resolve_contact(platform="signal", sender_id=primary, phone=primary)
@@ -4378,6 +4501,8 @@ class AlfredAdminContext:
         )
         if not primary:
             topology = "unpaired"
+        elif linked_resident_count >= 2:
+            topology = "multi_linked_device"
         elif owner_prof is not None and owner_prof.voice_access == "full":
             topology = "linked_device"
         else:
@@ -4390,24 +4515,34 @@ class AlfredAdminContext:
         raw_groups: list[dict[str, Any]] = []
         groups_error: str | None = None
         conn_for_hh: SignalConnector | None = None
-        if primary and sig_st.get("ok"):
-            try:
-                conn = self._make_signal_connector(sender_number=primary)
-                conn_for_hh = conn
-                raw_groups = conn.list_groups(force_refresh=force_refresh_groups)
-                gm = cfg.get("group_modes") or {}
-                for g in raw_groups:
-                    gid = str(g.get("id") or "")
-                    iid = str(g.get("internal_id") or "")
-                    members = list(g.get("members") or [])
-                    member_labels: list[str] = []
-                    for m in members:
-                        mp = reg.resolve_contact(platform="signal", sender_id=m, phone=m)
-                        member_labels.append(mp.display_name if mp is not None else m)
-                    res_only = is_residents_only_signal_group(g, resident_phones=res_phones, person_registry=reg)
-                    cur_mode = str(gm.get(gid) or gm.get(iid) or "off")
-                    groups_out.append(
-                        {
+        if accounts and sig_st.get("ok"):
+            gm = cfg.get("group_modes") or {}
+            seen_group_keys: dict[str, dict[str, Any]] = {}
+            for acc in accounts:
+                try:
+                    conn = self._make_signal_connector(sender_number=acc)
+                    if conn_for_hh is None:
+                        conn_for_hh = conn
+                    acc_groups = conn.list_groups(force_refresh=force_refresh_groups)
+                    for g in acc_groups:
+                        gid = str(g.get("id") or "")
+                        iid = str(g.get("internal_id") or "")
+                        gkey = iid or gid
+                        if not gkey:
+                            continue
+                        if gkey in seen_group_keys:
+                            if acc not in seen_group_keys[gkey]["via_accounts"]:
+                                seen_group_keys[gkey]["via_accounts"].append(acc)
+                            continue
+                        raw_groups.append(g)
+                        members = list(g.get("members") or [])
+                        member_labels: list[str] = []
+                        for m in members:
+                            mp = reg.resolve_contact(platform="signal", sender_id=m, phone=m)
+                            member_labels.append(mp.display_name if mp is not None else m)
+                        res_only = is_residents_only_signal_group(g, resident_phones=res_phones, person_registry=reg)
+                        cur_mode = str(gm.get(gid) or gm.get(iid) or "off")
+                        entry = {
                             "id": gid,
                             "internal_id": iid,
                             "name": g.get("name") or "(grupa)",
@@ -4417,10 +4552,13 @@ class AlfredAdminContext:
                             "members_count": len(members),
                             "residents_only": res_only,
                             "mode": cur_mode,
+                            "via_accounts": [acc],
                         }
-                    )
-            except Exception as exc:
-                groups_error = str(exc)
+                        seen_group_keys[gkey] = entry
+                        groups_out.append(entry)
+                except Exception as exc:
+                    if not groups_error:
+                        groups_error = str(exc)
 
         hh_resolved = resolve_household_signal_group(
             conn_for_hh,
@@ -4442,6 +4580,7 @@ class AlfredAdminContext:
             "ok": bool(sig_st.get("ok")),
             "account": primary,
             "accounts": accounts,
+            "accounts_detail": accounts_detail,
             "topology": topology,
             "owner_person_id": owner_prof.person_id if owner_prof else None,
             "owner_display_name": owner_prof.display_name if owner_prof else None,
@@ -4469,8 +4608,9 @@ class AlfredAdminContext:
         members: list[str],
         description: str = "",
         mode: str = "always",
+        sender_number: str = "",
     ) -> dict[str, Any]:
-        conn = self._make_signal_connector()
+        conn = self._make_signal_connector(sender_number=sender_number)
         if conn.dry_run or not conn.sender_number:
             raise RuntimeError("Brak sparowanego konta Signal — najpierw zeskanuj kod QR.")
         res = conn.create_group(name=name, members=members, description=description)
@@ -10173,12 +10313,15 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         }
                     )
                 elif path == "/api/bridges/signal/status":
-                    self._send_json(ctx.bridges.signal_status())
+                    refresh_s = ((qs.get("refresh") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+                    self._send_json(ctx._call_signal_status(force=refresh_s))
                 elif path == "/api/bridges/signal/chat-config":
                     refresh_g = ((qs.get("refresh") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
                     self._send_json(ctx.signal_chat_overview(force_refresh_groups=refresh_g))
                 elif path == "/api/bridges/signal/qr":
-                    dev = (qs.get("device_name") or ["alfred"])[0]
+                    owner_q = re.sub(r"[^a-z0-9_-]+", "", ((qs.get("owner") or [""])[0]).strip().lower())
+                    raw_dev = ((qs.get("device_name") or [""])[0]).strip()
+                    dev = raw_dev or (f"alfred-{owner_q}" if owner_q else "alfred")
                     bf_days_q = (qs.get("backfill_days") or [""])[0].strip()
                     if bf_days_q != "":
                         try:
@@ -10186,11 +10329,13 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         except Exception:
                             pass
                     out_qr = ctx.bridges.signal_qr_data_url(device_name=dev)
+                    out_qr["owner"] = owner_q or None
                     out_qr["backfill_days"] = ctx._default_backfill_days()
+                    who_hint = f" na telefonie domownika @{owner_q}" if owner_q else " na telefonie"
                     out_qr["history_transfer_hint"] = (
-                        "Po zeskanowaniu QR na telefonie zatwierdź opcję 'Przenieś historię wiadomości' "
-                        "(Signal obsługuje do ~45 dni wstecz dla Linked Device). "
-                        "Po sparowaniu możesz wymusić pobranie oczekujących wiadomości przyciskiem Backfill (0 duplikatów)."
+                        f"Zeskanuj kod QR w aplikacji Signal{who_hint} (Ustawienia → Powiązane urządzenia → +) "
+                        "i zatwierdź opcję 'Przenieś historię wiadomości' (~45 dni). "
+                        "Możesz sparować osobne urządzenie Linked Device dla każdego z domowników — Alfred obsłuży oba konta równolegle bez duplikatów."
                     )
                     self._send_json(out_qr)
                 elif path == "/api/bridges/matrix/poll":
@@ -11522,6 +11667,9 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(res)
                 elif path == "/api/bridges/signal/chat-config":
                     self._send_json(ctx.update_signal_chat_config(body))
+                elif path == "/api/bridges/signal/remove":
+                    num = str(body.get("number") or "").strip()
+                    self._send_json(ctx.remove_signal_account(num))
                 elif path == "/api/bridges/signal/groups/create":
                     raw_m = body.get("members")
                     if isinstance(raw_m, str):
@@ -11536,15 +11684,17 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             members=members,
                             description=str(body.get("description") or "").strip(),
                             mode=str(body.get("mode") or "always").strip().lower(),
+                            sender_number=str(body.get("sender") or body.get("account") or "").strip(),
                         )
                     )
                 elif path == "/api/bridges/signal/test":
                     recipient = str(body.get("recipient") or "").strip()
+                    sender_acc = str(body.get("sender") or body.get("account") or "").strip()
                     message = str(body.get("message") or "Test połączenia Alfred Signal.").strip()
                     is_grp = bool(body.get("is_group", False)) or recipient.startswith("group.")
                     if not recipient:
                         raise ValueError("Podaj numer odbiorcy (+48...) lub wybierz grupę Signal")
-                    conn = ctx._make_signal_connector()
+                    conn = ctx._make_signal_connector(sender_number=sender_acc)
                     canonical = conn.resolve_send_group_id(recipient) if is_grp else recipient
                     record_signal_outbound_echo(ctx.privacy_store._r, canonical, message, timestamp=None)
                     send_res = conn.send_message(canonical, message, is_group=is_grp)
