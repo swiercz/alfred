@@ -367,9 +367,12 @@ class DreamingJob:
             "errors": 0,
         }
 
+        from .job_tracker import JobCancelledError, check_current_job_cancelled  # noqa: PLC0415
+
         # 1. Re-compress any L2 threads whose L1 utterances were refined by 2nd-pass Whisper
         if hasattr(self.pg, "fetch_l2_needing_recompress"):
             for item in self.pg.fetch_l2_needing_recompress(limit=max_batches):
+                check_current_job_cancelled()
                 sid = item["session_id"]
                 z = item["zone"]
                 utts = item.get("utterances") or []
@@ -419,6 +422,8 @@ class DreamingJob:
                     if hasattr(self.pg, "clear_l2_recompress_flag"):
                         self.pg.clear_l2_recompress_flag(sid)
                     stats["recompressed_l2"] += 1
+                except JobCancelledError:
+                    raise
                 except Exception as exc:
                     log.warning("Recompress L2 %s failed: %s", sid, exc)
                     stats["errors"] += 1
@@ -431,6 +436,7 @@ class DreamingJob:
                 zone=zone,
             )
             for batch in batches:
+                check_current_job_cancelled()
                 utts = batch.get("utterances") or []
                 if not utts:
                     continue
@@ -473,6 +479,8 @@ class DreamingJob:
                     new_l2 = json.loads(resp["choices"][0]["message"]["content"])
                     if not isinstance(new_l2, dict):
                         raise ValueError("l2-update returned non-object")
+                except JobCancelledError:
+                    raise
                 except Exception as exc:
                     log.warning("Voice L1->L2 compression failed for %s: %s", session_id, exc)
                     stats["errors"] += 1
@@ -604,7 +612,10 @@ class DreamingJob:
                     lid_map = self.pg.load_whatsapp_lid_map()
             except Exception:
                 person_reg = None
+        from .job_tracker import JobCancelledError, check_current_job_cancelled  # noqa: PLC0415
+
         for batch in batches:
+            check_current_job_cancelled()
             msgs = batch.get("messages") or []
             if not msgs:
                 continue
@@ -694,6 +705,8 @@ class DreamingJob:
                 new_l2 = json.loads(resp["choices"][0]["message"]["content"])
                 if not isinstance(new_l2, dict):
                     raise ValueError("l2-update did not return a JSON object")
+            except JobCancelledError:
+                raise
             except Exception as exc:
                 log.warning("Chat->L2 compression failed for %s (%s): %s", chat_name, session_id, exc)
                 stats["errors"] += 1
@@ -887,7 +900,10 @@ class DreamingJob:
         )
         attempt_idx = 0
 
+        from .job_tracker import JobCancelledError, check_current_job_cancelled  # noqa: PLC0415
+
         while queue:
+            check_current_job_cancelled()
             chunk, minimal_mode = queue.popleft()
             attempt_idx += 1
             idx_to_sid: dict[int, str] = {}
@@ -919,6 +935,10 @@ class DreamingJob:
                     timeout=480,
                 )
                 parsed = _parse_json_object(resp["choices"][0]["message"]["content"])
+            except JobCancelledError:
+                stats["cancelled"] = True
+                self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="cancelled")
+                raise
             except Exception as exc:
                 if adaptive_split and _is_retriable_batch_error(exc):
                     if len(chunk) > 1:
@@ -1230,8 +1250,11 @@ class DreamingJob:
             (b, False) for b in initial_batches
         )
 
+        from .job_tracker import JobCancelledError, check_current_job_cancelled  # noqa: PLC0415
+
         try:
             while queue:
+                check_current_job_cancelled()
                 batch, minimal_mode = queue.popleft()
                 idx_to_sid: dict[int, str] = {}
                 sid_to_scope: dict[str, str] = {}
@@ -1292,6 +1315,8 @@ class DreamingJob:
                         timeout=600 if has_fast_weekly else 480,
                     )
                     parsed = _parse_json_object(resp["choices"][0]["message"]["content"])
+                except JobCancelledError:
+                    raise
                 except Exception as exc:
                     if adaptive_split and _is_retriable_batch_error(exc):
                         if len(batch) > 1:
@@ -1404,6 +1429,10 @@ class DreamingJob:
                         )
                     except Exception:
                         pass
+        except JobCancelledError:
+            stats["cancelled"] = True
+            self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="cancelled")
+            raise
         except Exception as exc:
             stats["error"] = str(exc)
             if stats["batches"] > 0:

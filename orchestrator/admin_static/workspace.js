@@ -617,6 +617,7 @@
           .map((j) => {
             const pct = j.progress_pct != null ? Math.min(100, Math.max(0, Number(j.progress_pct))) : null;
             const isPaused = j.status === "paused";
+            const isCancelling = !!(j.cancel_requested || j.status === "cancelling");
             const progTxt =
               pct != null
                 ? `${pct.toFixed(1)}%${j.done != null ? ` (${j.done}/${j.total} ${j.unit || ""})` : ""}`
@@ -626,10 +627,15 @@
             const rateTxt = j.extra_rate_label || fmtRate(j.rate_per_sec, j.unit) || "—";
             const etaTxt = fmtEta(j.eta_s) || (pct != null && pct >= 99 ? "kończenie…" : "—");
             const elTxt = j.elapsed_s != null ? fmtElapsed(j.elapsed_s) : "—";
-            const stBadge = isPaused
+            const stBadge = isCancelling
+              ? '<span class="pill pill-warn">⏹️ Zatrzymywanie…</span>'
+              : isPaused
               ? '<span class="pill pill-warn">⏸️ Wstrzymane (priorytet)</span>'
               : '<span class="pill pill-blue">⚡ Przetwarza</span>';
-            return `<div class="admin-job-card ${isPaused ? "is-paused" : ""}">
+            const stopBtnHtml = j.cancellable === false
+              ? ""
+              : `<button type="button" class="btn btn-danger btn-xs" data-job-cancel-id="${esc(j.id)}" data-job-cancel-kind="${esc(j.kind || "")}" ${isCancelling ? "disabled" : ""} title="Zatrzymaj / anuluj to zadanie w tle">${isCancelling ? "⏹️ Zatrzymywanie…" : "⏹ Zatrzymaj"}</button>`;
+            return `<div class="admin-job-card ${isPaused || isCancelling ? "is-paused" : ""}">
               <div class="admin-job-head">
                 <div style="min-width:0;flex:1">
                   <div class="jobs-item-title">
@@ -642,11 +648,12 @@
                 </div>
                 <div class="btn-row">
                   ${stBadge}
+                  ${stopBtnHtml}
                   <button type="button" class="btn btn-secondary btn-xs" data-job-jump-tab="${esc(j.tab || "system")}" data-job-jump-subtab="${esc(j.subtab || "jobs")}">Otwórz →</button>
                 </div>
               </div>
               <div class="job-prog-track" style="height:8px">
-                <div class="job-prog-fill ${isPaused ? "is-warn" : ""} ${pct == null ? "is-indeterminate" : ""}" style="width:${pct != null ? Math.max(3, pct) : 38}%"></div>
+                <div class="job-prog-fill ${isPaused || isCancelling ? "is-warn" : ""} ${pct == null ? "is-indeterminate" : ""}" style="width:${pct != null ? Math.max(3, pct) : 38}%"></div>
               </div>
               <div class="admin-job-stats">
                 <div><div class="admin-job-stat-lbl">Postęp</div><div class="admin-job-stat-val">${esc(progTxt)}</div></div>
@@ -676,7 +683,16 @@
       } else {
         histTbody.innerHTML = rows
           .map((r) => {
-            const isErr = r.status === "error";
+            const st = String(r.status || "done");
+            const isErr = st === "error";
+            const isCanc = st === "cancelled" || st === "preempted";
+            const stPill = isErr
+              ? '<span class="pill pill-err">❌ Błąd</span>'
+              : st === "preempted"
+              ? '<span class="pill pill-warn">🛡️ Ustąpiło</span>'
+              : isCanc
+              ? '<span class="pill pill-warn">⏹️ Anulowano</span>'
+              : '<span class="pill pill-ok">✅ Gotowe</span>';
             const cntTxt = r.done != null ? `${r.done}${r.total ? `/${r.total}` : ""} ${r.unit || ""}`.trim() : "";
             const rateTxt = fmtRate(r.rate_per_sec, r.unit);
             const perfHtml = [cntTxt ? `<strong>${esc(cntTxt)}</strong>` : "", rateTxt ? `<span class="muted-note">⚡ ${esc(rateTxt)}</span>` : ""]
@@ -692,7 +708,7 @@
               <td>${srcTag(r.source)}</td>
               <td>${perfHtml}</td>
               <td style="white-space:nowrap">${r.elapsed_s != null ? esc(fmtElapsed(r.elapsed_s)) : "—"}</td>
-              <td><span class="pill ${isErr ? "pill-err" : "pill-ok"}">${isErr ? "❌ Błąd" : "✅ Gotowe"}</span></td>
+              <td>${stPill}</td>
             </tr>`;
           })
           .join("");

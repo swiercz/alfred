@@ -1804,6 +1804,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <h2>🌙 Ręczne uruchamianie Dreaming i powiązania L1 → L2 ↔ L3</h2>
               <div class="btn-row">
                 <span id="dreaming-state-pill" class="pill pill-muted">Bezczynny</span>
+                <button type="button" id="btn-dreaming-cancel" class="btn btn-danger btn-sm hidden" title="Zatrzymaj bieżący Dreaming (ukończone paczki zostaną zachowane)">⏹️ Przerwij</button>
                 <button type="button" id="btn-dreaming-refresh" class="btn btn-secondary btn-sm">↻ Status kolejek</button>
               </div>
             </div>
@@ -2647,6 +2648,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <h2>📡 Stan mostków komunikatorów (WhatsApp / Messenger / Signal)</h2>
             <div class="btn-row">
               <span id="backfill-state-pill" class="pill pill-muted">Backfill: gotowy</span>
+              <button type="button" id="btn-backfill-cancel" class="btn btn-danger btn-sm hidden" title="Zatrzymaj bieżący backfill czatów (dotychczas pobrane wiadomości zostaną zachowane)">⏹️ Przerwij</button>
               <button type="button" id="btn-bridges-compress" class="btn btn-secondary btn-sm" title="Skompresuj zarchiwizowane wiadomości czatów przez lokalną Gemmę do wątków L2 i faktów L3 (pgvector)">🧠 Kompresuj czaty → L2/L3</button>
               <button type="button" id="btn-signal-refresh" class="btn btn-secondary btn-sm">↻ Odśwież konta</button>
             </div>
@@ -4010,6 +4012,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <select id="admin-jobs-hist-filter" style="min-width:125px">
                   <option value="all">Status: Wszystkie</option>
                   <option value="done">✅ Zakończone</option>
+                  <option value="cancelled">⏹️ Anulowane</option>
                   <option value="error">❌ Tylko błędy</option>
                 </select>
                 <select id="admin-jobs-hist-model" style="min-width:140px">

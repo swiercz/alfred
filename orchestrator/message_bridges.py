@@ -1408,7 +1408,10 @@ class MatrixReadOnlyIngestor:
         cursor = from_token
         seen_tokens: set[str] = set()
 
+        from .job_tracker import JobCancelledError, check_current_job_cancelled  # noqa: PLC0415
+
         for _page in range(max(1, int(max_pages))):
+            check_current_job_cancelled()
             if cursor and cursor in seen_tokens:
                 break
             if cursor:
@@ -1417,6 +1420,8 @@ class MatrixReadOnlyIngestor:
                 page = self.client.get_room_messages(
                     room_id, token=token, from_token=cursor, limit=page_size, direction="b"
                 )
+            except JobCancelledError:
+                raise
             except Exception as exc:
                 log.debug("Backfill pagination stopped for %s: %s", room_id, exc)
                 break
@@ -1514,7 +1519,10 @@ class MatrixReadOnlyIngestor:
         total_rooms = 0
         oldest_overall: str | None = None
 
+        from .job_tracker import check_current_job_cancelled  # noqa: PLC0415
+
         for owner, token in self.accounts:
+            check_current_job_cancelled()
             if owner_set is not None and owner.strip().lower() not in owner_set:
                 continue
             joined_rooms = self.client.get_joined_rooms(token=token)
@@ -1524,6 +1532,7 @@ class MatrixReadOnlyIngestor:
             owner_msgs = 0
             owner_dups = 0
             for idx, room_id in enumerate(joined_rooms, start=1):
+                check_current_job_cancelled()
                 meta = self._rooms.setdefault(room_id, _RoomMeta())
                 meta.state_loaded = False
                 meta = self._ensure_room_meta(room_id, token, meta)

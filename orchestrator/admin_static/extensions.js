@@ -510,6 +510,46 @@
       .join("");
   };
 
+  ext.cancelBackgroundJob = async function cancelBackgroundJob({ jobId = "", kind = "", cancelAll = false, btnEl = null } = {}) {
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = "⏹️ Zatrzymywanie…";
+    }
+    try {
+      const data = await apiJson("/api/jobs/cancel", {
+        method: "POST",
+        body: JSON.stringify({
+          job_id: jobId || "",
+          kind: kind || "",
+          cancel_all: !!cancelAll,
+        }),
+      });
+      showToast(data.message || "⏹️ Wysłano żądanie zatrzymania zadania");
+      if (data.active_jobs) {
+        ext.renderJobsTray(data.active_jobs, { forceRender: true });
+        window.AlfredWorkspace?.renderAdminJobsDashboard?.(data.active_jobs);
+      }
+      if (typeof syncJobsFastPolling === "function") {
+        syncJobsFastPolling(Number(data.active_jobs?.count || 0), { boost: true });
+      }
+      if (kind === "dreaming" && typeof loadDreamingStatus === "function") {
+        loadDreamingStatus().catch(() => {});
+      } else if (kind === "backfill" && typeof loadBackfillStatus === "function") {
+        loadBackfillStatus().catch(() => {});
+      } else if (kind === "sentiment" && typeof loadSentimentBackfillStatus === "function") {
+        loadSentimentBackfillStatus().catch(() => {});
+      }
+      return data;
+    } catch (err) {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = "⏹ Zatrzymaj";
+      }
+      showToast(err.message || "Nie udało się zatrzymać zadania", true);
+      throw err;
+    }
+  };
+
   ext.renderJobsTray = function renderJobsTray(activeJobs, { forceRender = false } = {}) {
     ext._lastActiveJobs = activeJobs || null;
     const pill = $("#jobs-tray-pill");
@@ -546,12 +586,14 @@
     const recentVisible = recentAll.filter((r) => Number(r.finished_ts || 0) > clearedTs);
     const hiddenRecentCount = Math.max(0, recentAll.length - recentVisible.length);
 
+    const cancellableActive = items.filter((j) => j.cancellable !== false && !j.cancel_requested && j.status !== "cancelling");
     const headHtml = `<div class="jobs-pop-head">
       <div class="jobs-pop-head-title">
         <span>⚙️ Zadania i sloty modeli</span>
         <span class="pill ${cnt > 0 ? "pill-blue" : "pill-muted"}">${cnt} akt.</span>
       </div>
       <div class="jobs-pop-head-actions">
+        ${cancellableActive.length > 1 ? `<button type="button" class="btn btn-danger btn-xs" data-jobs-cancel-all="1" title="Zatrzymaj wszystkie aktywne zadania w tle">⏹ Zatrzymaj wszystkie</button>` : ""}
         ${recentVisible.length > 0 ? `<button type="button" class="btn btn-secondary btn-xs" data-jobs-modal-clear="1" title="Ukryj zakończone zadania tylko w tym oknie (pełna historia zostaje w Administracji)">🧹 Wyczyść wykonane</button>` : ""}
         <button type="button" class="btn btn-secondary btn-xs" data-job-jump-tab="system" data-job-jump-subtab="jobs" title="Otwórz pełny panel Administracji z postępem i historią 24 h">📊 Administracja →</button>
       </div>
@@ -566,7 +608,8 @@
       ? `<div class="jobs-sec-hdr mt-4"><span>⚙️ Aktywne teraz (${cnt})</span></div>` +
         items
           .map((j) => {
-            const sevCls = j.severity === "warn" ? "pill-warn" : (j.severity === "purple" ? "pill-purple" : "pill-blue");
+            const isCancelling = !!(j.cancel_requested || j.status === "cancelling");
+            const sevCls = isCancelling || j.severity === "warn" ? "pill-warn" : (j.severity === "purple" ? "pill-purple" : "pill-blue");
             const pct = j.progress_pct != null ? Math.min(100, Math.max(0, Number(j.progress_pct))) : null;
             const countTxt = j.done != null ? `${j.done}${j.total ? ` / ${j.total}` : ""} ${j.unit || ""}`.trim() : "";
             const rateTxt = j.extra_rate_label || ext._jobsFmtRate(j.rate_per_sec, j.unit);
@@ -580,17 +623,25 @@
               elTxt ? `⏱ ${esc(elTxt)}` : "",
             ].filter(Boolean);
             const barHtml = `<div class="job-prog-wrap">
-              <div class="job-prog-track"><div class="job-prog-fill ${j.status === "paused" ? "is-warn" : ""} ${pct == null ? "is-indeterminate" : ""}" style="width:${pct != null ? Math.max(4, pct) : 38}%"></div></div>
+              <div class="job-prog-track"><div class="job-prog-fill ${j.status === "paused" || isCancelling ? "is-warn" : ""} ${pct == null ? "is-indeterminate" : ""}" style="width:${pct != null ? Math.max(4, pct) : 38}%"></div></div>
               ${metrics.length ? `<div class="job-metrics-row">${metrics.join("<span>•</span>")}</div>` : ""}
             </div>`;
-            return `<button type="button" class="jobs-tray-item is-running" data-job-jump-tab="${esc(j.tab || "system")}" data-job-jump-subtab="${esc(j.subtab || "jobs")}">
+            const stopHtml = j.cancellable === false
+              ? ""
+              : (isCancelling
+                ? `<span class="pill pill-warn" style="font-size:10.5px">⏹️ Zatrzymywanie…</span>`
+                : `<button type="button" class="btn btn-danger btn-xs" data-job-cancel-id="${esc(j.id)}" data-job-cancel-kind="${esc(j.kind || "")}" title="Zatrzymaj / anuluj to zadanie w tle">⏹ Zatrzymaj</button>`);
+            return `<div class="jobs-tray-item is-running ${isCancelling ? "is-cancelling" : ""}" role="button" tabindex="0" data-job-jump-tab="${esc(j.tab || "system")}" data-job-jump-subtab="${esc(j.subtab || "jobs")}">
               <div style="min-width:0;flex:1">
                 <div class="jobs-item-title"><strong>${esc(j.label)}</strong> ${ext._jobsModelBadge(j.model, j.model_key)} ${ext._jobsSrcTag(j.source)}</div>
                 <div class="muted-note">${esc(j.raw_detail || j.detail || "")}</div>
                 ${barHtml}
               </div>
-              <span class="pill ${sevCls}">→</span>
-            </button>`;
+              <div class="jobs-item-actions">
+                ${stopHtml}
+                <span class="pill ${sevCls}" title="Przejdź do sekcji">→</span>
+              </div>
+            </div>`;
           })
           .join("")
       : '<div class="muted-note" style="padding:4px 2px">✅ Brak aktywnych zadań w tle (Dreaming, Backfill, Raport AI, Embeddingi, Pass 2 STT).</div>';
@@ -601,17 +652,21 @@
         `<div class="jobs-sec-hdr mt-4"><span>🕒 Ostatnio zakończone (${recentVisible.length})</span></div>` +
         recentVisible
           .map((r) => {
-            const isErr = r.status === "error";
-            const ico = isErr ? "❌" : "✅";
+            const st = String(r.status || "done");
+            const isErr = st === "error";
+            const isCanc = st === "cancelled" || st === "preempted";
+            const ico = isErr ? "❌" : (isCanc ? "⏹️" : "✅");
+            const badgeCls = isErr ? "pill-err" : (isCanc ? "pill-warn" : "pill-muted");
+            const badgeTxt = isErr ? "Błąd" : (st === "preempted" ? "Ustąpiło" : (isCanc ? "Anulowano" : "Gotowe"));
             const elTxt = r.elapsed_s != null ? ext._jobsFmtElapsed(r.elapsed_s) : "";
             const rateTxt = ext._jobsFmtRate(r.rate_per_sec, r.unit);
             const detParts = [r.detail || "", rateTxt ? `⚡ ${rateTxt}` : "", elTxt].filter(Boolean).join(" • ");
-            return `<button type="button" class="jobs-tray-item is-recent ${isErr ? "is-err" : ""}" data-job-jump-tab="${esc(r.tab || "system")}" data-job-jump-subtab="${esc(r.subtab || "jobs")}">
+            return `<button type="button" class="jobs-tray-item is-recent ${isErr ? "is-err" : (isCanc ? "is-cancelled" : "")}" data-job-jump-tab="${esc(r.tab || "system")}" data-job-jump-subtab="${esc(r.subtab || "jobs")}">
               <div style="min-width:0;flex:1">
                 <div class="jobs-item-title"><span>${ico} <strong>${esc(r.label)}</strong></span> ${ext._jobsModelBadge(r.model, r.model_key)} ${ext._jobsSrcTag(r.source)}</div>
                 <div class="muted-note">${esc(detParts)}</div>
               </div>
-              <span class="pill ${isErr ? "pill-err" : "pill-muted"}">${isErr ? "Błąd" : "Gotowe"}</span>
+              <span class="pill ${badgeCls}">${badgeTxt}</span>
             </button>`;
           })
           .join("");
@@ -2271,6 +2326,37 @@
         } catch (err) {
           showToast(err.message, true);
         }
+        return;
+      }
+
+      const cancelJobBtn = t.closest?.("[data-job-cancel-id]");
+      if (cancelJobBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        ext.cancelBackgroundJob({
+          jobId: cancelJobBtn.dataset.jobCancelId || "",
+          kind: cancelJobBtn.dataset.jobCancelKind || "",
+          btnEl: cancelJobBtn,
+        }).catch(() => {});
+        return;
+      }
+      const cancelAllBtn = t.closest?.("[data-jobs-cancel-all]");
+      if (cancelAllBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        ext.cancelBackgroundJob({ cancelAll: true, btnEl: cancelAllBtn }).catch(() => {});
+        return;
+      }
+      if (t.id === "btn-dreaming-cancel" || t.closest?.("#btn-dreaming-cancel")) {
+        e.preventDefault();
+        const b = $("#btn-dreaming-cancel");
+        ext.cancelBackgroundJob({ kind: "dreaming", btnEl: b }).catch(() => {});
+        return;
+      }
+      if (t.id === "btn-backfill-cancel" || t.closest?.("#btn-backfill-cancel")) {
+        e.preventDefault();
+        const b = $("#btn-backfill-cancel");
+        ext.cancelBackgroundJob({ kind: "backfill", btnEl: b }).catch(() => {});
         return;
       }
 

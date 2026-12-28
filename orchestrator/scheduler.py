@@ -556,10 +556,24 @@ def run_daemon(
                             ttl_s=3600,
                         ) as jh:
                             if swap_cmd:
+                                from .job_tracker import JobCancelledError  # noqa: PLC0415
+
                                 log.info("Running weekly 90-day dreaming via swap hook: %s", swap_cmd)
-                                res = subprocess.run(swap_cmd, shell=True, check=False)
-                                if res.returncode != 0:
-                                    log.warning("Weekly swap hook exited %d -> falling back to Gemma", res.returncode)
+                                proc = subprocess.Popen(swap_cmd, shell=True)
+                                while proc.poll() is None:
+                                    if jh.is_cancelled() or stop.is_set():
+                                        try:
+                                            proc.terminate()
+                                            proc.wait(timeout=5)
+                                        except Exception:
+                                            try:
+                                                proc.kill()
+                                            except Exception:
+                                                pass
+                                        raise JobCancelledError(jh.job_id, "Zatrzymano ręcznie Weekly Swap")
+                                    stop.wait(0.5)
+                                if proc.returncode != 0:
+                                    log.warning("Weekly swap hook exited %d -> falling back to Gemma", proc.returncode)
                                     jh.update("Fallback na Gemma-4-12B…", model="Gemma-4-12B", model_key="gemma")
                                     r_w = dreaming.run_weekly_deep(
                                         progress_cb=lambda p, _jh=jh: _jh.update(
@@ -590,7 +604,12 @@ def run_daemon(
                                 jh.finish_detail = f"Weekly L2: {r_w.get('l2_processed', 0)} • fakty: {r_w.get('new_facts', 0)}"
                                 log.info("Weekly dreaming done: %s", r_w)
                 except Exception as exc:
-                    log.error("Scheduled job %s failed: %s", job, exc)
+                    from .job_tracker import JobCancelledError  # noqa: PLC0415
+
+                    if isinstance(exc, JobCancelledError):
+                        log.info("Scheduled job %s cancelled by user: %s", job, exc)
+                    else:
+                        log.error("Scheduled job %s failed: %s", job, exc)
             stop.wait(15.0)
 
     def _bridges_loop() -> None:
@@ -760,7 +779,12 @@ def run_daemon(
                                 stage=cur_ch or "Auto sentyment",
                             )
 
-                    res = sentiment_engine.score_pending(limit=80, include_vaults=True, progress_cb=_on_live_sent_prog)
+                    res = sentiment_engine.score_pending(
+                        limit=80,
+                        include_vaults=True,
+                        progress_cb=_on_live_sent_prog,
+                        cancel_event=jh.as_cancel_event(),
+                    )
                     if res.get("preempted"):
                         jh.finish_detail = f"Ustąpiło priorytetu ({res.get('preempted_by')})"
                         record_sentiment_last_run(
@@ -799,8 +823,14 @@ def run_daemon(
                     else:
                         record_sentiment_last_run(tts_bus._r, status="ok", detail="brak nowych wątków", scored=0, threads_scored=0)
             except Exception as exc:
-                log.debug("Live sentiment loop tick skipped: %s", exc)
-                record_sentiment_last_run(tts_bus._r, status="error", detail=str(exc)[:140])
+                from .job_tracker import JobCancelledError  # noqa: PLC0415
+
+                if isinstance(exc, JobCancelledError):
+                    log.info("Live sentiment tick cancelled by user")
+                    record_sentiment_last_run(tts_bus._r, status="cancelled", detail="Zatrzymano ręcznie")
+                else:
+                    log.debug("Live sentiment loop tick skipped: %s", exc)
+                    record_sentiment_last_run(tts_bus._r, status="error", detail=str(exc)[:140])
             finally:
                 release_sentiment_run_lock(tts_bus._r, lock_owner)
                 # Next interval ALWAYS starts counting after this run fully finished (non-overlapping guarantee)
@@ -885,7 +915,12 @@ def run_daemon(
                         finally:
                             release_ereceipts_lock(tts_bus._r, owner)
             except Exception as exc:
-                log.debug("E-receipts sync loop error: %s", exc)
+                from .job_tracker import JobCancelledError  # noqa: PLC0415
+
+                if isinstance(exc, JobCancelledError):
+                    log.info("Auto e-receipts sync cancelled by user")
+                else:
+                    log.debug("E-receipts sync loop error: %s", exc)
             stop.wait(60.0)
 
     threads = [

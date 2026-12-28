@@ -2840,8 +2840,16 @@ class SentimentEngine:
         force_recompute: bool = False,
         include_vaults: bool = True,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: Any = None,
     ) -> dict[str, Any]:
         """Incrementally score newly arrived L1 utterances & chat messages inside their live conversation threads."""
+        from .job_tracker import JobCancelledError, is_current_job_cancelled  # noqa: PLC0415
+
+        def _check_live_cancelled() -> None:
+            if (cancel_event is not None and cancel_event.is_set()) or is_current_job_cancelled():
+                raise JobCancelledError(reason="Zatrzymano ręcznie analizę sentymentu")
+
+        _check_live_cancelled()
         self._maybe_sync_learned_from_redis()
         cat_f = (category or "all").strip().lower()
         res_names = self._resident_names_map()
@@ -2864,6 +2872,7 @@ class SentimentEngine:
             }
 
         def _live_yield_check() -> None:
+            _check_live_cancelled()
             st_now = self._preemption_status(cfg)
             if st_now.preempted:
                 raise SentimentPreemptedError(st_now.reason or "higher_priority", st_now.human_reason_pl())
@@ -2899,6 +2908,7 @@ class SentimentEngine:
                     pass
 
             for ch in channels:
+                _check_live_cancelled()
                 st_loop = self._preemption_status(cfg)
                 if st_loop.preempted:
                     preempted_by = st_loop.reason or "higher_priority"
@@ -2942,6 +2952,7 @@ class SentimentEngine:
                         category_filter=cat_f,
                         reuse_existing_keys=not force_recompute,
                         cfg=cfg,
+                        cancel_event=cancel_event,
                         yield_fn=_live_yield_check,
                         on_chunk=_on_live_sub,
                     )

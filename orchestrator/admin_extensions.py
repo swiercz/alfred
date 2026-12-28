@@ -503,6 +503,7 @@ class AdminExtensions:
                     rate_per_sec=prog_raw.get("rate_per_sec"),
                 )
                 raw_phase = str(dj.get("phase") or "").strip()
+                is_canc = bool(dj.get("cancel_requested"))
                 jobs.append(
                     {
                         "id": str(dj.get("job_id") or "dreaming"),
@@ -525,7 +526,9 @@ class AdminExtensions:
                         "eta_s": prog["eta_s"],
                         "elapsed_s": elapsed,
                         "started_at": dj.get("started_at"),
-                        "status": "running",
+                        "status": "cancelling" if is_canc else "running",
+                        "cancellable": True,
+                        "cancel_requested": is_canc,
                     }
                 )
         except Exception:
@@ -552,6 +555,7 @@ class AdminExtensions:
                     elapsed_s=elapsed,
                 )
                 raw_phase = str(bj.get("phase") or "synchronizacja").strip()
+                is_canc_bf = bool(bj.get("cancel_requested"))
                 jobs.append(
                     {
                         "id": str(bj.get("job_id") or "backfill"),
@@ -562,7 +566,7 @@ class AdminExtensions:
                         "stage": str(prog_raw.get("current_room") or "synchronizacja"),
                         "tab": "bridges",
                         "subtab": "backfill",
-                        "severity": "blue",
+                        "severity": "warn" if is_canc_bf else "blue",
                         "source": "admin-ui",
                         "model": "Matrix / PostgreSQL",
                         "model_key": "cpu",
@@ -579,7 +583,9 @@ class AdminExtensions:
                         ),
                         "elapsed_s": elapsed,
                         "started_at": bj.get("started_at"),
-                        "status": "running",
+                        "status": "cancelling" if is_canc_bf else "running",
+                        "cancellable": True,
+                        "cancel_requested": is_canc_bf,
                     }
                 )
         except Exception:
@@ -613,6 +619,7 @@ class AdminExtensions:
                     unit = "wiad."
                 raw_phase = str(sj.get("phase") or "analiza").strip()
                 is_paused = bool(prog_raw.get("paused_by"))
+                is_canc_s = bool(sj.get("cancel_requested"))
                 jobs.append(
                     {
                         "id": str(sj.get("job_id") or "sentiment-backfill"),
@@ -623,7 +630,7 @@ class AdminExtensions:
                         "stage": f"Wstrzymany ({prog_raw.get('paused_by')})" if is_paused else str(prog_raw.get("current_channel") or "analiza"),
                         "tab": "sentiment",
                         "subtab": None,
-                        "severity": "warn" if is_paused else "blue",
+                        "severity": "warn" if (is_paused or is_canc_s) else "blue",
                         "source": "admin-ui",
                         "model": m_lbl,
                         "model_key": m_key,
@@ -640,7 +647,9 @@ class AdminExtensions:
                         ),
                         "elapsed_s": elapsed,
                         "started_at": sj.get("started_at"),
-                        "status": "paused" if is_paused else "running",
+                        "status": "cancelling" if is_canc_s else ("paused" if is_paused else "running"),
+                        "cancellable": True,
+                        "cancel_requested": is_canc_s,
                     }
                 )
         except Exception:
@@ -687,6 +696,7 @@ class AdminExtensions:
                         "rate_per_sec": None,
                         "eta_s": None,
                         "status": "running",
+                        "cancellable": True,
                     }
                 )
         except Exception:
@@ -716,6 +726,7 @@ class AdminExtensions:
                     "rate_per_sec": None,
                     "eta_s": None,
                     "status": "running",
+                    "cancellable": False,
                 }
             )
 
@@ -801,6 +812,7 @@ class AdminExtensions:
                             else None
                         ),
                         "status": "running",
+                        "cancellable": False,
                     }
                 )
 
@@ -823,6 +835,7 @@ class AdminExtensions:
                     "model": "HPS / Obecność",
                     "model_key": "cpu",
                     "status": "running",
+                    "cancellable": True,
                 }
             )
 
@@ -907,6 +920,116 @@ class AdminExtensions:
             "models": llm_models,
             "priority": prio_dict,
             "server_ts": time.time(),
+        }
+
+    def cancel_job(
+        self,
+        *,
+        job_id: str = "",
+        kind: str = "",
+        cancel_all: bool = False,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Stop/cancel a running background job (local admin-ui worker OR cross-container orchestrator via Redis)."""
+        eff_reason = (reason or "Zatrzymano ręcznie z panelu admina").strip()
+        jid = str(job_id or "").strip()
+        knd = str(kind or "").strip().lower()
+        cancelled_ids: list[str] = []
+        notes: list[str] = []
+
+        def _cancel_one(one_id: str, one_kind: str) -> None:
+            oid = str(one_id or "").strip()
+            oknd = str(one_kind or "").strip().lower()
+            if not oid and not oknd:
+                return
+            # 1. Manual Dreaming
+            try:
+                with self.ctx._dreaming_lock:
+                    dj = dict(self.ctx._dreaming_state)
+                if dj.get("running") and (oknd == "dreaming" or oid in (str(dj.get("job_id") or ""), "dreaming")):
+                    if hasattr(self.ctx, "cancel_dreaming_job"):
+                        self.ctx.cancel_dreaming_job()
+                    cancelled_ids.append(oid or str(dj.get("job_id") or "dreaming"))
+                    notes.append("Wysłano żądanie zatrzymania Dreamingu (ukończone paczki zostaną zachowane)")
+                    return
+            except Exception:
+                pass
+            # 2. Manual Chat Backfill
+            try:
+                with self.ctx._backfill_lock:
+                    bj = dict(self.ctx._backfill_state)
+                if bj.get("running") and (oknd == "backfill" or oid in (str(bj.get("job_id") or ""), "backfill")):
+                    if hasattr(self.ctx, "cancel_backfill_job"):
+                        self.ctx.cancel_backfill_job()
+                    cancelled_ids.append(oid or str(bj.get("job_id") or "backfill"))
+                    notes.append("Wysłano żądanie zatrzymania backfillu czatów")
+                    return
+            except Exception:
+                pass
+            # 3. Manual Sentiment Backfill
+            try:
+                with self.ctx._sentiment_lock:
+                    sj = dict(self.ctx._sentiment_state)
+                if sj.get("running") and (oknd in ("sentiment", "sentiment_backfill") or oid in (str(sj.get("job_id") or ""), "sentiment-backfill")):
+                    if hasattr(self.ctx, "cancel_sentiment_backfill"):
+                        self.ctx.cancel_sentiment_backfill()
+                    cancelled_ids.append(oid or str(sj.get("job_id") or "sentiment-backfill"))
+                    notes.append("Wysłano żądanie zatrzymania analizy sentymentu")
+                    return
+            except Exception:
+                pass
+            # 4. HPS Presence Override
+            if oid == "hps_override" or oknd == "presence_override":
+                try:
+                    self.set_presence_override(clear=True)
+                    cancelled_ids.append("hps_override")
+                    notes.append("Anulowano ręczne nadpisanie obecności (przywrócono Auto HPS)")
+                except Exception:
+                    pass
+                return
+            # 5. Local STT Pass 2 queue
+            if oid == "stt_pass2_local":
+                drained = 0
+                q = getattr(self.ctx, "_stt_refine_q", None)
+                if q is not None:
+                    while True:
+                        try:
+                            q.get_nowait()
+                            q.task_done()
+                            drained += 1
+                        except Exception:
+                            break
+                cancelled_ids.append("stt_pass2_local")
+                notes.append(f"Wyczyszczono kolejkę Pass 2 STT ({drained} oczekujących)")
+                return
+            # 6. Any unified BackgroundJobTracker job (local admin-ui OR cross-container orchestrator via Redis!)
+            tracker = getattr(self.ctx, "jobs", None)
+            if tracker is not None and oid:
+                res_t = tracker.request_cancel(oid, reason=eff_reason)
+                cancelled_ids.append(oid)
+                if res_t.get("cross_container"):
+                    notes.append(f"Wysłano sygnał przerwania do orkiestratora ({oid})")
+                else:
+                    notes.append(f"Wysłano sygnał zatrzymania zadania ({oid})")
+
+        if cancel_all:
+            snap = self.get_active_jobs(recent_limit=5)
+            for item in snap.get("items") or []:
+                if item.get("cancellable", True) is not False:
+                    _cancel_one(str(item.get("id") or ""), str(item.get("kind") or ""))
+        else:
+            if not jid and not knd:
+                raise ValueError("Podaj job_id lub ustaw cancel_all=true")
+            _cancel_one(jid, knd)
+
+        cached = getattr(self.ctx, "_header_status_cache", None)
+        llms_snap = cached[1].get("llms") if cached is not None else None
+        return {
+            "ok": True,
+            "cancelled": bool(cancelled_ids),
+            "cancelled_ids": cancelled_ids,
+            "message": " • ".join(notes) if notes else "Brak aktywnego zadania do zatrzymania",
+            "active_jobs": self.get_active_jobs(llms=llms_snap, recent_limit=20),
         }
 
     def get_sidebar_badges(self, *, containers: list[dict[str, Any]] | None = None) -> dict[str, int]:
@@ -1738,6 +1861,8 @@ class AdminExtensions:
                 jh.update(f"Przeliczam L2: {len(l2_rows)}, L3: {len(l3_rows)}…", done=0, total=total_vecs, unit="wektorów")
 
             for sid, topic, summary in l2_rows:
+                if jh is not None:
+                    jh.check_cancelled()
                 text = f"{topic or ''} {summary or ''}".strip()
                 if not text:
                     continue
@@ -1755,6 +1880,8 @@ class AdminExtensions:
                         )
 
             for fid, content in l3_rows:
+                if jh is not None:
+                    jh.check_cancelled()
                 if not content:
                     continue
                 vec = self.ctx.embedder.embed_passage(str(content)[:1500])
@@ -2784,6 +2911,8 @@ class AdminExtensions:
         checks: list[dict[str, Any]] = []
 
         def _add(check_id: str, title: str, ok: bool, detail: str, ms: float, *, warn: bool = False) -> None:
+            from orchestrator.job_tracker import check_current_job_cancelled  # noqa: PLC0415
+
             checks.append(
                 {
                     "id": check_id,
@@ -2798,6 +2927,7 @@ class AdminExtensions:
                     progress_cb(len(checks), 8, title)
                 except Exception:
                     pass
+            check_current_job_cancelled()
 
         # 1. PostgreSQL + Redis + Redis L1
         t0 = time.monotonic()

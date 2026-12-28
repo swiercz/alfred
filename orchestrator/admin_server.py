@@ -1328,6 +1328,7 @@ class AlfredAdminContext:
         self._speaker_init_attempted: bool = speaker_identifier is not None
         self._house_dict = PolishHouseDictionary()
         self._dreaming_lock = threading.Lock()
+        self._dreaming_cancel_event = threading.Event()
         self._dreaming_state: dict[str, Any] = {
             "running": False,
             "job_id": None,
@@ -1335,6 +1336,7 @@ class AlfredAdminContext:
             "engine": None,
             "phase": "idle",
             "status": "idle",
+            "cancel_requested": False,
             "started_at": None,
             "finished_at": None,
             "started_mono": None,
@@ -1343,11 +1345,13 @@ class AlfredAdminContext:
             "error": None,
         }
         self._backfill_lock = threading.Lock()
+        self._backfill_cancel_event = threading.Event()
         self._backfill_state: dict[str, Any] = {
             "running": False,
             "job_id": None,
             "phase": "idle",
             "status": "idle",
+            "cancel_requested": False,
             "lookback_days": None,
             "force": False,
             "platforms": [],
@@ -2366,11 +2370,54 @@ class AlfredAdminContext:
             self._sentiment_cancel_event = ev
         return ev
 
+    def _get_dreaming_cancel_event(self) -> threading.Event:
+        ev = getattr(self, "_dreaming_cancel_event", None)
+        if ev is None:
+            ev = threading.Event()
+            self._dreaming_cancel_event = ev
+        return ev
+
+    def _get_backfill_cancel_event(self) -> threading.Event:
+        ev = getattr(self, "_backfill_cancel_event", None)
+        if ev is None:
+            ev = threading.Event()
+            self._backfill_cancel_event = ev
+        return ev
+
+    def cancel_dreaming_job(self) -> dict[str, Any]:
+        self._get_dreaming_cancel_event().set()
+        jid = ""
+        with self._dreaming_lock:
+            if self._dreaming_state.get("running"):
+                jid = str(self._dreaming_state.get("job_id") or "")
+                self._dreaming_state["cancel_requested"] = True
+                self._dreaming_state["phase"] = "⏹️ Zatrzymywanie Dreamingu (zapisane paczki zostaną zachowane)…"
+        if jid:
+            self._job_tracker().request_cancel(jid)
+        return {"ok": True, **self.get_dreaming_status()}
+
+    def cancel_backfill_job(self) -> dict[str, Any]:
+        self._get_backfill_cancel_event().set()
+        jid = ""
+        with self._backfill_lock:
+            if self._backfill_state.get("running"):
+                jid = str(self._backfill_state.get("job_id") or "")
+                self._backfill_state["cancel_requested"] = True
+                self._backfill_state["phase"] = "⏹️ Zatrzymywanie backfillu czatów…"
+        if jid:
+            self._job_tracker().request_cancel(jid)
+        return {"ok": True, **self.get_backfill_status()}
+
     def cancel_sentiment_backfill(self) -> dict[str, Any]:
         self._get_sentiment_cancel_event().set()
+        jid = ""
         with self._sentiment_lock:
             if self._sentiment_state.get("running"):
-                self._sentiment_state["phase"] = "Przerywanie backfillu sentymentu…"
+                jid = str(self._sentiment_state.get("job_id") or "")
+                self._sentiment_state["cancel_requested"] = True
+                self._sentiment_state["phase"] = "⏹️ Przerywanie backfillu sentymentu…"
+        if jid:
+            self._job_tracker().request_cancel(jid)
         return {"ok": True, **self.get_sentiment_backfill_status()}
 
     def get_sentiment_backfill_targets(self) -> dict[str, Any]:
@@ -2588,7 +2635,7 @@ class AlfredAdminContext:
                     label=f"Backfill sentymentu ({scope_label})",
                     detail=phase_txt,
                     tab="sentiment",
-                    status="done",
+                    status=st_final,
                     elapsed_s=el_s,
                     model=_s_model_lbl,
                     model_key=_s_model_key,
@@ -4551,6 +4598,7 @@ class AlfredAdminContext:
             stage="Buforowanie mediów",
         ) as jh:
             for idx, (mid, mxc_url, mime_hint, owner, platform, chat_name) in enumerate(batch, start=1):
+                jh.check_cancelled()
                 ordered_tokens = [tok for u, tok in accounts if u.lower() == owner.lower()] + [
                     tok for u, tok in accounts if u.lower() != owner.lower()
                 ]
@@ -6101,6 +6149,8 @@ class AlfredAdminContext:
         with self._backfill_lock:
             if self._backfill_state.get("running"):
                 raise RuntimeError("Backfill czatów już działa — poczekaj na zakończenie.")
+            cancel_ev = self._get_backfill_cancel_event()
+            cancel_ev.clear()
             job_id = f"bf-{uuid.uuid4().hex[:8]}"
             acct_lbl = "" if acct_str == "all" else f", konto: {acct_str}"
             target_lbl = f", czat: {chat_label.strip()}" if (chat_label or "").strip() else (
@@ -6113,6 +6163,7 @@ class AlfredAdminContext:
                 "job_id": job_id,
                 "phase": f"Uruchamianie {'wymuszonego ' if force else ''}backfillu ({'pełna historia' if eff_days == 0 else f'{eff_days} dni'}{acct_lbl}{target_lbl})…",
                 "status": "running",
+                "cancel_requested": False,
                 "lookback_days": eff_days,
                 "force": bool(force),
                 "platforms": plats,
@@ -6138,26 +6189,31 @@ class AlfredAdminContext:
                 )
 
         def _runner() -> None:
+            from .job_tracker import JobCancelledError, bind_job_cancel_check  # noqa: PLC0415
+
+            cancel_ev = self._get_backfill_cancel_event()
             try:
-                res = self.trigger_bridges_backfill(
-                    max_pages_per_room=max_pages_per_room,
-                    lookback_days=eff_days,
-                    force=force,
-                    platforms=plats,
-                    account=acct_str,
-                    chat_filter=chat_filter,
-                    room_ids=eff_room_ids or None,
-                    chat_ids=eff_chat_ids or None,
-                    chat_type=ct_norm,
-                    apply_bridge_config=apply_bridge_config,
-                    progress_cb=_on_progress,
-                )
+                with bind_job_cancel_check(lambda: cancel_ev.is_set() or self._job_tracker().is_cancelled(job_id)):
+                    res = self.trigger_bridges_backfill(
+                        max_pages_per_room=max_pages_per_room,
+                        lookback_days=eff_days,
+                        force=force,
+                        platforms=plats,
+                        account=acct_str,
+                        chat_filter=chat_filter,
+                        room_ids=eff_room_ids or None,
+                        chat_ids=eff_chat_ids or None,
+                        chat_type=ct_norm,
+                        apply_bridge_config=apply_bridge_config,
+                        progress_cb=_on_progress,
+                    )
                 with self._backfill_lock:
                     mono = self._backfill_state.get("started_mono")
                     el_s = round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0
                     self._backfill_state.update(
                         {
                             "running": False,
+                            "cancel_requested": False,
                             "phase": "Zakończono pomyślnie",
                             "status": "done",
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
@@ -6178,6 +6234,39 @@ class AlfredAdminContext:
                     model="Matrix / PostgreSQL",
                     model_key="cpu",
                     done=int(res.get("total_archived_new") or 0),
+                    unit="wiad.",
+                )
+            except JobCancelledError:
+                with self._backfill_lock:
+                    mono = self._backfill_state.get("started_mono")
+                    el_s = round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0
+                    prog_now = dict(self._backfill_state.get("progress") or {})
+                    new_so_far = int(prog_now.get("total_archived_new") or 0)
+                    phase_c = f"⏹️ Zatrzymano ręcznie (zachowano dotychczas: {new_so_far} nowych wiad.)"
+                    self._backfill_state.update(
+                        {
+                            "running": False,
+                            "cancel_requested": False,
+                            "phase": phase_c,
+                            "status": "cancelled",
+                            "finished_at": dt.datetime.now().astimezone().isoformat(),
+                            "elapsed_s": el_s,
+                            "error": None,
+                        }
+                    )
+                self._job_tracker().clear_cancel(job_id)
+                self._job_tracker().record_completed(
+                    job_id=job_id,
+                    kind="backfill",
+                    label=f"Backfill czatów ({', '.join(plats) or 'all'})",
+                    detail=phase_c,
+                    tab="bridges",
+                    subtab="backfill",
+                    status="cancelled",
+                    elapsed_s=el_s,
+                    model="Matrix / PostgreSQL",
+                    model_key="cpu",
+                    done=new_so_far,
                     unit="wiad.",
                 )
             except Exception as exc:
@@ -6567,6 +6656,8 @@ class AlfredAdminContext:
                 raise RuntimeError(
                     f"Zadanie dreaming ({self._dreaming_state.get('action')}) już działa — poczekaj na zakończenie."
                 )
+            cancel_ev = self._get_dreaming_cancel_event()
+            cancel_ev.clear()
             job_id = f"dream-{uuid.uuid4().hex[:8]}"
             now_iso = dt.datetime.now().astimezone().isoformat()
             self._dreaming_state = {
@@ -6576,6 +6667,7 @@ class AlfredAdminContext:
                 "engine": eng,
                 "phase": "Uruchamianie zadania…",
                 "status": "running",
+                "cancel_requested": False,
                 "started_at": now_iso,
                 "finished_at": None,
                 "started_mono": time.monotonic(),
@@ -6598,61 +6690,65 @@ class AlfredAdminContext:
         _d_model_key = "qwen-flash" if eng == "qwen-flash" else "gemma"
 
         def _runner() -> None:
+            from .job_tracker import JobCancelledError, bind_job_cancel_check  # noqa: PLC0415
+
+            cancel_ev = self._get_dreaming_cancel_event()
             try:
-                job = DreamingJob(
-                    llm=self.llm,
-                    pg=self.pg,
-                    classifier=self.classifier,
-                    embedder=self.embedder,
-                )
-                if act == "l1_to_l2":
-                    _set_phase("Kompresja L1 (głos/czat) i archiwów komunikatorów → L2 (Gemma + pgvector)…")
-                    res = job.compress_l1_to_l2(
-                        max_batches=max(1, min(int(max_batches), 40)),
-                        zone=(zone or "").strip() or None,
-                        include_chats=bool(include_chats),
-                        max_chat_batches=max(1, min(int(max_batches), 40)),
-                        record_job=True,
-                        progress_cb=_on_dream_prog,
+                with bind_job_cancel_check(lambda: cancel_ev.is_set() or self._job_tracker().is_cancelled(job_id)):
+                    job = DreamingJob(
+                        llm=self.llm,
+                        pg=self.pg,
+                        classifier=self.classifier,
+                        embedder=self.embedder,
                     )
-                    fin_done = int(res.get("voice_l2_created") or 0) + int(res.get("chat_l2_created") or 0) + int(res.get("recompressed_l2") or 0)
-                    fin_unit = "L2"
-                    fin_det = f"Utworzono L2: {fin_done} (głos: {res.get('voice_l2_created', 0)}, czaty: {res.get('chat_l2_created', 0)})"
-                elif act == "l2_to_l3":
-                    days_val = max(1, min(int(lookback_days), 365))
-                    _set_phase(
-                        f"Konsolidacja L2 → L3 + Graf Wiedzy (Gemma, okno {days_val} dni, "
-                        f"{'wszystkie wątki' if force else 'tylko oczekujące'})…"
-                    )
-                    res = job.run_consolidation(
-                        kind="manual",
-                        lookback_days=days_val,
-                        only_pending=not bool(force),
-                        progress_cb=_on_dream_prog,
-                    )
-                    fin_done = int(res.get("l2_processed") or 0)
-                    fin_unit = "L2"
-                    fin_det = f"L2: {fin_done} • nowe fakty: {res.get('new_facts', 0)}, encje KG: {res.get('entities', 0)}"
-                else:  # weekly
-                    days_val = max(7, min(int(lookback_days or 90), 365))
-                    if eng == "qwen-flash":
-                        _set_phase(
-                            "Swap Bocian → Qwen3.8-Flash-Next (ładowanie ~5–6 min) i 90-dniowe Weekly Dreaming…"
+                    if act == "l1_to_l2":
+                        _set_phase("Kompresja L1 (głos/czat) i archiwów komunikatorów → L2 (Gemma + pgvector)…")
+                        res = job.compress_l1_to_l2(
+                            max_batches=max(1, min(int(max_batches), 40)),
+                            zone=(zone or "").strip() or None,
+                            include_chats=bool(include_chats),
+                            max_chat_batches=max(1, min(int(max_batches), 40)),
+                            record_job=True,
+                            progress_cb=_on_dream_prog,
                         )
-                        res = self.docker.run_weekly_qwen_swap()
-                        fin_done = None
+                        fin_done = int(res.get("voice_l2_created") or 0) + int(res.get("chat_l2_created") or 0) + int(res.get("recompressed_l2") or 0)
                         fin_unit = "L2"
-                        fin_det = "Zakończono Weekly Swap (Qwen3.8-Flash)"
-                    else:
-                        _set_phase(f"Głębokie Weekly Dreaming ({days_val} dni) na lokalnej Gemmie-4-12B…")
-                        res = job.run_weekly_deep(
+                        fin_det = f"Utworzono L2: {fin_done} (głos: {res.get('voice_l2_created', 0)}, czaty: {res.get('chat_l2_created', 0)})"
+                    elif act == "l2_to_l3":
+                        days_val = max(1, min(int(lookback_days), 365))
+                        _set_phase(
+                            f"Konsolidacja L2 → L3 + Graf Wiedzy (Gemma, okno {days_val} dni, "
+                            f"{'wszystkie wątki' if force else 'tylko oczekujące'})…"
+                        )
+                        res = job.run_consolidation(
+                            kind="manual",
                             lookback_days=days_val,
-                            only_pending=bool(only_pending),
+                            only_pending=not bool(force),
                             progress_cb=_on_dream_prog,
                         )
                         fin_done = int(res.get("l2_processed") or 0)
                         fin_unit = "L2"
-                        fin_det = f"Weekly L2: {fin_done} • nowe fakty: {res.get('new_facts', 0)}, scalenia KG: {res.get('entity_merges', 0)}"
+                        fin_det = f"L2: {fin_done} • nowe fakty: {res.get('new_facts', 0)}, encje KG: {res.get('entities', 0)}"
+                    else:  # weekly
+                        days_val = max(7, min(int(lookback_days or 90), 365))
+                        if eng == "qwen-flash":
+                            _set_phase(
+                                "Swap Bocian → Qwen3.8-Flash-Next (ładowanie ~5–6 min) i 90-dniowe Weekly Dreaming…"
+                            )
+                            res = self.docker.run_weekly_qwen_swap()
+                            fin_done = None
+                            fin_unit = "L2"
+                            fin_det = "Zakończono Weekly Swap (Qwen3.8-Flash)"
+                        else:
+                            _set_phase(f"Głębokie Weekly Dreaming ({days_val} dni) na lokalnej Gemmie-4-12B…")
+                            res = job.run_weekly_deep(
+                                lookback_days=days_val,
+                                only_pending=bool(only_pending),
+                                progress_cb=_on_dream_prog,
+                            )
+                            fin_done = int(res.get("l2_processed") or 0)
+                            fin_unit = "L2"
+                            fin_det = f"Weekly L2: {fin_done} • nowe fakty: {res.get('new_facts', 0)}, scalenia KG: {res.get('entity_merges', 0)}"
 
                 with self._dreaming_lock:
                     mono = self._dreaming_state.get("started_mono")
@@ -6660,6 +6756,7 @@ class AlfredAdminContext:
                     self._dreaming_state.update(
                         {
                             "running": False,
+                            "cancel_requested": False,
                             "phase": fin_det or "Zakończono pomyślnie",
                             "status": "done",
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
@@ -6681,6 +6778,39 @@ class AlfredAdminContext:
                     model_key=_d_model_key,
                     done=fin_done,
                     unit=fin_unit,
+                )
+            except JobCancelledError:
+                with self._dreaming_lock:
+                    mono = self._dreaming_state.get("started_mono")
+                    el_s = round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0
+                    prog_now = dict(self._dreaming_state.get("progress") or {})
+                    done_so_far = prog_now.get("done")
+                    phase_c = "⏹️ Zatrzymano ręcznie (dotychczas ukończone paczki zostały zapisane)"
+                    self._dreaming_state.update(
+                        {
+                            "running": False,
+                            "cancel_requested": False,
+                            "phase": phase_c,
+                            "status": "cancelled",
+                            "finished_at": dt.datetime.now().astimezone().isoformat(),
+                            "elapsed_s": el_s,
+                            "error": None,
+                        }
+                    )
+                self._job_tracker().clear_cancel(job_id)
+                self._job_tracker().record_completed(
+                    job_id=job_id,
+                    kind="dreaming",
+                    label=f"Dreaming: {act}",
+                    detail=phase_c,
+                    tab="memory",
+                    subtab="dreaming",
+                    status="cancelled",
+                    elapsed_s=el_s,
+                    model=_d_model_lbl,
+                    model_key=_d_model_key,
+                    done=int(done_so_far) if done_so_far is not None else None,
+                    unit=str(prog_now.get("unit") or "L2"),
                 )
             except Exception as exc:
                 log.exception("Manual dreaming job %s (%s) failed", job_id, act)
@@ -12432,6 +12562,19 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         self._send_json(st, status=200 if body.get("sync") else 202)
                     except RuntimeError as conflict_exc:
                         self._send_json({"error": str(conflict_exc), **ctx.get_sentiment_backfill_status()}, status=409)
+                elif path == "/api/jobs/cancel":
+                    self._send_json(
+                        ctx.ext.cancel_job(
+                            job_id=str(body.get("job_id") or body.get("id") or ""),
+                            kind=str(body.get("kind") or ""),
+                            cancel_all=bool(body.get("cancel_all", False)),
+                            reason=str(body.get("reason") or ""),
+                        )
+                    )
+                elif path == "/api/dreaming/cancel":
+                    self._send_json(ctx.cancel_dreaming_job())
+                elif path == "/api/bridges/backfill/cancel":
+                    self._send_json(ctx.cancel_backfill_job())
                 elif path == "/api/sentiment/backfill/cancel":
                     self._send_json(ctx.cancel_sentiment_backfill())
                 elif path == "/api/sentiment/config":
@@ -12695,8 +12838,13 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, 400)
             except Exception as exc:
-                log.exception("POST %s failed", path)
-                self._send_json({"error": str(exc)}, 500)
+                from .job_tracker import JobCancelledError  # noqa: PLC0415
+
+                if isinstance(exc, JobCancelledError):
+                    self._send_json({"ok": False, "cancelled": True, "message": str(exc), "job_id": exc.job_id}, 200)
+                else:
+                    log.exception("POST %s failed", path)
+                    self._send_json({"error": str(exc)}, 500)
 
         def _handle_chat_sse(self, body: dict[str, Any]) -> None:
             self.send_response(200)

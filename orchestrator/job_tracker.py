@@ -28,15 +28,89 @@ import time
 import uuid
 from collections import deque
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 log = logging.getLogger("alfred.jobs")
 
 ACTIVE_KEY_PREFIX = "alfred:jobs:active:"
+CANCEL_KEY_PREFIX = "alfred:jobs:cancel:"
 RECENT_LIST_KEY = "alfred:jobs:recent"
 DEFAULT_ACTIVE_TTL_S = 900
+DEFAULT_CANCEL_TTL_S = 600
 RECENT_MAX_ITEMS = 40
 RECENT_WINDOW_S = 86400  # keep 24h history for Administration
+
+_THREAD_LOCAL = threading.local()
+
+
+class JobCancelledError(RuntimeError):
+    """Raised cooperatively when a running background job is stopped/cancelled by the user."""
+
+    def __init__(self, job_id: str = "", reason: str = "Zatrzymano ręcznie przez użytkownika") -> None:
+        self.job_id = str(job_id or "")
+        self.reason = str(reason or "Zatrzymano ręcznie przez użytkownika")
+        super().__init__(self.reason)
+
+
+def current_job_cancel_check() -> Callable[[], bool] | None:
+    """Return the active thread's cooperative cancel predicate (or None outside a cancellable job)."""
+    fn = getattr(_THREAD_LOCAL, "cancel_check", None)
+    return fn if callable(fn) else None
+
+
+def is_current_job_cancelled() -> bool:
+    """Check whether the currently executing background job on this thread has been cancelled."""
+    fn = current_job_cancel_check()
+    if fn is None:
+        return False
+    try:
+        return bool(fn())
+    except Exception:
+        return False
+
+
+def check_current_job_cancelled(job_id: str = "", reason: str = "Zatrzymano ręcznie przez użytkownika") -> None:
+    """Raise `JobCancelledError` immediately if the current thread's background job was cancelled."""
+    if is_current_job_cancelled():
+        raise JobCancelledError(job_id=job_id, reason=reason)
+
+
+@contextmanager
+def bind_job_cancel_check(fn: Callable[[], bool] | None) -> Iterator[None]:
+    """Bind a thread-local cancellation predicate for the duration of a background job."""
+    prev = getattr(_THREAD_LOCAL, "cancel_check", None)
+    _THREAD_LOCAL.cancel_check = fn
+    try:
+        yield
+    finally:
+        _THREAD_LOCAL.cancel_check = prev
+
+
+class _CancelEventAdapter:
+    """Minimal `threading.Event`-compatible adapter backed by a cooperative cancel check callable."""
+
+    def __init__(self, check_fn: Callable[[], bool]) -> None:
+        self._check_fn = check_fn
+
+    def is_set(self) -> bool:
+        try:
+            return bool(self._check_fn())
+        except Exception:
+            return False
+
+    def wait(self, timeout: float | None = None) -> bool:
+        if self.is_set():
+            return True
+        if timeout is None:
+            while not self.is_set():
+                time.sleep(0.1)
+            return True
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while time.monotonic() < deadline:
+            if self.is_set():
+                return True
+            time.sleep(min(0.1, max(0.01, deadline - time.monotonic())))
+        return self.is_set()
 
 
 def infer_model_info(
@@ -192,6 +266,19 @@ class TrackedJobHandle:
             rate_per_sec=rate_per_sec,
         )
 
+    def is_cancelled(self) -> bool:
+        return self._tracker.is_cancelled(self.job_id)
+
+    def check_cancelled(self, reason: str = "Zatrzymano ręcznie przez użytkownika") -> None:
+        if self._tracker.is_cancelled(self.job_id):
+            raise JobCancelledError(self.job_id, reason=reason)
+
+    def as_cancel_event(self) -> _CancelEventAdapter:
+        return _CancelEventAdapter(self.is_cancelled)
+
+    def register_cancel_callback(self, cb: Callable[[], None]) -> None:
+        self._tracker.register_cancel_callback(self.job_id, cb)
+
 
 class BackgroundJobTracker:
     """Thread-safe local + Redis registry of active and recently finished background jobs."""
@@ -209,9 +296,127 @@ class BackgroundJobTracker:
         self._lock = threading.Lock()
         self._active: dict[str, dict[str, Any]] = {}
         self._recent: deque[dict[str, Any]] = deque(maxlen=RECENT_MAX_ITEMS)
+        self._cancelled: set[str] = set()
+        self._cancel_check_ts: dict[str, float] = {}
+        self._cancel_callbacks: dict[str, list[Callable[[], None]]] = {}
 
     def attach_redis(self, redis_client: Any) -> None:
         self._r = redis_client
+
+    def register_cancel_callback(self, job_id: str, cb: Callable[[], None]) -> None:
+        jid = str(job_id or "").strip()
+        if not jid or not callable(cb):
+            return
+        already = False
+        with self._lock:
+            self._cancel_callbacks.setdefault(jid, []).append(cb)
+            already = jid in self._cancelled
+        if already:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def request_cancel(self, job_id: str, *, reason: str = "Zatrzymano ręcznie przez użytkownika") -> dict[str, Any]:
+        """Request cooperative cancellation of a local OR cross-container (Redis) background job."""
+        jid = str(job_id or "").strip()
+        if not jid:
+            return {"ok": False, "found_active": False, "cancel_requested": False}
+        found_local = False
+        found_redis = False
+        callbacks: list[Callable[[], None]] = []
+        with self._lock:
+            self._cancelled.add(jid)
+            entry = self._active.get(jid)
+            if entry is not None:
+                found_local = True
+                entry["cancel_requested"] = True
+                entry["status"] = "cancelling"
+                entry["detail"] = "⏹️ Zatrzymywanie zadania…"
+                entry["updated_ts"] = time.time()
+                snap = dict(entry)
+            else:
+                snap = None
+            callbacks = list(self._cancel_callbacks.get(jid) or [])
+
+        if self._r is not None:
+            try:
+                self._r.setex(
+                    f"{CANCEL_KEY_PREFIX}{jid}",
+                    DEFAULT_CANCEL_TTL_S,
+                    json.dumps({"job_id": jid, "reason": str(reason), "ts": time.time()}, ensure_ascii=False),
+                )
+            except Exception:
+                pass
+            if snap is not None:
+                self._redis_set_active(jid, snap, int(snap.get("ttl_s") or self.default_ttl_s))
+            else:
+                # Cross-container job in another container (e.g. orchestrator) — mark its Redis active key as cancelling!
+                try:
+                    raw = self._r.get(f"{ACTIVE_KEY_PREFIX}{jid}")
+                    if raw:
+                        obj = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else str(raw))
+                        if isinstance(obj, dict):
+                            found_redis = True
+                            obj["cancel_requested"] = True
+                            obj["status"] = "cancelling"
+                            obj["detail"] = "⏹️ Zatrzymywanie zadania…"
+                            obj["updated_ts"] = time.time()
+                            ttl = max(60, int(obj.get("ttl_s") or self.default_ttl_s))
+                            self._redis_set_active(jid, obj, ttl)
+                except Exception:
+                    pass
+
+        for cb in callbacks:
+            try:
+                cb()
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "job_id": jid,
+            "found_active": found_local or found_redis,
+            "cancel_requested": True,
+            "cross_container": bool(found_redis and not found_local),
+        }
+
+    def is_cancelled(self, job_id: str) -> bool:
+        """Check whether cancellation has been requested for `job_id` (local + cross-container Redis)."""
+        jid = str(job_id or "").strip()
+        if not jid:
+            return False
+        now_m = time.monotonic()
+        with self._lock:
+            if jid in self._cancelled:
+                return True
+            last_chk = self._cancel_check_ts.get(jid, 0.0)
+            if self._r is None or (now_m - last_chk) < 0.25:
+                return False
+            self._cancel_check_ts[jid] = now_m
+        try:
+            hit = bool(self._r.exists(f"{CANCEL_KEY_PREFIX}{jid}")) if hasattr(self._r, "exists") else bool(self._r.get(f"{CANCEL_KEY_PREFIX}{jid}"))
+            if hit:
+                with self._lock:
+                    self._cancelled.add(jid)
+                return True
+        except Exception:
+            pass
+        return False
+
+    def clear_cancel(self, job_id: str) -> None:
+        jid = str(job_id or "").strip()
+        if not jid:
+            return
+        with self._lock:
+            self._cancelled.discard(jid)
+            self._cancel_check_ts.pop(jid, None)
+            self._cancel_callbacks.pop(jid, None)
+        if self._r is not None:
+            try:
+                self._r.delete(f"{CANCEL_KEY_PREFIX}{jid}")
+            except Exception:
+                pass
 
     def clear_stale_for_source(self, source: str | None = None) -> int:
         """Delete orphaned Redis `active` keys belonging to `source` left behind by a restarted/crashed container."""
@@ -291,6 +496,7 @@ class BackgroundJobTracker:
         unit: str = "",
         stage: str = "",
         rate_per_sec: float | None = None,
+        cancellable: bool = True,
     ) -> str:
         jid = job_id or f"{kind}-{uuid.uuid4().hex[:8]}"
         now_ts = time.time()
@@ -312,6 +518,8 @@ class BackgroundJobTracker:
             "unit": str(unit or ""),
             "rate_per_sec": float(rate_per_sec) if rate_per_sec is not None else None,
             "status": "running",
+            "cancellable": bool(cancellable),
+            "cancel_requested": False,
             "started_ts": now_ts,
             "started_at": dt.datetime.now().astimezone().isoformat(),
             "updated_ts": now_ts,
@@ -341,7 +549,7 @@ class BackgroundJobTracker:
             entry = self._active.get(job_id)
             if entry is None:
                 return
-            if detail is not None:
+            if detail is not None and not entry.get("cancel_requested"):
                 entry["detail"] = str(detail)
             if label is not None:
                 entry["label"] = str(label)
@@ -387,12 +595,16 @@ class BackgroundJobTracker:
         with self._lock:
             entry = self._active.pop(job_id, None)
         self._redis_del_active(job_id)
+        self.clear_cancel(job_id)
         if not record_recent or entry is None:
             return
+        norm_status = str(status or "done").strip().lower()
+        if norm_status not in ("done", "error", "cancelled", "preempted"):
+            norm_status = "done"
         elapsed = round(max(0.0, now_ts - float(entry.get("started_ts") or now_ts)), 1)
         fin_done = done if done is not None else entry.get("done")
         fin_total = total if total is not None else entry.get("total")
-        if status != "error" and fin_done is None and fin_total is not None:
+        if norm_status == "done" and fin_done is None and fin_total is not None:
             fin_done = fin_total
         fin_unit = str(unit if unit is not None else (entry.get("unit") or ""))
         prog = compute_progress_metrics(
@@ -408,6 +620,7 @@ class BackgroundJobTracker:
             model=str(entry.get("model") or ""),
             model_key=str(entry.get("model_key") or ""),
         )
+        rec_sev = "err" if norm_status == "error" else ("warn" if norm_status in ("cancelled", "preempted") else "ok")
         rec = {
             "id": entry["id"],
             "kind": entry["kind"],
@@ -416,16 +629,16 @@ class BackgroundJobTracker:
             "stage": str(entry.get("stage") or ""),
             "tab": entry.get("tab") or "overview",
             "subtab": entry.get("subtab"),
-            "severity": "err" if status == "error" else "ok",
+            "severity": rec_sev,
             "source": entry.get("source") or self.source,
             "model": m_lbl,
             "model_key": m_key,
             "done": prog["done"],
             "total": prog["total"],
             "unit": fin_unit,
-            "progress_pct": 100.0 if (status != "error" and prog["total"]) else prog["progress_pct"],
+            "progress_pct": 100.0 if (norm_status == "done" and prog["total"]) else prog["progress_pct"],
             "rate_per_sec": prog["rate_per_sec"],
-            "status": "error" if status == "error" else "done",
+            "status": norm_status,
             "elapsed_s": elapsed,
             "started_at": entry.get("started_at"),
             "finished_ts": now_ts,
@@ -457,8 +670,12 @@ class BackgroundJobTracker:
         """Directly append a finished external/async job (e.g. Dreaming, Backfill) to recent history."""
         now_ts = time.time()
         el = round(max(0.0, float(elapsed_s or 0.0)), 1)
+        norm_status = str(status or "done").strip().lower()
+        if norm_status not in ("done", "error", "cancelled", "preempted"):
+            norm_status = "done"
         m_lbl, m_key = infer_model_info(kind=kind, label=label, detail=detail, model=model, model_key=model_key)
         prog = compute_progress_metrics(done=done, total=total, elapsed_s=el, rate_per_sec=rate_per_sec)
+        rec_sev = "err" if norm_status == "error" else ("warn" if norm_status in ("cancelled", "preempted") else "ok")
         rec = {
             "id": job_id or f"{kind}-{uuid.uuid4().hex[:8]}",
             "kind": str(kind or "task"),
@@ -466,16 +683,16 @@ class BackgroundJobTracker:
             "detail": str(detail or ""),
             "tab": str(tab or "overview"),
             "subtab": subtab,
-            "severity": "err" if status == "error" else "ok",
+            "severity": rec_sev,
             "source": str(source or self.source),
             "model": m_lbl,
             "model_key": m_key,
             "done": prog["done"],
             "total": prog["total"],
             "unit": str(unit or ""),
-            "progress_pct": 100.0 if (status != "error" and prog["total"]) else prog["progress_pct"],
+            "progress_pct": 100.0 if (norm_status == "done" and prog["total"]) else prog["progress_pct"],
             "rate_per_sec": prog["rate_per_sec"],
-            "status": "error" if status == "error" else "done",
+            "status": norm_status,
             "elapsed_s": el,
             "finished_ts": now_ts,
             "finished_at": dt.datetime.now().astimezone().isoformat(),
@@ -503,6 +720,7 @@ class BackgroundJobTracker:
         total: int | None = None,
         unit: str = "",
         stage: str = "",
+        cancellable: bool = True,
     ) -> Iterator[TrackedJobHandle]:
         jid = self.start_job(
             kind=kind,
@@ -519,11 +737,24 @@ class BackgroundJobTracker:
             total=total,
             unit=unit,
             stage=stage,
+            cancellable=cancellable,
         )
         handle = TrackedJobHandle(self, jid)
         handle.record_recent = bool(record_recent)
         try:
-            yield handle
+            with bind_job_cancel_check(handle.is_cancelled if cancellable else None):
+                yield handle
+        except JobCancelledError as cexc:
+            self.finish_job(
+                jid,
+                status="cancelled",
+                detail=handle.finish_detail or str(cexc) or "Zatrzymano ręcznie",
+                done=handle.finish_done,
+                total=handle.finish_total,
+                unit=handle.finish_unit,
+                record_recent=True,
+            )
+            raise
         except Exception as exc:
             self.finish_job(
                 jid,
@@ -536,14 +767,15 @@ class BackgroundJobTracker:
             )
             raise
         else:
+            fin_st = "cancelled" if self.is_cancelled(jid) else "done"
             self.finish_job(
                 jid,
-                status="done",
-                detail=handle.finish_detail,
+                status=fin_st,
+                detail=handle.finish_detail or ("Zatrzymano ręcznie" if fin_st == "cancelled" else None),
                 done=handle.finish_done,
                 total=handle.finish_total,
                 unit=handle.finish_unit,
-                record_recent=handle.record_recent,
+                record_recent=True if fin_st == "cancelled" else handle.record_recent,
             )
 
     def list_active(self) -> list[dict[str, Any]]:
@@ -594,9 +826,11 @@ class BackgroundJobTracker:
                 elapsed_s=elapsed,
                 rate_per_sec=obj.get("rate_per_sec"),
             )
+            jid_item = str(obj.get("id") or "")
+            is_cancelling = bool(obj.get("cancel_requested")) or (jid_item in self._cancelled)
             out.append(
                 {
-                    "id": str(obj.get("id") or ""),
+                    "id": jid_item,
                     "kind": str(obj.get("kind") or "task"),
                     "label": str(obj.get("label") or "Zadanie w tle"),
                     "detail": det_with_time,
@@ -604,7 +838,7 @@ class BackgroundJobTracker:
                     "stage": str(obj.get("stage") or ""),
                     "tab": str(obj.get("tab") or "overview"),
                     "subtab": obj.get("subtab"),
-                    "severity": str(obj.get("severity") or "blue"),
+                    "severity": "warn" if is_cancelling else str(obj.get("severity") or "blue"),
                     "source": str(obj.get("source") or ""),
                     "model": m_lbl,
                     "model_key": m_key,
@@ -614,7 +848,9 @@ class BackgroundJobTracker:
                     "progress_pct": prog["progress_pct"],
                     "rate_per_sec": prog["rate_per_sec"],
                     "eta_s": prog["eta_s"],
-                    "status": "running",
+                    "status": "cancelling" if is_cancelling else "running",
+                    "cancellable": bool(obj.get("cancellable", True)),
+                    "cancel_requested": is_cancelling,
                     "elapsed_s": elapsed,
                     "started_ts": started,
                     "started_at": obj.get("started_at"),

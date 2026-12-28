@@ -1483,7 +1483,10 @@ class EReceiptSyncService:
         skipped_soft = 0
         shopping_checked = 0
 
+        from .job_tracker import check_current_job_cancelled  # noqa: PLC0415
+
         for rec in receipts:
+            check_current_job_cancelled()
             # 1. Exact external_receipt_key fast-check (avoids unnecessary disk writes on re-import)
             if self.pg is not None and hasattr(self.pg, "_tx"):
                 try:
@@ -1593,7 +1596,10 @@ class EReceiptSyncService:
         creds = dict(acc.get("credentials") or {})
         cutoff_date = dt.date.today() - dt.timedelta(days=max(1, min(3650, int(days or 90))))
 
+        from .job_tracker import JobCancelledError, check_current_job_cancelled  # noqa: PLC0415
+
         try:
+            check_current_job_cancelled()
             receipts: list[NormalizedEReceipt] = []
             preflight_skipped = 0
             if auth_mode == "imap_email":
@@ -1623,6 +1629,7 @@ class EReceiptSyncService:
                 if progress_cb:
                     progress_cb({"stage": "Pobieranie paragonów Lidl", "done": 0, "total": tot_s, "unit": "paragonów", "detail": f"Znaleziono {tot_s} paragonów Lidl Plus…"})
                 for idx, sm in enumerate(summaries, start=1):
+                    check_current_job_cancelled()
                     tid = str(sm.get("id") or sm.get("ticketId") or "").strip()
                     p_d, _ = _parse_receipt_date(sm.get("date"))
                     if p_d < cutoff_date:
@@ -1663,6 +1670,7 @@ class EReceiptSyncService:
                 if progress_cb:
                     progress_cb({"stage": "Pobieranie paragonów Biedronka", "done": 0, "total": tot_b, "unit": "paragonów", "detail": f"Znaleziono {tot_b} wpisów Moja Biedronka…"})
                 for idx, item in enumerate(raw_list, start=1):
+                    check_current_job_cancelled()
                     rec = parse_biedronka_receipt(item, provider_hint="biedronka")
                     if rec is None:
                         rid = str(item.get("id") or item.get("receiptId") or item.get("transactionId") or "").strip()
@@ -1694,6 +1702,8 @@ class EReceiptSyncService:
                     added_count=int(res["saved_new"]),
                 )
             return {"ok": True, "account_id": int(account_id), "provider": provider, "label": acc["label"], **res}
+        except JobCancelledError:
+            raise
         except EReceiptAuthError as exc:
             if hasattr(self.pg, "update_receipt_provider_account_sync"):
                 self.pg.update_receipt_provider_account_sync(
@@ -1769,13 +1779,18 @@ class EReceiptSyncService:
             except Exception:
                 due.append(acc)
 
+        from .job_tracker import JobCancelledError, check_current_job_cancelled  # noqa: PLC0415
+
         results: list[dict[str, Any]] = []
         total_new = 0
         for idx, acc in enumerate(due, start=1):
+            check_current_job_cancelled()
             try:
                 r = self.sync_account(int(acc["account_id"]), max_pages=max_pages, days=days, progress_cb=progress_cb)
                 total_new += int(r.get("saved_new") or 0)
                 results.append(r)
+            except JobCancelledError:
+                raise
             except Exception as exc:
                 log.warning("E-receipt sync failed for account #%s (%s): %s", acc.get("account_id"), acc.get("label"), exc)
                 results.append(

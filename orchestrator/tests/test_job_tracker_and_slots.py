@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.server
 import io
 import json
+import queue
 import threading
 import time
 import unittest
@@ -12,13 +14,17 @@ from unittest.mock import patch
 
 from orchestrator.admin_extensions import AdminExtensions
 from orchestrator.admin_server import AlfredAdminContext
+from orchestrator.dreaming import DreamingJob
 from orchestrator.job_tracker import (
     RECENT_MAX_ITEMS,
     RECENT_WINDOW_S,
     BackgroundJobTracker,
+    JobCancelledError,
+    bind_job_cancel_check,
     compute_progress_metrics,
     infer_model_info,
 )
+from orchestrator.llm_client import LocalLLMClient
 
 
 class _FakeHTTPResp:
@@ -319,6 +325,211 @@ class TestJobTrackerAndSlots(unittest.TestCase):
         self.assertEqual(removed, 1)
         self.assertNotIn("alfred:jobs:active:old-orch", store)
         self.assertIn("alfred:jobs:active:live-admin", store)
+
+    def test_cooperative_cancel_marks_cancelling_and_records_cancelled_status(self) -> None:
+        trk = BackgroundJobTracker(redis_client=None, source="admin-ui")
+        with self.assertRaises(JobCancelledError):
+            with trk.track(
+                kind="assets_sync",
+                label="Buforowanie mediów",
+                done=0,
+                total=10,
+                unit="zdjęć",
+            ) as jh:
+                jh.update("3/10", done=3, total=10)
+                res_c = trk.request_cancel(jh.job_id)
+                self.assertTrue(res_c["ok"])
+                self.assertTrue(res_c["found_active"])
+                active = trk.list_active()
+                self.assertEqual(len(active), 1)
+                self.assertEqual(active[0]["status"], "cancelling")
+                self.assertTrue(active[0]["cancel_requested"])
+                self.assertTrue(jh.is_cancelled())
+                jh.check_cancelled()
+
+        self.assertEqual(trk.list_active(), [])
+        rec = trk.list_recent(limit=5)
+        self.assertEqual(len(rec), 1)
+        self.assertEqual(rec[0]["status"], "cancelled")
+        self.assertEqual(rec[0]["severity"], "warn")
+        self.assertEqual(rec[0]["done"], 3)
+        self.assertEqual(rec[0]["total"], 10)
+        self.assertAlmostEqual(rec[0]["progress_pct"], 30.0)
+
+    def test_cross_container_redis_cancel_signalling(self) -> None:
+        kv: dict[str, bytes] = {}
+        recent_l: list[bytes] = []
+
+        class _SharedRedis:
+            def setex(self, k, ttl, v):
+                kv[k] = v.encode("utf-8") if isinstance(v, str) else bytes(v)
+
+            def get(self, k):
+                return kv.get(k)
+
+            def exists(self, k):
+                return 1 if k in kv else 0
+
+            def delete(self, k):
+                return 1 if kv.pop(k, None) is not None else 0
+
+            def scan_iter(self, match="*", count=50):
+                pfx = match.rstrip("*")
+                return [k for k in list(kv.keys()) if k.startswith(pfx)]
+
+            def mget(self, keys):
+                return [kv.get(k) for k in keys]
+
+            def lpush(self, k, v):
+                recent_l.insert(0, v.encode("utf-8") if isinstance(v, str) else bytes(v))
+
+            def ltrim(self, k, s, e):
+                del recent_l[e + 1 :]
+
+            def lrange(self, k, s, e):
+                return recent_l[s : e + 1]
+
+            def expire(self, k, ttl):
+                return True
+
+        r = _SharedRedis()
+        orch_trk = BackgroundJobTracker(redis_client=r, source="orchestrator")
+        admin_trk = BackgroundJobTracker(redis_client=r, source="admin-ui")
+
+        with self.assertRaises(JobCancelledError):
+            with orch_trk.track(kind="sched_hourly_l3", label="Harmonogram L3", total=4, unit="L2") as jh:
+                # Admin UI sees orchestrator job and cancels it via shared Redis
+                active_from_admin = admin_trk.list_active()
+                self.assertEqual(len(active_from_admin), 1)
+                self.assertTrue(active_from_admin[0]["cancellable"])
+
+                res = admin_trk.request_cancel(jh.job_id)
+                self.assertTrue(res["cross_container"])
+                self.assertTrue(res["found_active"])
+
+                # Admin UI immediately sees `cancelling`
+                self.assertEqual(admin_trk.list_active()[0]["status"], "cancelling")
+                # Orchestrator detects cross-container cancel and raises JobCancelledError
+                self.assertTrue(jh.is_cancelled())
+                jh.check_cancelled()
+
+        rec_from_admin = admin_trk.list_recent(limit=5)
+        self.assertEqual(rec_from_admin[0]["status"], "cancelled")
+
+    def test_llm_post_chat_aborts_immediately_on_job_cancel(self) -> None:
+        release_srv = threading.Event()
+
+        class _SlowHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                release_srv.wait(timeout=4.0)
+                try:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"choices":[{"message":{"content":"ok"}}]}')
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowHandler)
+        port = srv.server_address[1]
+        t_srv = threading.Thread(target=srv.serve_forever, daemon=True)
+        t_srv.start()
+
+        try:
+            trk = BackgroundJobTracker(redis_client=None, source="admin-ui")
+            llm = LocalLLMClient(continuous_url=f"http://127.0.0.1:{port}", vision_url=f"http://127.0.0.1:{port}", timeout=30)
+            t0 = time.monotonic()
+
+            with self.assertRaises(JobCancelledError):
+                with trk.track(kind="bridges_compress", label="Test abort LLM", model_key="gemma") as jh:
+                    threading.Timer(0.12, lambda: trk.request_cancel(jh.job_id)).start()
+                    llm._post_chat(f"http://127.0.0.1:{port}", {"messages": [{"role": "user", "content": "hi"}]}, lock_key="night")
+
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 1.5)
+            self.assertEqual(trk.list_recent(limit=5)[0]["status"], "cancelled")
+        finally:
+            release_srv.set()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_admin_extensions_cancel_job_dispatch_and_cancel_all(self) -> None:
+        trk = BackgroundJobTracker(redis_client=None, source="admin-ui")
+        jid_tracked = trk.start_job(kind="ereceipts_sync", label="E-Paragony sync")
+
+        called = {"dream": 0, "bf": 0, "sent": 0, "hps": 0}
+        stt_q: queue.Queue = queue.Queue()
+        stt_q.put("item1")
+        stt_q.put("item2")
+
+        ctx = SimpleNamespace(
+            _dreaming_lock=threading.Lock(),
+            _dreaming_state={"running": True, "job_id": "dream-1", "action": "l2_to_l3", "engine": "gemma", "phase": "x", "started_mono": time.monotonic()},
+            _backfill_lock=threading.Lock(),
+            _backfill_state={"running": True, "job_id": "bf-1", "platforms": ["whatsapp"], "phase": "x", "started_mono": time.monotonic()},
+            _sentiment_lock=threading.Lock(),
+            _sentiment_state={"running": True, "job_id": "sent-1", "phase": "x", "started_mono": time.monotonic()},
+            _stt_refine_q=stt_q,
+            _stt_refine_busy=False,
+            cancel_dreaming_job=lambda: called.__setitem__("dream", called["dream"] + 1),
+            cancel_backfill_job=lambda: called.__setitem__("bf", called["bf"] + 1),
+            cancel_sentiment_backfill=lambda: called.__setitem__("sent", called["sent"] + 1),
+            jobs=trk,
+            embedder=object(),
+            probe_llm_slots=lambda llms=None, force=False: [],
+            privacy_store=SimpleNamespace(_r=None),
+        )
+        ext = AdminExtensions(ctx)
+        ext._fetch_audio_gateway_status = lambda: {"ok": True, "refine_queue_depth": 0}
+        ext.get_presence_override = lambda: {"mode": "GUESTS", "remaining_s": 1200}
+        ext.set_presence_override = lambda clear=False: called.__setitem__("hps", called["hps"] + 1)
+
+        out = ext.cancel_job(cancel_all=True)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["cancelled"])
+        self.assertEqual(called["dream"], 1)
+        self.assertEqual(called["bf"], 1)
+        self.assertEqual(called["sent"], 1)
+        self.assertEqual(called["hps"], 1)
+        self.assertEqual(stt_q.qsize(), 0)
+        self.assertTrue(trk.is_cancelled(jid_tracked))
+
+    def test_dreaming_consolidation_respects_cancel_mid_queue(self) -> None:
+        calls = {"llm": 0, "kb_status": None}
+        cancel_ev = threading.Event()
+
+        class _StubPg:
+            def fetch_l2_for_consolidation(self, **kw):
+                return [
+                    {"session_id": "s1", "zone": "salon", "scope": "HOUSEHOLD", "topic": "T1", "summary": "S1", "updated_at": "2026-12-27T10:00:00Z"},
+                    {"session_id": "s2", "zone": "biuro", "scope": "HOUSEHOLD", "topic": "T2", "summary": "S2", "updated_at": "2026-12-27T11:00:00Z"},
+                ]
+
+            def recent_l3_facts(self, **kw):
+                return []
+
+            def record_kb_job(self, *, kind, lookback_days, stats, status):
+                calls["kb_status"] = status
+
+            def mark_l2_consolidated(self, sids, deep=False):
+                pass
+
+        class _StubLlm:
+            def run_skill(self, skill, inputs, **kw):
+                calls["llm"] += 1
+                cancel_ev.set()  # Cancel after batch 1 completes
+                return {"choices": [{"message": {"content": '{"new_facts":[],"updates":[],"entities":[],"relations":[]}'}}]}
+
+        dj = DreamingJob(llm=_StubLlm(), pg=_StubPg())
+        with self.assertRaises(JobCancelledError):
+            with bind_job_cancel_check(cancel_ev.is_set):
+                dj.run_consolidation(kind="manual", lookback_days=7, batch_size=1, only_pending=True)
+
+        # Batch 1 ran; batch 2 was skipped cleanly on cancel!
+        self.assertEqual(calls["llm"], 1)
 
 
 if __name__ == "__main__":

@@ -2317,11 +2317,23 @@ tr.row-highlight {
 .jobs-tray-item.is-running {
   border-color: rgba(56, 189, 248, 0.45);
 }
+.jobs-tray-item.is-running.is-cancelling {
+  border-color: rgba(245, 158, 11, 0.55);
+}
 .jobs-tray-item.is-recent {
   opacity: 0.9;
 }
 .jobs-tray-item.is-recent.is-err {
   border-color: rgba(244, 63, 94, 0.45);
+}
+.jobs-tray-item.is-recent.is-cancelled {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.jobs-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .jobs-pill-busy {
   box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45);

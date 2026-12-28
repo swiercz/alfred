@@ -254,15 +254,98 @@ class LocalLLMClient:
         lock_key: str,
         timeout: int | None = None,
     ) -> dict[str, Any]:
-        req = urllib.request.Request(
-            f"{url}/v1/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
+        from .job_tracker import JobCancelledError, current_job_cancel_check  # noqa: PLC0415
+
+        cancel_fn = current_job_cancel_check()
         eff_timeout = max(30, int(timeout)) if timeout is not None else self.timeout
+        if cancel_fn is None:
+            req = urllib.request.Request(
+                f"{url}/v1/chat/completions",
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with self._locks[lock_key]:
+                with urllib.request.urlopen(req, timeout=eff_timeout, context=self._ssl_context(url)) as resp:
+                    return json.load(resp)
+
+        # Interruptible socket-closing request when executing inside a cancellable background job!
+        if cancel_fn():
+            raise JobCancelledError(reason="Zatrzymano przed wysłaniem zapytania do LLM")
+
+        parsed = urllib.parse.urlparse(f"{url.rstrip('/')}/v1/chat/completions")
+        is_https = parsed.scheme.lower() == "https"
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if is_https else 80)
+        path = parsed.path or "/v1/chat/completions"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        payload_bytes = json.dumps(body).encode("utf-8")
+
+        done_ev = threading.Event()
+        aborted_flag = threading.Event()
+        conn_holder: list[http.client.HTTPConnection | None] = [None]
+        conn_lock = threading.Lock()
+
+        def _force_close() -> None:
+            with conn_lock:
+                c = conn_holder[0]
+            if c is None:
+                return
+            try:
+                sock = getattr(c, "sock", None)
+                if sock is not None:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                c.close()
+            except Exception:
+                pass
+
+        def _watchdog() -> None:
+            while not done_ev.wait(0.15):
+                try:
+                    if cancel_fn():
+                        aborted_flag.set()
+                        _force_close()
+                        return
+                except Exception:
+                    return
+
         with self._locks[lock_key]:
-            with urllib.request.urlopen(req, timeout=eff_timeout, context=self._ssl_context(url)) as resp:
-                return json.load(resp)
+            if cancel_fn():
+                raise JobCancelledError(reason="Zatrzymano w kolejce do LLM")
+            conn: http.client.HTTPConnection = (
+                http.client.HTTPSConnection(host, port, timeout=eff_timeout, context=self._ssl_context(url))
+                if is_https
+                else http.client.HTTPConnection(host, port, timeout=eff_timeout)
+            )
+            with conn_lock:
+                conn_holder[0] = conn
+            wd = threading.Thread(target=_watchdog, name="llm-cancel-wd", daemon=True)
+            wd.start()
+            try:
+                conn.request("POST", path, body=payload_bytes, headers={"Content-Type": "application/json"})
+                resp = conn.getresponse()
+                raw = resp.read()
+                if aborted_flag.is_set() or cancel_fn():
+                    raise JobCancelledError(reason="Przerwano generowanie LLM")
+                if resp.status >= 400:
+                    raise RuntimeError(f"LLM HTTP {resp.status}: {raw.decode('utf-8', 'replace')[:220]}")
+                return json.loads(raw.decode("utf-8"))
+            except JobCancelledError:
+                raise
+            except Exception as exc:
+                if aborted_flag.is_set() or cancel_fn():
+                    raise JobCancelledError(reason="Przerwano generowanie LLM") from exc
+                raise
+            finally:
+                done_ev.set()
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                wd.join(timeout=0.5)
 
     def run_skill(
         self,
@@ -281,6 +364,8 @@ class LocalLLMClient:
         For `weekly-dreaming`, tries `weekly_url` (Qwen3.8-Flash-Next) first when configured
         and automatically falls back to `night` (Gemma-4-12B) if unavailable.
         """
+        from .job_tracker import JobCancelledError  # noqa: PLC0415
+
         slot, body = self.build_skill_request(
             skill_name,
             inputs,
@@ -297,6 +382,8 @@ class LocalLLMClient:
         if skill_name == "weekly-dreaming" and self.weekly_url:
             try:
                 return self._post_chat(self.weekly_url, body, lock_key="weekly", **call_kw)
+            except JobCancelledError:
+                raise
             except Exception as exc:
                 log.warning("Weekly model (%s) unavailable (%s); falling back to Gemma (%s)", self.weekly_url, exc, self.urls["night"])
         return self._post_chat(self.urls[slot], body, lock_key=slot, **call_kw)

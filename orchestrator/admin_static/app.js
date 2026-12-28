@@ -3226,7 +3226,12 @@ function renderDreamingStatus(data) {
   const pill = $("#dreaming-state-pill");
   if (pill) {
     if (running) {
-      pill.textContent = `⏳ Działa: ${job.action} (${job.engine}) • ${job.elapsed_s ?? 0} s`;
+      pill.textContent = job.cancel_requested
+        ? `⏹️ Zatrzymywanie: ${job.action}…`
+        : `⏳ Działa: ${job.action} (${job.engine}) • ${job.elapsed_s ?? 0} s`;
+      pill.className = "pill pill-warn";
+    } else if (job.status === "cancelled") {
+      pill.textContent = `⏹️ Zatrzymano: ${job.action} (${job.elapsed_s ?? 0} s)`;
       pill.className = "pill pill-warn";
     } else if (job.status === "done") {
       pill.textContent = `✅ Ostatnie: ${job.action} (${job.elapsed_s ?? 0} s)`;
@@ -3238,6 +3243,12 @@ function renderDreamingStatus(data) {
       pill.textContent = "Bezczynny";
       pill.className = "pill pill-muted";
     }
+  }
+  const dreamCancelBtn = $("#btn-dreaming-cancel");
+  if (dreamCancelBtn) {
+    dreamCancelBtn.classList.toggle("hidden", !running);
+    dreamCancelBtn.disabled = !!job.cancel_requested;
+    dreamCancelBtn.textContent = job.cancel_requested ? "⏹️ Zatrzymywanie…" : "⏹️ Przerwij";
   }
 
   ["#btn-dream-l1-l2", "#btn-dream-l2-l3", "#btn-dream-weekly"].forEach((sel) => {
@@ -7336,7 +7347,12 @@ function renderBackfillStatus(data) {
   $$("[data-bf-single-key]").forEach((b) => { b.disabled = running; });
   if (pill) {
     if (running) {
-      pill.textContent = `⏳ Backfill działa (${job.elapsed_s ?? 0} s)`;
+      pill.textContent = job.cancel_requested
+        ? "⏹️ Zatrzymywanie backfillu…"
+        : `⏳ Backfill działa (${job.elapsed_s ?? 0} s)`;
+      pill.className = "pill pill-warn";
+    } else if (job.status === "cancelled") {
+      pill.textContent = `⏹️ Backfill zatrzymany (${job.elapsed_s ?? 0} s)`;
       pill.className = "pill pill-warn";
     } else if (job.status === "done") {
       pill.textContent = `✅ Backfill gotowy (${job.elapsed_s ?? 0} s)`;
@@ -7348,6 +7364,12 @@ function renderBackfillStatus(data) {
       pill.textContent = "Backfill: gotowy";
       pill.className = "pill pill-muted";
     }
+  }
+  const bfCancelBtn = $("#btn-backfill-cancel");
+  if (bfCancelBtn) {
+    bfCancelBtn.classList.toggle("hidden", !running);
+    bfCancelBtn.disabled = !!job.cancel_requested;
+    bfCancelBtn.textContent = job.cancel_requested ? "⏹️ Zatrzymywanie…" : "⏹️ Przerwij";
   }
   const box = $("#bridges-backfill-result");
   if (!box) return;
