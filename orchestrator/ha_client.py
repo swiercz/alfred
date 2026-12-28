@@ -152,6 +152,50 @@ DEFAULT_HA_TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "ha_get_state",
+            "description": (
+                "Odczytuje aktualny stan czujnika lub urządzenia w Home Assistant "
+                "(np. temperatura w salonie/sypialni, czy okno/drzwi balkonowe są otwarte, stan baterii, światło)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entity_id": {
+                        "type": "string",
+                        "description": "ID encji HA (np. climate.salon, climate.sypialnia, sensor.temperatura_salon, binary_sensor.drzwi_balkonowe, light.kuchnia)",
+                    },
+                },
+                "required": ["entity_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_reminder",
+            "description": (
+                "Zapisuje przypomnienie proaktywne w bazie Alfreda (na konkretną datę i godzinę, opcjonalnie z miejscem do obliczenia dojazdu). "
+                "Używaj, gdy domownik mówi 'przypomnij mi...', 'ustaw przypomnienie...'."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Treść przypomnienia po polsku"},
+                    "due_at": {
+                        "type": "string",
+                        "description": "Data i godzina przypomnienia w ISO 8601 (YYYY-MM-DDTHH:MM)",
+                    },
+                    "location": {"type": "string", "description": "Opcjonalne miejsce / adres"},
+                    "details": {"type": "string", "description": "Opcjonalne szczegóły"},
+                    "private": {"type": "boolean", "description": "True jeśli przypomnienie dotyczy tylko prywatnego sejfu mówcy"},
+                },
+                "required": ["title", "due_at"],
+            },
+        },
+    },
 ]
 
 
@@ -273,6 +317,14 @@ class HomeAssistantClient:
                 data = dict(args.get("data") or {})
                 ds = device_state_provider() if device_state_provider else None
                 return self.call_service(dom, svc, ent, data, voice_access=voice_access, device_state=ds)
+            if tool_name == "ha_get_state":
+                ent = str(args.get("entity_id") or "").strip()
+                if not ent:
+                    return {"entity_id": "", "state": "unavailable"}
+                if self.dry_run:
+                    return {"entity_id": ent, "state": "dry_run", "attributes": {"friendly_name": ent}}
+                st = self.get_state(ent)
+                return st or {"entity_id": ent, "state": "unavailable"}
             if tool_name == "set_house_mode":
                 mode = str(args.get("mode") or "")
                 self.safety.check_house_mode(mode, voice_access=voice_access)

@@ -72,11 +72,12 @@ class CronSchedule:
         day_key = now.strftime("%Y-%m-%d")
         hour_key = now.strftime("%Y-%m-%d-%H")
         due: list[str] = []
-        if now.minute == self.hourly_minute and now.hour != self.nightly_hour:
+        # Use a 15-minute window guarded by _last_run so long-running jobs never miss a cron minute boundary!
+        if self.hourly_minute <= now.minute <= self.hourly_minute + 15 and now.hour != self.nightly_hour:
             if self._last_run.get("hourly_l3") != hour_key:
                 self._last_run["hourly_l3"] = hour_key
                 due.append("hourly_l3")
-        if now.hour == self.nightly_hour and now.minute == self.nightly_minute:
+        if now.hour == self.nightly_hour and self.nightly_minute <= now.minute <= self.nightly_minute + 15:
             if self._last_run.get("nightly") != day_key:
                 self._last_run["nightly"] = day_key
                 due.append("nightly")
@@ -84,7 +85,7 @@ class CronSchedule:
             self.weekly_enabled
             and now.weekday() == self.weekly_weekday
             and now.hour == self.weekly_hour
-            and now.minute == self.weekly_minute
+            and self.weekly_minute <= now.minute <= self.weekly_minute + 15
         ):
             if self._last_run.get("weekly") != day_key:
                 self._last_run["weekly"] = day_key
@@ -560,6 +561,36 @@ def run_daemon(
         stop.wait(10.0)
         while not stop.is_set():
             try:
+                # Cheap pre-check before emitting a tracked Redis job every 45s
+                has_pending = True
+                try:
+                    with pg._tx() as cur:
+                        cur.execute(
+                            """
+                            SELECT (
+                                EXISTS(
+                                    SELECT 1 FROM messages_archive m
+                                    WHERE NOT EXISTS (
+                                        SELECT 1 FROM sentiment_records sr
+                                        WHERE sr.source_kind = 'message' AND sr.source_id = m.msg_id
+                                    ) LIMIT 1
+                                )
+                                OR EXISTS(
+                                    SELECT 1 FROM memory_l1 l1
+                                    WHERE NOT EXISTS (
+                                        SELECT 1 FROM sentiment_records sr
+                                        WHERE sr.source_kind = 'l1' AND sr.source_id = l1.utterance_id
+                                    ) LIMIT 1
+                                )
+                            )
+                            """
+                        )
+                        has_pending = bool((cur.fetchone() or (False,))[0])
+                except Exception:
+                    has_pending = True
+                if not has_pending:
+                    stop.wait(45.0)
+                    continue
                 with job_tracker.track(
                     kind="sentiment_live",
                     label="Bieżąca analiza sentymentu",

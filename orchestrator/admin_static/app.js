@@ -386,22 +386,45 @@ function boostJobsPolling() {
   syncJobsFastPolling(1);
 }
 
+const _inFlightGetRequests = new Map();
+
+function _debounce(fn, delayMs = 180) {
+  let timer = null;
+  return (...args) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      fn(...args);
+    }, delayMs);
+  };
+}
+
 async function apiJson(url, opts = {}) {
+  const method = String(opts.method || "GET").toUpperCase();
+  const canDedup = method === "GET" && !opts.signal && !opts.noDedup;
+  if (canDedup && _inFlightGetRequests.has(url)) {
+    return _inFlightGetRequests.get(url);
+  }
   const isTracked = _isTrackedJobRequest(url, opts);
   if (isTracked) boostJobsPolling();
-  try {
-    const res = await fetch(url, {
-      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-      ...opts,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+  const reqPromise = (async () => {
+    try {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        ...opts,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    } finally {
+      if (canDedup) _inFlightGetRequests.delete(url);
+      if (isTracked) setTimeout(() => pollActiveJobsNow(), 180);
     }
-    return data;
-  } finally {
-    if (isTracked) setTimeout(() => pollActiveJobsNow(), 180);
-  }
+  })();
+  if (canDedup) _inFlightGetRequests.set(url, reqPromise);
+  return reqPromise;
 }
 
 // ---------------------------------------------------------------------------
@@ -461,21 +484,23 @@ function switchSectionSubtab(tab, sub, { syncHash = true, loadData = true } = {}
     } else if (resolved === "inbox") {
       window.AlfredExt?.loadKnowledgeInbox?.();
       window.AlfredWorkspace?.loadHygieneRules?.();
+    } else if (resolved === "dreaming") {
+      loadDreamingStatus().catch(() => {});
+    } else if (resolved === "browser") {
+      loadMemoryBrowse().catch(() => {});
     }
   } else if (tab === "persons") {
     if (resolved === "discovery") {
+      loadBridgeContactsDiscovery().catch(() => {});
       window.AlfredExt?.loadPersonMatchSuggestions?.();
     } else if (resolved === "voiceprints") {
-      loadBiometricsTab().catch(() => {});
+      loadBiometricsTab({ skipPersons: personsCache.length > 0 }).catch(() => {});
     } else if (resolved === "clusters") {
-      loadBiometricsTab()
-        .then(() => {
-          loadBiometricsInbox().catch(() => {});
-          loadBiometricsL1Attribution().catch(() => {});
-        })
+      loadBiometricsTab({ skipPersons: personsCache.length > 0 })
+        .then(() => loadBiometricsL1Attribution().catch(() => {}))
         .catch(() => {});
     } else if (resolved === "quality") {
-      loadBiometricsTab()
+      loadBiometricsTab({ skipPersons: personsCache.length > 0 })
         .then(() => window.AlfredExt?.loadBiometricsMatrix?.())
         .catch(() => {});
     }
@@ -855,6 +880,8 @@ function stopBridgePolling() {
 }
 
 async function refreshActiveTab() {
+  const refBtn = $("#btn-refresh");
+  if (refBtn) refBtn.classList.add("is-busy");
   try {
     if (activeTab !== "system" && activeTab !== "chat" && activeTab !== "home") {
       pingHeaderStatus({ silent: true });
@@ -875,23 +902,22 @@ async function refreshActiveTab() {
     } else if (activeTab === "expenses") {
       await window.AlfredLedger?.loadExpensesTab?.(activeSubtabs.expenses || "overview");
     } else if (activeTab === "memory") {
-      await loadMemory();
       const mSub = activeSubtabs.memory || "inbox";
+      const tasks = [loadMemory({ subtab: mSub })];
       if (mSub === "kg") {
-        await loadKG();
-        kgExplorer?.wake?.();
+        tasks.push(loadKG().then(() => kgExplorer?.wake?.()));
+      } else if (mSub === "inbox") {
+        window.AlfredWorkspace?.loadHygieneRules?.();
       }
-      if (mSub === "inbox") window.AlfredWorkspace?.loadHygieneRules?.();
+      await Promise.all(tasks);
     } else if (activeTab === "persons") {
-      await loadPersonsTab();
       const pSub = activeSubtabs.persons || "directory";
-      if (pSub === "voiceprints" || pSub === "clusters" || pSub === "quality") {
-        await loadBiometricsTab();
+      const needsBio = pSub === "voiceprints" || pSub === "clusters" || pSub === "quality";
+      await loadPersonsTab({ loadDiscovery: pSub === "discovery", skipBiometrics: needsBio });
+      if (needsBio) {
+        await loadBiometricsTab({ skipPersons: true });
         if (pSub === "clusters") {
-          await Promise.all([
-            loadBiometricsInbox({ silent: true }).catch(() => {}),
-            loadBiometricsL1Attribution().catch(() => {}),
-          ]);
+          await loadBiometricsL1Attribution().catch(() => {});
         } else if (pSub === "quality") {
           window.AlfredExt?.loadBiometricsMatrix?.();
         }
@@ -899,7 +925,6 @@ async function refreshActiveTab() {
     } else if (activeTab === "sentiment") {
       await loadSentimentTab();
       if ((activeSubtabs.sentiment || "dashboard") === "settings") {
-        await loadSentimentModelConfig().catch(() => {});
         window.AlfredWorkspace?.loadSentimentLearning?.();
       }
     } else if (activeTab === "bridges") {
@@ -909,8 +934,6 @@ async function refreshActiveTab() {
         loadBackfillChatsCatalog(false).catch(() => {});
       } else if (bSub === "signal" && !signalChatOverviewCache) {
         apiJson("/api/bridges/signal/chat-config").then(renderSignalChatPanel).catch(() => {});
-      } else if (bSub === "scopes") {
-        renderBridgeChatScopesTable();
       }
     } else if (activeTab === "chat") {
       ensureChatHistoryRendered();
@@ -943,12 +966,17 @@ async function refreshActiveTab() {
     window.AlfredWorkspace?.onTabLoad?.(activeTab, activeSubtabs[activeTab] || null);
   } catch (err) {
     showToast(`Błąd ładowania: ${err.message}`, true);
+  } finally {
+    if (refBtn) refBtn.classList.remove("is-busy");
   }
 }
 
 function updateLiveStatusPill(data) {
   const pill = $("#live-status-pill");
   if (!pill || !data) return;
+  if (data.containers_total != null || data.containers != null) {
+    lastHeaderPingMs = Date.now();
+  }
   if (typeof data.debug_mode === "boolean") setDebugModeUI(data.debug_mode);
   const up = data.containers_running != null
     ? Number(data.containers_running)
@@ -3152,7 +3180,8 @@ function buildMemoryKpiCardsHtml(st) {
   ).join("");
 }
 
-async function loadMemory() {
+async function loadMemory({ subtab = null } = {}) {
+  const effSub = subtab || activeSubtabs.memory || "inbox";
   const st = await apiJson("/api/memory/stats");
   setDebugModeUI(st.debug_mode);
   $("#memory-kpi-cards").innerHTML = buildMemoryKpiCardsHtml(st);
@@ -3173,8 +3202,10 @@ async function loadMemory() {
 
   if (!$("#purge-start").value) setPresetRange(60);
   renderChatAppsStatCards("#memory-chat-apps-cards", st.chat_apps || {}, {}, true);
-  await loadDreamingStatus();
-  if (st.debug_mode) {
+  if (effSub === "dreaming") {
+    await loadDreamingStatus();
+  }
+  if (effSub === "browser" && st.debug_mode) {
     await loadMemoryBrowse();
   }
 }
@@ -3375,18 +3406,15 @@ function switchCleanupSubtab(sub, { syncHash = true } = {}) {
 }
 
 async function loadCleanupTab() {
-  const [st, pro] = await Promise.all([
-    apiJson("/api/memory/stats"),
-    apiJson("/api/proactive/overview").catch(() => ({ upcoming: [], notifications: [] })),
-  ]);
+  const st = await apiJson("/api/memory/stats");
   if (typeof st.vaults_accessible === "boolean") setDebugModeUI(st.vaults_accessible);
   if (!$("#purge-start").value) setPresetRange(60);
 
   const chatApps = st.chat_apps || {};
   const msgTot = (chatApps.whatsapp?.messages_total ?? 0) + (chatApps.messenger?.messages_total ?? 0) + (chatApps.signal?.messages_total ?? 0);
   const digTot = st.messages?.digests_total ?? 0;
-  const proRemCnt = (pro.upcoming || []).filter((x) => x.kind === "reminder").length;
-  const proNotifCnt = (pro.notifications || []).length;
+  const proRemCnt = st.proactive?.reminders_count ?? 0;
+  const proNotifCnt = st.proactive?.notifications_count ?? 0;
 
   const bioSt = st.biometrics || {};
   const setText = (sel, txt) => { const el = $(sel); if (el) el.textContent = txt; };
@@ -5391,11 +5419,11 @@ function renderPersonsTable() {
     : '<tr><td colspan="6" class="muted-note">Brak osób pasujących do filtra.</td></tr>';
 }
 
-async function loadPersonsTab() {
-  const [data] = await Promise.all([
-    apiJson("/api/persons"),
-    loadBiometricsStatus({ silent: true }),
-  ]);
+async function loadPersonsTab({ loadDiscovery = null, skipBiometrics = false } = {}) {
+  const wantDiscovery = loadDiscovery === null ? (activeSubtabs.persons === "discovery") : !!loadDiscovery;
+  const jobs = [apiJson("/api/persons")];
+  if (!skipBiometrics) jobs.push(loadBiometricsStatus({ silent: true }));
+  const [data] = await Promise.all(jobs);
   personsCache = data.persons || [];
   syncPersonSelectorsAcrossUI();
   const s = data.summary || {};
@@ -5413,7 +5441,9 @@ async function loadPersonsTab() {
 
   renderPersonsTable();
   renderBiometricsCard();
-  await loadBridgeContactsDiscovery();
+  if (wantDiscovery) {
+    await loadBridgeContactsDiscovery();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -5544,12 +5574,13 @@ function _personSelectOptionsHtml({ excludeId = "", placeholder = "" } = {}) {
   return opts.join("");
 }
 
-async function loadBiometricsTab() {
-  const [pData] = await Promise.all([
-    apiJson("/api/persons").catch(() => null),
+async function loadBiometricsTab({ skipPersons = false } = {}) {
+  const jobs = [
+    skipPersons ? Promise.resolve(null) : apiJson("/api/persons").catch(() => null),
     loadBiometricsStatus({ silent: true }),
     loadBiometricsInbox({ silent: true }),
-  ]);
+  ];
+  const [pData] = await Promise.all(jobs);
   if (pData && Array.isArray(pData.persons)) {
     personsCache = pData.persons;
     syncPersonSelectorsAcrossUI();
@@ -9938,12 +9969,18 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
   updateSentimentActiveFilterChips(params);
   let data;
   try {
-    data = await apiJson(`/api/sentiment/overview?${sentQueryString(params, { limit: sentimentSearchState.limit || 40 })}`, {
+    const slimExtra = skipSearchReset
+      ? { limit: sentimentSearchState.limit || 40, include_rows: 0, include_meta: 0, include_backfill_targets: 0 }
+      : { limit: sentimentSearchState.limit || 40 };
+    data = await apiJson(`/api/sentiment/overview?${sentQueryString(params, slimExtra)}`, {
       signal: sentimentOverviewAbort.signal,
     });
   } catch (err) {
     if (err && err.name === "AbortError") return;
     throw err;
+  }
+  if (skipSearchReset && sentimentLastOverview?.filters_meta && (!data.filters_meta || !Object.keys(data.filters_meta).length)) {
+    data.filters_meta = sentimentLastOverview.filters_meta;
   }
   sentimentLastOverview = data;
   if (typeof data.debug_mode === "boolean") setDebugModeUI(data.debug_mode);
@@ -9974,7 +10011,6 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
   if (data.model_config) {
     renderSentimentModelConfigUI(data.model_config, null, data.preemption || null);
   }
-  loadSentimentModelConfig();
 
   // Backfill state
   if (data.backfill_job) {
@@ -10174,12 +10210,16 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
 document.addEventListener("DOMContentLoaded", () => {
   initHeaderLinks();
   restoreChatPrefsAndHistory();
-  // Defer secondary background metadata fetches slightly so the active tab loads first without contention
-  loadPersonsDirectorySilent();
+  const rawHashBoot = (window.location.hash || "").replace(/^#/, "").trim();
+  const [bootTab] = rawHashBoot.split("/");
+  const effBootTab = bootTab && TAB_TITLES[bootTab] ? bootTab : "home";
+  // Defer secondary metadata fetches so the initial active tab (especially #home) renders first without contention
+  const metaDelayMs = effBootTab === "chat" ? 120 : 900;
   setTimeout(() => {
-    loadBiometricsStatus({ silent: true });
-    loadGlobalTtsConfig({ silent: true });
-  }, 350);
+    if (!personsCache.length) loadPersonsDirectorySilent();
+    if (!biometricsCache) loadBiometricsStatus({ silent: true });
+    if (!globalTtsConfig) loadGlobalTtsConfig({ silent: true });
+  }, metaDelayMs);
 
   // Lazy-hydrate Debug Inspector <details> only when user actually expands one (avoids 100x JSON.stringify on load)
   $("#chat-messages")?.addEventListener("toggle", (e) => {
@@ -10199,8 +10239,10 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }, true);
 
-  // Always load topbar LLM & container status immediately on every tab (fixes stuck "Ładowanie…")
-  pingHeaderStatus();
+  // Skip redundant initial header ping on #home / #system (their main API already embeds `header`!)
+  if (effBootTab !== "home" && effBootTab !== "system") {
+    pingHeaderStatus();
+  }
   setInterval(() => {
     if (!document.hidden) pingHeaderStatus({ silent: true, force: true });
   }, 30000);
@@ -11571,7 +11613,7 @@ document.addEventListener("DOMContentLoaded", () => {
     previewPersonMerge().catch(() => {});
   });
   $("#btn-person-merge-confirm")?.addEventListener("click", () => submitPersonMerge().catch((err) => showToast(err.message, true)));
-  $("#persons-search")?.addEventListener("input", renderPersonsTable);
+  $("#persons-search")?.addEventListener("input", _debounce(renderPersonsTable, 160));
   $("#persons-relation-filter")?.addEventListener("change", renderPersonsTable);
   $("#btn-person-modal-close")?.addEventListener("click", closePersonModal);
   $("#btn-person-modal-cancel")?.addEventListener("click", closePersonModal);
@@ -12036,7 +12078,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     renderBackfillChatsTable();
   });
-  $("#bf-sel-q")?.addEventListener("input", () => renderBackfillChatsTable());
+  $("#bf-sel-q")?.addEventListener("input", _debounce(() => renderBackfillChatsTable(), 180));
   $("#bf-sel-hide-ignored")?.addEventListener("change", () => renderBackfillChatsTable());
   $("#bf-sel-chk-all")?.addEventListener("change", (e) => {
     const on = !!e.target.checked;
@@ -12152,7 +12194,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
   if ($("#chat-scopes-filter")) {
-    $("#chat-scopes-filter").addEventListener("input", renderBridgeChatScopesTable);
+    $("#chat-scopes-filter").addEventListener("input", _debounce(renderBridgeChatScopesTable, 180));
   }
   if ($("#chat-scopes-platform-filter")) {
     $("#chat-scopes-platform-filter").addEventListener("change", renderBridgeChatScopesTable);
@@ -12168,7 +12210,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   $("#ignored-plat-filter")?.addEventListener("change", renderIgnoredChatsTable);
   $("#ignored-type-filter")?.addEventListener("change", renderIgnoredChatsTable);
-  $("#ignored-q-filter")?.addEventListener("input", renderIgnoredChatsTable);
+  $("#ignored-q-filter")?.addEventListener("input", _debounce(renderIgnoredChatsTable, 180));
   $("#btn-ignored-goto-catalog")?.addEventListener("click", () => switchSectionSubtab("bridges", "backfill"));
   $("#btn-ign-modal-close")?.addEventListener("click", closeIgnoreChatModal);
   $("#btn-ign-modal-cancel")?.addEventListener("click", closeIgnoreChatModal);
@@ -12764,9 +12806,10 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#btn-load-logs").addEventListener("click", () => loadDockerLogs().catch((e) => showToast(e.message, true)));
   $("#log-service")?.addEventListener("change", () => { dockerLogsRawCache = ""; loadDockerLogs().catch((e) => showToast(e.message, true)); });
   $("#log-tail")?.addEventListener("change", () => loadDockerLogs().catch((e) => showToast(e.message, true)));
+  const _debouncedRenderLogs = _debounce(() => renderFilteredDockerLogs(), 160);
   $("#log-filter")?.addEventListener("input", () => {
     try { sessionStorage.setItem("alfred_log_filter", $("#log-filter").value || ""); } catch {}
-    renderFilteredDockerLogs();
+    _debouncedRenderLogs();
   });
   $("#log-autotail")?.addEventListener("change", () => {
     if (logAutoTailTimer) { clearInterval(logAutoTailTimer); logAutoTailTimer = null; }

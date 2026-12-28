@@ -400,7 +400,7 @@ class L3HotIndex:
                     continue
                 ftxt = self._fact_fold_text.get(f.fact_id, "")
                 hit_cnt = sum(1 for st in stems if re.search(rf"(?<![a-z0-9]){re.escape(st)}", ftxt))
-                min_req = 2 if len(stems) >= 2 else (1 if len(tokens[0]) >= 5 else 2)
+                min_req = 2 if len(stems) >= 2 else (1 if (len(tokens[0]) >= 5 or len(tokens[0]) <= 3) else 2)
                 if hit_cnt >= min_req:
                     lex_hits.append((hit_cnt, f.fact_id))
             lex_hits.sort(key=lambda x: x[0], reverse=True)
@@ -813,7 +813,7 @@ class HotMemoryCache:
         calendar: Any = None,
         version_hint: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
-        """Cache 7-day calendar events + active reminders + active `action_today` digests across all scopes."""
+        """Cache 30-day calendar events + active reminders + active `action_today` digests across all scopes."""
         now = time.monotonic()
         with self._lock:
             if self._agenda_snap is not None and (now - self._agenda_loaded_at) < self.agenda_ttl_s:
@@ -841,7 +841,7 @@ class HotMemoryCache:
                 has_cal = calendar.has_sources() if hasattr(calendar, "has_sources") else bool(getattr(calendar, "ics_urls", None))
             if has_cal:
                 try:
-                    for ev in calendar.upcoming_events(days=7):
+                    for ev in calendar.upcoming_events(days=31):
                         cal_items.append(
                             {
                                 "kind": "calendar",
@@ -854,6 +854,7 @@ class HotMemoryCache:
                                 "calendar_name": str(getattr(ev, "calendar_name", "") or ""),
                                 "category": str(getattr(ev, "category", "shared") or "shared"),
                                 "source_type": str(getattr(ev, "source_type", "ics") or "ics"),
+                                "all_day": bool(getattr(ev, "all_day", False)),
                                 "flags": [],
                             }
                         )
@@ -864,7 +865,7 @@ class HotMemoryCache:
             if self.pg is not None:
                 if hasattr(self.pg, "fetch_upcoming_reminders"):
                     try:
-                        rems = self.pg.fetch_upcoming_reminders(horizon_hours=7 * 24, allowed_scopes=all_scopes, limit=25)
+                        rems = self.pg.fetch_upcoming_reminders(horizon_hours=31 * 24, allowed_scopes=all_scopes, limit=60)
                     except Exception:
                         pass
                 if hasattr(self.pg, "recent_message_digests"):

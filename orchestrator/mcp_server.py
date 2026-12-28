@@ -232,6 +232,7 @@ MCP_TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "store": {"type": "string", "default": ""},
                 "category": {"type": "string", "default": ""},
                 "priority": {"type": "string", "enum": ["normal", "urgent"], "default": "normal"},
+                "notes": {"type": "string", "default": ""},
                 "scope": {"type": "string", "default": "HOUSEHOLD"},
             },
             "additionalProperties": False,
@@ -239,17 +240,20 @@ MCP_TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
     {
         "name": "alfred_expenses",
-        "description": "Odczytuje podsumowanie/listę wydatków lub dodaje wydatek pojedynczy albo powtarzalny (akcje: summary, list, add, add_recurring, list_recurring).",
+        "description": "Odczytuje podsumowanie/listę wydatków (w tym pozycje z paragonów) lub dodaje wydatek pojedynczy albo powtarzalny (akcje: summary, list, add, add_recurring, list_recurring).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["summary", "list", "add", "add_recurring", "list_recurring"], "default": "summary"},
                 "month": {"type": "string", "default": "", "description": "Miesiąc YYYY-MM"},
+                "q": {"type": "string", "default": "", "description": "Szukaj w nazwie, sklepie lub pozycjach paragonów"},
                 "title": {"type": "string", "default": ""},
                 "amount": {"type": "number"},
                 "currency": {"type": "string", "default": "PLN"},
                 "category": {"type": "string", "default": ""},
                 "merchant": {"type": "string", "default": ""},
+                "paid_by": {"type": "string", "default": "", "description": "Płatnik (np. przemek, marta)"},
+                "beneficiary": {"type": "string", "default": "", "description": "Dotyczy (np. household, przemek, marta, romek)"},
                 "cadence": {"type": "string", "enum": ["daily", "weekly", "monthly", "quarterly", "yearly"], "default": "monthly"},
                 "day_of_month": {"type": "integer"},
                 "scope": {"type": "string", "default": "HOUSEHOLD"},
@@ -291,6 +295,18 @@ MCP_RESOURCES_SCHEMA: list[dict[str, Any]] = [
         "uri": "alfred://sentiment/overview",
         "name": "Alfred Sentiment Overview (30d)",
         "description": "Zbiorczy opisowy wynik analizy sentymentu rozmów z ostatnich 30 dni.",
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "alfred://shopping/list",
+        "name": "Alfred Shopping List",
+        "description": "Aktualna otwarta lista zakupów domowych (z ilościami, sklepami i priorytetami).",
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "alfred://expenses/summary",
+        "name": "Alfred Expenses Summary",
+        "description": "Podsumowanie wydatków bieżącego miesiąca, płatników, rozliczenia 50/50 i rachunków stałych.",
         "mimeType": "application/json",
     },
 ]
@@ -396,12 +412,11 @@ class AlfredMemoryMCPServer:
         allow_v = self._effective_allow_vaults()
 
         privacy = PrivacyState(
-            house_mode=HouseMode.SOLO_PRZEMEK if allow_v else HouseMode.FAMILY,
+            mode=HouseMode.SOLO_PRZEMEK if allow_v else HouseMode.FAMILY,
             present_ids=frozenset({"przemek"} if allow_v else {"przemek", "marta"}),
             children_present=False,
             remote_audience=False,
             private_mode=False,
-            zone=zone,
         )
         channel = "private" if allow_v else "public"
         retriever = getattr(self.ctx, "retriever", None)
@@ -413,9 +428,8 @@ class AlfredMemoryMCPServer:
                 channel=channel,
                 privacy=privacy,
                 cloud_available=False,
-                top_k_l3=top_k,
-                force_past_l2=inc_l2,
-                force_chats=inc_chats,
+                person_registry=getattr(getattr(self.ctx, "hps", None), "registry", None),
+                calendar=getattr(getattr(self.ctx, "proactive_monitor", None), "calendar", None),
             )
             facts_out = [
                 {
@@ -423,17 +437,20 @@ class AlfredMemoryMCPServer:
                     "scope": f.scope,
                     "category": f.category,
                     "content": f.content,
-                    "confidence": round(float(f.confidence), 2),
-                    "fact_date": f.fact_date.isoformat() if getattr(f, "fact_date", None) else None,
-                    "source": f.source,
+                    "owner_id": getattr(f, "owner_id", ""),
+                    "source_date": (
+                        f.source_date.isoformat()
+                        if hasattr(getattr(f, "source_date", None), "isoformat")
+                        else getattr(f, "source_date", None)
+                    ),
                 }
                 for f in (bundle.eff_allowed_l3 or [])[:top_k]
             ]
             kg_out = [
                 {
-                    "subject": r.get("subject_name"),
+                    "subject": r.get("subject") or r.get("subject_name"),
                     "predicate": r.get("predicate"),
-                    "object": r.get("object_name"),
+                    "object": r.get("object") or r.get("object_name"),
                     "scope": r.get("scope"),
                 }
                 for r in (bundle.kg_relations or [])[:15]
@@ -467,6 +484,23 @@ class AlfredMemoryMCPServer:
                 if inc_chats
                 else []
             )
+            domain_out = [
+                {
+                    "kind": d.get("kind"),
+                    "scope": d.get("scope"),
+                    "content": str(d.get("text") or d.get("content") or "")[:1200],
+                }
+                for d in (getattr(bundle, "domain_context", None) or [])[:4]
+            ]
+            recent_l1_out = [
+                {
+                    "ts": str(r.get("ts") or ""),
+                    "zone": r.get("zone"),
+                    "speaker": r.get("speaker"),
+                    "text": str(r.get("text") or "")[:300],
+                }
+                for r in (getattr(bundle, "recent_l1", None) or [])[:10]
+            ]
             return {
                 "query": q,
                 "vaults_included": allow_v,
@@ -476,6 +510,8 @@ class AlfredMemoryMCPServer:
                 "l3_facts": facts_out,
                 "l2_threads": l2_out,
                 "chat_messages": chats_out,
+                "domain_context": domain_out,
+                "recent_l1": recent_l1_out,
             }
 
         # Minimal fallback if retriever is not attached (e.g. unit test mock)
@@ -486,19 +522,28 @@ class AlfredMemoryMCPServer:
             "l3_facts": [],
             "l2_threads": [],
             "chat_messages": [],
+            "domain_context": [],
+            "recent_l1": [],
         }
 
     def _tool_get_agenda(self, args: Mapping[str, Any]) -> dict[str, Any]:
         days = max(1, min(30, int(args.get("days") or 7)))
+        allow_v = self._effective_allow_vaults()
         if hasattr(self.ctx, "proactive_overview"):
-            ov = self.ctx.proactive_overview(days=days)
+            try:
+                ov = self.ctx.proactive_overview(days=days, include_vaults=allow_v, include_notifications=False)
+            except TypeError:
+                ov = self.ctx.proactive_overview(days=days)
             return {
                 "days": days,
+                "vaults_included": allow_v,
                 "house_mode": (ov.get("policy") or {}).get("house_mode"),
                 "upcoming": ov.get("upcoming") or [],
-                "digests": ov.get("digests") or [],
+                "digests": ov.get("action_digests") or ov.get("digests") or [],
+                "urgent_shopping": ov.get("urgent_shopping") or [],
+                "due_recurring": ov.get("due_recurring") or [],
             }
-        return {"days": days, "upcoming": [], "digests": []}
+        return {"days": days, "vaults_included": allow_v, "upcoming": [], "digests": [], "urgent_shopping": [], "due_recurring": []}
 
     def _tool_kg_neighbors(self, args: Mapping[str, Any]) -> dict[str, Any]:
         entity = str(args.get("entity") or "").strip()
@@ -667,12 +712,46 @@ class AlfredMemoryMCPServer:
         cat = str(args.get("category") or "all").strip().lower()
         days = max(0, min(365, int(args.get("days") if args.get("days") is not None else 30)))
         speaker = str(args.get("speaker") or "").strip()
+        allow_v = self._effective_allow_vaults()
+        if not allow_v and cat == "other_dm":
+            cat = "all"
+
+        # Query PostgreSQL directly with server-enforced `include_vaults=allow_v` so Admin debug_mode
+        # can NEVER leak private vaults when MCP allow_vaults=False!
+        if hasattr(self.ctx, "pg") and hasattr(self.ctx.pg, "query_sentiment_overview"):
+            from .sentiment import build_descriptive_summary  # noqa: PLC0415
+
+            ov = self.ctx.pg.query_sentiment_overview(
+                category=cat,
+                days=days,
+                speaker=speaker,
+                view="threads",
+                include_vaults=allow_v,
+                limit=15,
+                include_both_views=False,
+                include_samples=False,
+                include_meta=False,
+            )
+            desc = build_descriptive_summary(
+                category=ov["filters"]["category"],
+                days=ov["filters"]["days"],
+                summary=ov["summary"],
+                by_category=ov["by_category"],
+                by_speaker=ov["by_speaker"],
+                by_chat=ov["by_chat"],
+                timeline=ov["timeline"],
+                speaker_filter_label=speaker,
+            )
+            return {
+                "filters": ov.get("filters"),
+                "summary": ov.get("summary"),
+                "descriptive_summary": desc,
+                "by_category": ov.get("by_category"),
+                "by_speaker": (ov.get("by_speaker") or [])[:10],
+                "vaults_included": allow_v,
+            }
+
         if hasattr(self.ctx, "get_sentiment_overview"):
-            prev_dbg = getattr(self.ctx, "debug_mode", False)
-            allow_v = self._effective_allow_vaults()
-            # Never leak private vaults through MCP unless explicitly enabled
-            if not allow_v and cat == "other_dm":
-                cat = "all"
             ov = self.ctx.get_sentiment_overview(category=cat, days=days, speaker=speaker, view="threads", limit=15)
             return {
                 "filters": ov.get("filters"),
@@ -680,9 +759,9 @@ class AlfredMemoryMCPServer:
                 "descriptive_summary": ov.get("descriptive_summary"),
                 "by_category": ov.get("by_category"),
                 "by_speaker": (ov.get("by_speaker") or [])[:10],
-                "vaults_included": bool(allow_v and prev_dbg),
+                "vaults_included": allow_v,
             }
-        return {"summary": {}, "descriptive_summary": {}}
+        return {"summary": {}, "descriptive_summary": {}, "vaults_included": allow_v}
 
     def _tool_remember_fact(self, args: Mapping[str, Any]) -> dict[str, Any]:
         cfg = self.get_config()
@@ -748,8 +827,13 @@ class AlfredMemoryMCPServer:
         allow_v = self._effective_allow_vaults()
         mgr = ShoppingListManager(self.ctx.pg)
         if act == "list":
-            return mgr.list_items(status="open", include_vaults=allow_v)
-        cfg = self._get_config()
+            return mgr.list_items(
+                status="open",
+                store=str(args.get("store") or ""),
+                category=str(args.get("category") or ""),
+                include_vaults=allow_v,
+            )
+        cfg = self.get_config()
         if cfg.get("read_only"):
             raise PermissionError("Serwer MCP działa w trybie Read-Only — zapis do listy zakupów zablokowany")
         sc = str(args.get("scope") or "HOUSEHOLD")
@@ -762,6 +846,7 @@ class AlfredMemoryMCPServer:
                 store=str(args.get("store") or ""),
                 category=str(args.get("category") or ""),
                 priority=str(args.get("priority") or "normal"),
+                note=str(args.get("notes") or ""),
                 scope=sc,
                 source="mcp",
             )
@@ -777,10 +862,20 @@ class AlfredMemoryMCPServer:
         if act == "summary":
             return mgr.get_analytics(month=str(args.get("month") or ""), include_vaults=allow_v)
         if act == "list":
-            return {"items": mgr.list_expenses(month=str(args.get("month") or ""), include_vaults=allow_v, limit=100)}
+            return {
+                "items": mgr.list_expenses(
+                    month=str(args.get("month") or ""),
+                    category=str(args.get("category") or ""),
+                    paid_by=str(args.get("paid_by") or ""),
+                    beneficiary=str(args.get("beneficiary") or ""),
+                    q=str(args.get("q") or ""),
+                    include_vaults=allow_v,
+                    limit=100,
+                )
+            }
         if act == "list_recurring":
             return {"items": mgr.list_recurring(include_vaults=allow_v)}
-        cfg = self._get_config()
+        cfg = self.get_config()
         if cfg.get("read_only"):
             raise PermissionError("Serwer MCP działa w trybie Read-Only — zapis wydatków zablokowany")
         sc = str(args.get("scope") or "HOUSEHOLD")
@@ -793,6 +888,8 @@ class AlfredMemoryMCPServer:
                 currency=str(args.get("currency") or "PLN"),
                 category=str(args.get("category") or ""),
                 merchant=str(args.get("merchant") or ""),
+                paid_by=str(args.get("paid_by") or ""),
+                beneficiary=str(args.get("beneficiary") or ""),
                 cadence=str(args.get("cadence") or "monthly"),
                 day_of_month=args.get("day_of_month"),
                 scope=sc,
@@ -803,11 +900,16 @@ class AlfredMemoryMCPServer:
             currency=str(args.get("currency") or "PLN"),
             category=str(args.get("category") or ""),
             merchant=str(args.get("merchant") or ""),
+            paid_by=str(args.get("paid_by") or ""),
+            beneficiary=str(args.get("beneficiary") or ""),
             scope=sc,
             source="mcp",
         )
 
     def _tool_memory_stats(self, _args: Mapping[str, Any]) -> dict[str, Any]:
+        allow_v = self._effective_allow_vaults()
+        if hasattr(self.ctx, "pg") and hasattr(self.ctx.pg, "admin_memory_stats"):
+            return self.ctx.pg.admin_memory_stats(include_vaults=allow_v)
         if hasattr(self.ctx, "memory_stats"):
             return self.ctx.memory_stats()
         return {}
@@ -861,6 +963,10 @@ class AlfredMemoryMCPServer:
                 data = self.ctx.list_persons_overview() if hasattr(self.ctx, "list_persons_overview") else {"persons": []}
             elif u == "alfred://sentiment/overview":
                 data = self._tool_sentiment_summary({"category": "all", "days": 30})
+            elif u == "alfred://shopping/list":
+                data = self._tool_shopping_list({"action": "list"})
+            elif u == "alfred://expenses/summary":
+                data = self._tool_expenses({"action": "summary"})
             else:
                 raise KeyError(f"Nieznany zasób MCP: {u!r}")
             el = (time.monotonic() - t0) * 1000.0
@@ -909,8 +1015,9 @@ class AlfredMemoryMCPServer:
                 res = {}
             elif method == "tools/list":
                 cfg = self.get_config()
+                _write_only_tools = {"alfred_remember_fact", "alfred_create_calendar_event"}
                 tools = [
-                    t for t in MCP_TOOLS_SCHEMA if not (cfg["read_only"] and t["name"] == "alfred_remember_fact")
+                    t for t in MCP_TOOLS_SCHEMA if not (cfg["read_only"] and t["name"] in _write_only_tools)
                 ]
                 res = {"tools": tools}
             elif method == "tools/call":

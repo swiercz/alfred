@@ -162,7 +162,7 @@ class TestResponsivenessAndNoSilence(unittest.TestCase):
         self.assertIn("Hotel A", sent_signals[0][1])
 
     def test_ha_mcp_call_and_shopping_list_tool_executor(self) -> None:
-        self.assertEqual(len(DEFAULT_HA_TOOLS_SCHEMA), 3)
+        self.assertEqual(len(DEFAULT_HA_TOOLS_SCHEMA), 7)
         shopping_log: list[tuple[str, str, bool]] = []
         ha = HomeAssistantClient(
             safety=build_default_safety_policy(),

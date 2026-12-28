@@ -61,7 +61,8 @@ _HARD_LOCAL_HA_RE = re.compile(
 )
 _CALENDAR_WRITE_RE = re.compile(
     r"\b(dodaj|wpisz|dopisz|zapisz|utwórz|utworz|stwórz|stworz|zaplanuj|umów|umow|wrzuć|wrzuc)\b.{0,80}\bkalendarz\w*"
-    r"|\bkalendarz\w*.{0,50}\b(dodaj|wpisz|dopisz|zapisz|utwórz|utworz|zaplanuj|wrzuć|wrzuc)\b",
+    r"|\bkalendarz\w*.{0,50}\b(dodaj|wpisz|dopisz|zapisz|utwórz|utworz|zaplanuj|wrzuć|wrzuc)\b"
+    r"|\b(przypomnij\s+mi|ustaw\s+przypomnieni\w*|dodaj\s+przypomnieni\w*)\b",
     re.IGNORECASE,
 )
 
@@ -99,6 +100,11 @@ SEED_EXAMPLES: tuple[tuple[str, RouteTarget], ...] = (
     ("Dodaj do mojego prywatnego kalendarza spotkanie jutro o dziesiątej.", RouteTarget.LOCAL_HA),
     ("Zapisz w kalendarzu służbowym rozmowę z klientem w poniedziałek o dziewiątej.", RouteTarget.LOCAL_HA),
     ("Zaplanuj w kalendarzu wyjazd w góry na sobotę rano.", RouteTarget.LOCAL_HA),
+    ("Zanotuj wydatek 120 złotych w Biedronce za zakupy spożywcze.", RouteTarget.LOCAL_HA),
+    ("Zapisałem wydatek, wydałem dzisiaj 250 złotych u mechanika.", RouteTarget.LOCAL_HA),
+    ("Dodaj stały rachunek za prąd co miesiąc dwudziestego.", RouteTarget.LOCAL_HA),
+    ("Przypomnij mi jutro o dziewiątej zadzwonić do dentysty.", RouteTarget.LOCAL_HA),
+    ("Ustaw przypomnienie na piątek o siedemnastej odebrać paczkę.", RouteTarget.LOCAL_HA),
     # --- LOCAL_PRIVATE (26): health, allergies, medicine, doctors, therapy, personal finance, bills, vaults ---
     ("Czy Romek ma uczulenie na orzechy?", RouteTarget.LOCAL_PRIVATE),
     ("Na co Romek ma uczulenie?", RouteTarget.LOCAL_PRIVATE),
@@ -123,6 +129,10 @@ SEED_EXAMPLES: tuple[tuple[str, RouteTarget], ...] = (
     ("Kiedy mam rozmowę o podwyżkę z szefem i ile zarabiam netto?", RouteTarget.LOCAL_PRIVATE),
     ("Ile wynosi nasza rata kredytu hipotecznego i ile mamy na koncie oszczędnościowym?", RouteTarget.LOCAL_PRIVATE),
     ("Czy mamy jakieś nieopłacone rachunki w tym miesiącu?", RouteTarget.LOCAL_PRIVATE),
+    ("Ile zapłaciliśmy za mleko albo banany w Lidlu?", RouteTarget.LOCAL_PRIVATE),
+    ("Kto ile wydał w tym miesiącu i jak wygląda rozliczenie po połowie z Martą?", RouteTarget.LOCAL_PRIVATE),
+    ("Jaki numer telefonu ma babcia Zosia albo Marta?", RouteTarget.LOCAL_PRIVATE),
+    ("Jaka była ostatnio atmosfera w domu i jaki mamy nastrój w rozmowach?", RouteTarget.LOCAL_PRIVATE),
     ("Zapisz prywatnie w sejfie tajną notatkę, tylko nie mów Marcie.", RouteTarget.LOCAL_PRIVATE),
     ("Co mam zapisane w moim prywatnym sejfie?", RouteTarget.LOCAL_PRIVATE),
     ("Zapisz w tajemnicy niespodziankę dla żony, nic jej nie mów.", RouteTarget.LOCAL_PRIVATE),
@@ -843,10 +853,12 @@ _DAILY_AGENDA_RE = re.compile(
     r"\bco\s+(?:mam|mamy|jest|słychać|zaplanowan\w*)?\s*(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro|pojutrze)\b"
     r"|^\s*(?:alfred(?:zie)?[\s,]*)?(?:a\s+)?(?:co\s+)?(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro|pojutrze)\s*[\.!\?]*$"
     r"|\b(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro)\s+(?:do\s+zrobienia|w\s+kalendarzu|w\s+planach|zaplanowan\w*|mam|mamy)\b"
-    r"|\b(?:jaki|jakie)\s+(?:mam|mamy|są|jest)\s+(?:plan\w*|zadani\w*|spotkani\w*|przypomnieni\w*|termin\w*|wydarzeni\w*)\s+(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro|ten\s+tydzień|weekend|tydzień)\b"
+    r"|\b(?:jaki|jakie)\s+(?:mam|mamy|są|jest)\s+(?:plan\w*|zadani\w*|spotkani\w*|przypomnieni\w*|termin\w*|wydarzeni\w*)\s+(?:na\s+|w\s+)?(?:dzisiaj|dziś|dzis|jutro|ten\s+tydzień|przyszł\w*\s+tydzień|weekend|tydzień|miesiąc)\b"
     r"|\b(?:jaki|jakie)\s+(?:mam|mamy|są|jest)\s+(?:plan\w*|zadani\w*|spotkani\w*|przypomnieni\w*)\s*[\.!\?]*$"
-    r"|\bco\s+(?:mam|mamy)\s+(?:w\s+kalendarzu|w\s+planach|do\s+zrobienia|do\s+załatwienia|zaplanowane)\b"
-    r"|\b(?:przypomnienia|spotkania|kalendarz)\s+(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro|ten\s+tydzień)\b"
+    r"|\bco\s+(?:mam|mamy)\b.{0,35}\b(?:w\s+kalendarzu|w\s+planach|do\s+zrobienia|do\s+załatwienia|zaplanowane|na\s+weekend|w\s+(?:poniedziałek|wtorek|środ[ęea]|czwartek|piątek|sobot[ęea]|niedziel[ęea]))\b"
+    r"|\b(?:w\s+kalendarzu|z\s+kalendarza|harmonogram\w*)\b"
+    r"|\b(?:przypomnienia|spotkania|kalendarz|wizyt[ayę]|zebrani[ae])\s+(?:na\s+|w\s+)?(?:dzisiaj|dziś|dzis|jutro|pojutrze|ten\s+tydzień|przyszł\w*\s+(?:tydzień|miesiąc)|weekend|poniedziałek|wtorek|środ[ęea]|czwartek|piątek|sobot[ęea]|niedziel[ęea])\b"
+    r"|\b(?:o\s+której|kiedy)\b.{0,50}\b(?:spotkani\w*|wizyt\w*|zebrani\w*|basen\w*|dentyst\w*|lekarz\w*|przedszkol\w*|urodzin\w*|hydraulik\w*|serwis\w*|terapi\w*)\b"
     r")",
     re.IGNORECASE,
 )
@@ -899,6 +911,14 @@ def is_math_calculation_query(text: str) -> bool:
         return True
     return False
 
+_MONTH_HORIZON_RE = re.compile(
+    r"\b(miesiąc|miesiącu|przyszł\w*\s+miesiąc\w*|za\s+(?:trzy|cztery)\s+tygodni\w*|najbliższ\w*\s+miesiąc\w*)\b",
+    re.IGNORECASE,
+)
+_TWO_WEEK_HORIZON_RE = re.compile(
+    r"\b(przyszł\w*\s+tygodni\w*|przyszł\w*\s+tydzień|następn\w*\s+tygodni\w*|za\s+(?:dwa|2)\s+tygodni\w*|kolejn\w*\s+tydzień)\b",
+    re.IGNORECASE,
+)
 _WEEK_HORIZON_RE = re.compile(
     r"\b(tydzień|tygodniu|weekend|sobot[ęea]|niedziel[ęea]|poniedziałek|wtorek|środ[ęea]|czwartek|piątek)\b",
     re.IGNORECASE,
@@ -926,8 +946,12 @@ def is_daily_agenda_query(text: str) -> bool:
 
 
 def agenda_horizon_days(text: str) -> int:
-    """Return lookahead horizon in days (2 for today/tomorrow, 7 for week/weekend queries)."""
+    """Return lookahead horizon in days (2 today/tomorrow, 7 week, 14 next week, 31 month)."""
     q = (text or "").strip()
+    if _MONTH_HORIZON_RE.search(q):
+        return 31
+    if _TWO_WEEK_HORIZON_RE.search(q):
+        return 14
     if _WEEK_HORIZON_RE.search(q):
         return 7
     return 2

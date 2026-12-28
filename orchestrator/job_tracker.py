@@ -277,7 +277,10 @@ class BackgroundJobTracker:
 
         if self._r is not None:
             try:
-                keys = self._r.keys(f"{ACTIVE_KEY_PREFIX}*")
+                if hasattr(self._r, "scan_iter"):
+                    keys = list(self._r.scan_iter(match=f"{ACTIVE_KEY_PREFIX}*", count=50))
+                else:
+                    keys = list(self._r.keys(f"{ACTIVE_KEY_PREFIX}*") or [])
                 if keys:
                     raw_vals = self._r.mget(keys)
                     for raw in raw_vals:

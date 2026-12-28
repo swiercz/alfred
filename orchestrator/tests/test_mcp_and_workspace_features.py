@@ -316,8 +316,8 @@ class TestMcpServerAndWorkspaceFeatures(unittest.TestCase):
 
     def test_mcp_protocol_initialize_tools_resources_and_auth(self) -> None:
         self.assertTrue(generate_mcp_token().startswith("alfred_mcp_"))
-        self.assertEqual(len(MCP_TOOLS_SCHEMA), 9)
-        self.assertEqual(len(MCP_RESOURCES_SCHEMA), 4)
+        self.assertEqual(len(MCP_TOOLS_SCHEMA), 11)
+        self.assertEqual(len(MCP_RESOURCES_SCHEMA), 6)
 
         # Bearer authentication (constant-time)
         ok, _ = self.mcp.check_auth({"Authorization": "Bearer alfred_mcp_test_secret_123456"})
@@ -338,11 +338,15 @@ class TestMcpServerAndWorkspaceFeatures(unittest.TestCase):
         self.assertIn("alfred_search_memory", tool_names)
         self.assertIn("alfred_remember_fact", tool_names)
         self.assertIn("alfred_create_calendar_event", tool_names)
-        self.assertEqual(len(tool_names), 9)
+        self.assertIn("alfred_shopping_list", tool_names)
+        self.assertIn("alfred_expenses", tool_names)
+        self.assertEqual(len(tool_names), 11)
 
         res_list = self.mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})
         uris = [r["uri"] for r in res_list["result"]["resources"]]
         self.assertIn("alfred://memory/stats", uris)
+        self.assertIn("alfred://shopping/list", uris)
+        self.assertIn("alfred://expenses/summary", uris)
 
         read_stats = self.mcp.handle_jsonrpc(
             {"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": "alfred://memory/stats"}}
@@ -376,8 +380,11 @@ class TestMcpServerAndWorkspaceFeatures(unittest.TestCase):
         self.assertEqual(self.ctx.pg.saved_l3[-1]["scope"], "HOUSEHOLD")
         self.assertEqual(self.ctx.pg.saved_l3[-1]["source"], "mcp_client")
 
-        # Enable Read-Only -> remember_fact MUST be blocked
+        # Enable Read-Only -> remember_fact MUST be blocked AND write-only tools hidden from tools/list
         self.ctx._mcp_cfg["read_only"] = True
+        ro_tools = [t["name"] for t in self.mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 99, "method": "tools/list"})["result"]["tools"]]
+        self.assertNotIn("alfred_remember_fact", ro_tools)
+        self.assertNotIn("alfred_create_calendar_event", ro_tools)
         rem_blocked = self.mcp.call_tool("alfred_remember_fact", {"content": "Próba zapisu w trybie RO"})
         self.assertTrue(rem_blocked["isError"])
         self.assertIn("Read-Only", rem_blocked["content"][0]["text"])

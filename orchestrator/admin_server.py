@@ -640,10 +640,10 @@ class DockerUnixClient:
         }
 
     def read_messenger_e2ee_backfill(self) -> bool | None:
-        """Read current `e2ee_backfill` boolean from live `mautrix-meta` `/data/config.yaml` (cached 20s)."""
+        """Read current `e2ee_backfill` boolean from live `mautrix-meta` `/data/config.yaml` (cached 300s)."""
         now = time.monotonic()
         cached = getattr(self, "_meta_e2ee_cache", None)
-        if cached is not None and (now - float(cached[0])) < 20.0:
+        if cached is not None and (now - float(cached[0])) < 300.0:
             return cached[1]
         if not self.available():
             return None
@@ -1069,28 +1069,34 @@ class BridgePairingController:
         time.sleep(1.5)
         return self.poll_management_room(bridge=bridge, user=user)
 
-    def signal_status(self) -> dict[str, Any]:
+    def signal_status(self, *, force: bool = False) -> dict[str, Any]:
         if not self.signal_api_url:
             return {"ok": False, "error": "SIGNAL_API_URL not set"}
+        now = time.monotonic()
+        cached = getattr(self, "_sig_status_cache", None)
+        if not force and cached is not None and cached[0] == self.signal_api_url and (now - float(cached[1])) < 15.0:
+            return dict(cached[2])
         out: dict[str, Any] = {"ok": False, "url": self.signal_api_url, "accounts": [], "accounts_detail": [], "about": {}}
         try:
-            with urllib.request.urlopen(f"{self.signal_api_url}/v1/about", timeout=5) as r:
+            with urllib.request.urlopen(f"{self.signal_api_url}/v1/about", timeout=3) as r:
                 out["about"] = json.loads(r.read().decode("utf-8"))
                 out["ok"] = True
         except Exception as exc:
             out["error"] = str(exc)
             return out
         try:
-            with urllib.request.urlopen(f"{self.signal_api_url}/v1/accounts", timeout=5) as r:
+            with urllib.request.urlopen(f"{self.signal_api_url}/v1/accounts", timeout=3) as r:
                 raw_accs = json.loads(r.read().decode("utf-8"))
                 norm = normalize_signal_accounts_list(raw_accs)
                 out["accounts_detail"] = norm
                 out["accounts"] = [a["number"] for a in norm]
         except Exception as exc:
             out["accounts_error"] = str(exc)
+        self._sig_status_cache = (self.signal_api_url, time.monotonic(), dict(out))
         return out
 
     def signal_qr_data_url(self, device_name: str = "alfred") -> dict[str, Any]:
+        self._sig_status_cache = None
         url = f"{self.signal_api_url}/v1/qrcodelink?device_name={urllib.parse.quote(device_name)}"
         with urllib.request.urlopen(url, timeout=15) as r:
             b64 = base64.b64encode(r.read(2 * 1024 * 1024)).decode("ascii")
@@ -1098,6 +1104,7 @@ class BridgePairingController:
 
     def signal_remove_account(self, number: str) -> dict[str, Any]:
         """Delete local linked-device Signal session data on signal-api (never unregisters phone!)."""
+        self._sig_status_cache = None
         num = (number or "").strip()
         if not num:
             raise ValueError("Missing Signal account number")
@@ -1455,6 +1462,8 @@ class AlfredAdminContext:
             matrix_client=self.matrix_ro_client,
             signal_api_url=os.environ.get("SIGNAL_API_URL", "http://signal-api:8080"),
             store=self.pg,
+            cache_ttl_s=20.0,
+            persist_interval_s=120.0,
         )
         self.bridges = bridges or BridgePairingController(
             synapse_url=os.environ.get("MATRIX_ADMIN_SYNAPSE_URL", "http://matrix-synapse:8008"),
@@ -1725,26 +1734,55 @@ class AlfredAdminContext:
         q: str = "",
         view: str = "threads",
         limit: int = 60,
+        include_both_views: bool = False,
+        include_samples: bool = False,
+        include_meta: bool = True,
+        include_rows: bool = True,
+        include_backfill_targets: bool = True,
     ) -> dict[str, Any]:
         include_vaults = bool(self.debug_mode)
-        ov = self.pg.query_sentiment_overview(
-            category=category,
-            days=days,
-            date_from=date_from,
-            date_to=date_to,
-            platform=platform,
-            chat_id=chat_id,
-            zone=zone,
-            speaker=speaker,
-            label=label,
-            arc=arc,
-            override_filter=override_filter,
-            sort=sort,
-            q=q,
-            view=view,
-            include_vaults=include_vaults,
-            limit=limit,
-        )
+        try:
+            ov = self.pg.query_sentiment_overview(
+                category=category,
+                days=days,
+                date_from=date_from,
+                date_to=date_to,
+                platform=platform,
+                chat_id=chat_id,
+                zone=zone,
+                speaker=speaker,
+                label=label,
+                arc=arc,
+                override_filter=override_filter,
+                sort=sort,
+                q=q,
+                view=view,
+                include_vaults=include_vaults,
+                limit=limit,
+                include_both_views=include_both_views,
+                include_samples=include_samples,
+                include_meta=include_meta,
+                include_rows=include_rows,
+            )
+        except TypeError:
+            ov = self.pg.query_sentiment_overview(
+                category=category,
+                days=days,
+                date_from=date_from,
+                date_to=date_to,
+                platform=platform,
+                chat_id=chat_id,
+                zone=zone,
+                speaker=speaker,
+                label=label,
+                arc=arc,
+                override_filter=override_filter,
+                sort=sort,
+                q=q,
+                view=view,
+                include_vaults=include_vaults,
+                limit=limit,
+            )
         chat_lbl = ""
         if chat_id:
             for c in (ov.get("filters_meta") or {}).get("chats") or []:
@@ -1800,12 +1838,18 @@ class AlfredAdminContext:
         ov["analyzer_mode"] = "e5+lexicon+thread" if self.sentiment.analyzer.semantic_active else "lexicon+thread"
         ov["model_config"] = self.get_effective_sentiment_config()
         ov["preemption"] = get_priority_guard().status().to_dict()
-        try:
-            ov.setdefault("filters_meta", {})["backfill_targets"] = self.sentiment.list_backfill_targets(
-                include_vaults=include_vaults
-            )
-        except Exception:
-            ov.setdefault("filters_meta", {})["backfill_targets"] = []
+        if include_meta and include_backfill_targets:
+            now_bf = time.monotonic()
+            cached_bf = getattr(self, "_sentiment_bf_targets_cache", None)
+            if cached_bf is not None and cached_bf[0] == include_vaults and (now_bf - float(cached_bf[1])) < 45.0:
+                ov.setdefault("filters_meta", {})["backfill_targets"] = cached_bf[2]
+            else:
+                try:
+                    targets = self.sentiment.list_backfill_targets(include_vaults=include_vaults)
+                    self._sentiment_bf_targets_cache = (include_vaults, now_bf, targets)
+                    ov.setdefault("filters_meta", {})["backfill_targets"] = targets
+                except Exception:
+                    ov.setdefault("filters_meta", {})["backfill_targets"] = []
         return ov
 
     def search_sentiment(
@@ -2586,6 +2630,8 @@ class AlfredAdminContext:
                 q=q,
                 view="threads",
                 limit=30,
+                include_samples=True,
+                include_backfill_targets=False,
             )
             chat_lbl = ""
             if chat_id:
@@ -2650,6 +2696,19 @@ class AlfredAdminContext:
 
     def _build_turn_handler(self) -> TurnHandler:
         ha = HomeAssistantClient(safety=self.safety, on_house_mode=self.privacy_store.set_house_mode)
+
+        def _on_shopping_changed() -> None:
+            try:
+                self.hot_cache.invalidate_l3()
+            except Exception:
+                pass
+            if hasattr(self, "ext") and hasattr(self.ext, "_maybe_sync_shopping_signal_board"):
+                threading.Thread(
+                    target=lambda: self.ext._maybe_sync_shopping_signal_board(force=False),
+                    name="alfred-shop-board-sync",
+                    daemon=True,
+                ).start()
+
         return TurnHandler(
             local_llm=self.llm,
             safety=self.safety,
@@ -2661,7 +2720,7 @@ class AlfredAdminContext:
             on_forget=lambda zone, secs: self.redis_l1.forget_last(zone, seconds=secs),
             on_private_mode=self.privacy_store.set_private,
             on_calendar_changed=self.hot_cache.invalidate_agenda,
-            on_shopping_changed=self.hot_cache.invalidate_l3,
+            on_shopping_changed=_on_shopping_changed,
             on_expense_changed=self.hot_cache.invalidate_l3,
         )
 
@@ -2753,30 +2812,80 @@ class AlfredAdminContext:
             except Exception:
                 pass
 
-    def proactive_overview(self, *, force_refresh_calendar: bool = False) -> dict[str, Any]:
-        if hasattr(self.pg, "expire_stale_tasks"):
-            try:
-                self.pg.expire_stale_tasks()
-            except Exception:
-                pass
+    def proactive_overview(
+        self,
+        *,
+        days: int = 2,
+        force_refresh_calendar: bool = False,
+        include_vaults: bool | None = None,
+        include_notifications: bool = True,
+    ) -> dict[str, Any]:
+        eff_vaults = bool(self.debug_mode) if include_vaults is None else bool(include_vaults)
+        horizon_days = max(1, min(31, int(days or 2)))
         self.travel.reload_from_env()
         cal = self._refresh_calendar_connector()
         self._refresh_proactive_signal_connector()
         policy = self.proactive_broker.current_policy_snapshot()
-        upcoming = self.proactive_monitor.preview_upcoming_schedule(
-            include_vaults=self.debug_mode,
-            force_refresh_calendar=force_refresh_calendar,
-        )
+        try:
+            upcoming = self.proactive_monitor.preview_upcoming_schedule(
+                include_vaults=eff_vaults,
+                force_refresh_calendar=force_refresh_calendar,
+                days=horizon_days,
+            )
+        except TypeError:
+            upcoming = self.proactive_monitor.preview_upcoming_schedule(
+                include_vaults=eff_vaults,
+                force_refresh_calendar=force_refresh_calendar,
+            )
         action_digests = (
-            self.pg.list_active_action_digests(include_vaults=self.debug_mode, limit=30)
+            self.pg.list_active_action_digests(include_vaults=eff_vaults, limit=30)
             if hasattr(self.pg, "list_active_action_digests")
             else []
         )
         notifications = (
-            self.pg.list_notifications(limit=60, include_vaults=self.debug_mode)
-            if hasattr(self.pg, "list_notifications")
+            self.pg.list_notifications(limit=60, include_vaults=eff_vaults)
+            if (include_notifications and hasattr(self.pg, "list_notifications"))
             else []
         )
+        urgent_shopping: list[dict[str, Any]] = []
+        due_recurring: list[dict[str, Any]] = []
+        if hasattr(self.pg, "_tx"):
+            try:
+                from .household_ledger import ExpenseManager, ShoppingListManager  # noqa: PLC0415
+
+                shop_res = ShoppingListManager(self.pg).list_items(status="open", include_vaults=eff_vaults, limit=40)
+                urgent_shopping = [it for it in (shop_res.get("items") or []) if it.get("priority") == "urgent"][:10]
+                today_d = dt.date.today()
+                for rec in ExpenseManager(self.pg).list_recurring(active_only=True, include_vaults=eff_vaults):
+                    raw_due = str(rec.get("next_due_date") or "").strip()[:10]
+                    if not raw_due:
+                        continue
+                    try:
+                        due_d = dt.date.fromisoformat(raw_due)
+                    except ValueError:
+                        continue
+                    delta = (due_d - today_d).days
+                    if -14 <= delta <= max(14, horizon_days):
+                        due_recurring.append(
+                            {
+                                "recurring_id": rec.get("recurring_id"),
+                                "title": rec.get("title"),
+                                "amount": rec.get("amount"),
+                                "currency": rec.get("currency") or "PLN",
+                                "category": rec.get("category") or "",
+                                "merchant": rec.get("merchant") or "",
+                                "paid_by": rec.get("paid_by") or "",
+                                "beneficiary": rec.get("beneficiary") or "household",
+                                "next_due_date": raw_due,
+                                "days_until": delta,
+                                "status": "overdue" if delta < 0 else ("due_today" if delta == 0 else "upcoming"),
+                                "scope": rec.get("scope") or "HOUSEHOLD",
+                            }
+                        )
+                due_recurring.sort(key=lambda x: x["days_until"])
+            except Exception as exc:
+                log.debug("proactive_overview ledger enrichment skipped: %s", exc)
+
         enabled = os.environ.get("ALFRED_PROACTIVE_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no")
         db_cals_cnt = len(cal.list_db_sources(enabled_only=True, include_vaults=True))
         return {
@@ -2785,6 +2894,8 @@ class AlfredAdminContext:
             "upcoming": upcoming,
             "action_digests": action_digests,
             "notifications": notifications,
+            "urgent_shopping": urgent_shopping,
+            "due_recurring": due_recurring,
             "travel_config": {
                 "home_location": self.travel.home_location,
                 "known_places": dict(self.travel.known_places),
@@ -3412,11 +3523,11 @@ class AlfredAdminContext:
         return res
 
     def header_status(self) -> dict[str, Any]:
-        """Ultra-fast topbar status payload (containers + parallel LLM health cached 4s; active_jobs ALWAYS fresh)."""
+        """Ultra-fast topbar status payload (containers + parallel LLM health cached 12s; active_jobs ALWAYS fresh)."""
         now = time.monotonic()
         asset_ver = _static_asset_version()
         cached = getattr(self, "_header_status_cache", None)
-        if cached is not None and (now - float(cached[0])) < 4.0:
+        if cached is not None and (now - float(cached[0])) < 12.0:
             fresh_jobs = (
                 self.ext.get_active_jobs(llms=cached[1].get("llms"))
                 if hasattr(self, "ext")
@@ -3795,21 +3906,36 @@ class AlfredAdminContext:
             return res
 
     def overview(self) -> dict[str, Any]:
-        persons_ov = self.list_persons_overview()
+        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
         containers = self.docker.list_alfred_containers()
-        llms = self.probe_llms(containers=containers)
+        with ThreadPoolExecutor(max_workers=5, thread_name_prefix="alfred-ov") as ex:
+            f_persons = ex.submit(self.list_persons_overview)
+            f_llms = ex.submit(self.probe_llms, containers=containers)
+            f_redis = ex.submit(self.redis_stats)
+            f_bridges = ex.submit(self.bridge_monitor.check_all)
+            f_chat_apps = ex.submit(self.pg.admin_chat_apps_stats, include_vaults=self.debug_mode)
+            persons_ov = f_persons.result()
+            llms = f_llms.result()
+            redis_st = f_redis.result()
+            bridges_st = f_bridges.result()
+            chat_apps_st = f_chat_apps.result()
+
         ts_iso = dt.datetime.now().astimezone().isoformat()
         up = sum(1 for c in containers if c.get("state") == "running")
-        active_jobs = self.ext.get_active_jobs(llms=llms) if hasattr(self, "ext") else {"count": 0, "items": []}
+        active_jobs = self.ext.get_active_jobs(llms=llms) if hasattr(self, "ext") else {"count": 0, "items": [], "recent": []}
+        sidebar_badges = self.ext.get_sidebar_badges(containers=containers) if hasattr(self, "ext") else {}
         self._header_status_cache = (
             time.monotonic(),
             {
                 "timestamp": ts_iso,
                 "debug_mode": self.debug_mode,
+                "asset_version": _static_asset_version(),
                 "containers_running": up,
                 "containers_total": len(containers),
                 "llms": llms,
                 "active_jobs": active_jobs,
+                "sidebar_badges": sidebar_badges,
             },
         )
         return {
@@ -3819,7 +3945,8 @@ class AlfredAdminContext:
             "containers": containers,
             "llms": llms,
             "active_jobs": active_jobs,
-            "redis": self.redis_stats(),
+            "sidebar_badges": sidebar_badges,
+            "redis": redis_st,
             "gemini_router": {
                 "api_key_set": bool(self.gemini.api_key),
                 "voice_models": list(self.gemini_router.profiles.get("voice_fast", ())),
@@ -3828,8 +3955,8 @@ class AlfredAdminContext:
                 "thinking_level": self.gemini.thinking_level,
                 "search_enabled": bool(self.gemini.use_google_search),
             },
-            "bridges": self.bridge_monitor.check_all(),
-            "chat_apps": self.pg.admin_chat_apps_stats(include_vaults=self.debug_mode),
+            "bridges": bridges_st,
+            "chat_apps": chat_apps_st,
             "persons": {
                 "summary": persons_ov["summary"],
                 "items": [
@@ -4151,7 +4278,7 @@ class AlfredAdminContext:
 
         sig_chat_ov: dict[str, Any] = {}
         try:
-            sig_chat_ov = self.signal_chat_overview(force_refresh_groups=False)
+            sig_chat_ov = self.signal_chat_overview(force_refresh_groups=False, sig_status=sig)
         except Exception as exc:
             log.debug("Signal chat overview enrichment skipped: %s", exc)
 
@@ -4183,18 +4310,47 @@ class AlfredAdminContext:
             },
         }
 
-    def _make_signal_connector(self) -> SignalConnector:
-        conn = SignalConnector(base_url=self.bridges.signal_api_url)
-        if conn.base_url:
+    def _make_signal_connector(self, sender_number: str = "") -> SignalConnector:
+        base_url = (self.bridges.signal_api_url or "").strip()
+        snum = (sender_number or "").strip()
+        cache = getattr(self, "_signal_connector_cache", None)
+        if cache is None:
+            cache = {}
+            self._signal_connector_cache = cache
+        key = (base_url, snum)
+        conn = cache.get(key)
+        if conn is not None and isinstance(conn, SignalConnector):
+            if conn.base_url and not conn.sender_number:
+                try:
+                    conn.ensure_sender_number()
+                except Exception:
+                    pass
+            return conn
+        conn = SignalConnector(base_url=base_url, sender_number=snum)
+        if conn.base_url and not conn.sender_number:
             try:
                 conn.ensure_sender_number()
             except Exception:
                 pass
+        cache[key] = conn
         return conn
 
-    def signal_chat_overview(self, *, force_refresh_groups: bool = False) -> dict[str, Any]:
+    def _call_signal_status(self, *, force: bool = False) -> dict[str, Any]:
+        if not hasattr(self, "bridges"):
+            return {"ok": False, "accounts": []}
+        try:
+            return self.bridges.signal_status(force=force)
+        except TypeError:
+            return self.bridges.signal_status()
+
+    def signal_chat_overview(
+        self,
+        *,
+        force_refresh_groups: bool = False,
+        sig_status: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Return live Signal 1:1 + Group Chat topology, worker status, Redis config, and discovered groups."""
-        sig_st = self.bridges.signal_status()
+        sig_st = sig_status if sig_status is not None else self._call_signal_status(force=force_refresh_groups)
         accounts = [str(a) for a in (sig_st.get("accounts") or []) if a]
         primary = accounts[0] if accounts else ""
         cfg = load_signal_chat_config(self.privacy_store._r)
@@ -4236,7 +4392,7 @@ class AlfredAdminContext:
         conn_for_hh: SignalConnector | None = None
         if primary and sig_st.get("ok"):
             try:
-                conn = SignalConnector(base_url=self.bridges.signal_api_url, sender_number=primary)
+                conn = self._make_signal_connector(sender_number=primary)
                 conn_for_hh = conn
                 raw_groups = conn.list_groups(force_refresh=force_refresh_groups)
                 gm = cfg.get("group_modes") or {}
@@ -4608,146 +4764,242 @@ class AlfredAdminContext:
         person_f = (person_id or "").strip().lower()
         q_f = (q or "").strip().lower()
 
-        res_phones = self._resident_phones()
         include_vaults = bool(self.debug_mode)
+        now_bf = time.monotonic()
+        bf_cache = getattr(self, "_backfill_targets_cache", None)
+        all_targets: list[dict[str, Any]] | None = None
+        if not force_refresh and bf_cache is not None and bf_cache[0] == include_vaults and (now_bf - float(bf_cache[1])) < 45.0:
+            all_targets = [dict(x) for x in bf_cache[2]]
 
-        # 1. WhatsApp & Messenger targets from bridge DBs + archive stats
-        all_targets: list[dict[str, Any]] = []
-        if hasattr(self.pg, "list_bridge_backfill_targets"):
-            try:
-                all_targets.extend(
-                    self.pg.list_bridge_backfill_targets(res_phones, include_vaults=include_vaults)
-                )
-            except Exception as exc:
-                log.debug("list_bridge_backfill_targets failed: %s", exc)
-
-        # 2. Signal groups + 1:1 contacts + archived Signal chats
-        reg = self.hps.registry
-        try:
-            if hasattr(self.pg, "load_persons"):
-                db_reg = self.pg.load_persons()
-                if db_reg and db_reg.all():
-                    reg = db_reg
-        except Exception:
-            pass
-        res_ids = (
-            self.pg.load_resident_bridge_identifiers(res_phones)
-            if hasattr(self.pg, "load_resident_bridge_identifiers")
-            else None
-        )
-
-        # Archived stats for Signal chats
-        sig_arch: dict[str, dict[str, Any]] = {}
-        sig_overrides: dict[str, str] = {}
-        if hasattr(self.pg, "_tx"):
-            try:
-                with self.pg._tx() as cur:
-                    cur.execute(
-                        "SELECT chat_id, scope FROM chat_scope_overrides WHERE platform = 'signal'"
-                    )
-                    for cid, sc in cur.fetchall():
-                        sig_overrides[str(cid)] = str(sc)
-                    cur.execute(
-                        """
-                        SELECT chat_id,
-                               COALESCE(canonical_chat_id, chat_id) AS canon_id,
-                               MAX(chat_name) AS chat_name,
-                               BOOL_OR(is_group) AS is_group,
-                               MAX(owner_user_id) AS owner_user_id,
-                               MIN(CASE WHEN scope = 'HOUSEHOLD' THEN '0' ELSE '1' || scope END) AS scope_sort,
-                               MAX(scope) AS scope_any,
-                               COUNT(DISTINCT msg_id) AS msg_cnt,
-                               MIN(sent_at) AS min_sent,
-                               MAX(sent_at) AS max_sent
-                        FROM messages_archive
-                        WHERE platform = 'signal'
-                        GROUP BY chat_id, COALESCE(canonical_chat_id, chat_id)
-                        """
-                    )
-                    for r in cur.fetchall():
-                        eff_sc = "HOUSEHOLD" if r[5] == "0" else str(r[6] or "HOUSEHOLD")
-                        rec = {
-                            "chat_id": str(r[0]),
-                            "canonical_chat_id": str(r[1]),
-                            "chat_name": str(r[2] or r[0]),
-                            "is_group": bool(r[3]),
-                            "owner": str(r[4] or "przemek"),
-                            "scope": eff_sc,
-                            "msg_count": int(r[7] or 0),
-                            "oldest_at": r[8].isoformat() if r[8] else None,
-                            "newest_at": r[9].isoformat() if r[9] else None,
-                        }
-                        sig_arch[str(r[0])] = rec
-                        sig_arch[str(r[1])] = rec
-            except Exception as exc:
-                log.debug("Could not load Signal archive stats for backfill catalog: %s", exc)
-
-        sig_seen: set[str] = set()
-        sig_st = self.bridges.signal_status() if hasattr(self, "bridges") else {"ok": False, "accounts": []}
-        sig_accounts = [str(a) for a in (sig_st.get("accounts") or []) if a]
-        if sig_st.get("ok") and sig_accounts:
-            for acc in sig_accounts:
-                acc_digits = re.sub(r"\D+", "", acc)
-                acc_owner = "przemek"
-                for rname, ph in res_phones.items():
-                    p_dig = re.sub(r"\D+", "", str(ph or ""))
-                    if acc_digits and p_dig and p_dig.endswith(acc_digits[-9:]):
-                        acc_owner = rname.strip().lower()
-                        break
-                conn = SignalConnector(base_url=self.bridges.signal_api_url, sender_number=acc)
-
-                # 2a. Signal groups
+        if all_targets is None:
+            res_phones = self._resident_phones()
+            # 1. WhatsApp & Messenger targets from bridge DBs + archive stats
+            all_targets = []
+            if hasattr(self.pg, "list_bridge_backfill_targets"):
                 try:
-                    for g in conn.list_groups(force_refresh=force_refresh):
-                        gid = str(g.get("id") or "").strip()
-                        iid = str(g.get("internal_id") or "").strip()
-                        if not gid or gid in sig_seen:
+                    all_targets.extend(
+                        self.pg.list_bridge_backfill_targets(res_phones, include_vaults=include_vaults)
+                    )
+                except Exception as exc:
+                    log.debug("list_bridge_backfill_targets failed: %s", exc)
+
+            # 2. Signal groups + 1:1 contacts + archived Signal chats
+            reg = self.hps.registry
+            try:
+                if hasattr(self.pg, "load_persons"):
+                    db_reg = self.pg.load_persons()
+                    if db_reg and db_reg.all():
+                        reg = db_reg
+            except Exception:
+                pass
+            res_ids = (
+                self.pg.load_resident_bridge_identifiers(res_phones)
+                if hasattr(self.pg, "load_resident_bridge_identifiers")
+                else None
+            )
+
+            # Archived stats for Signal chats
+            sig_arch: dict[str, dict[str, Any]] = {}
+            sig_overrides: dict[str, str] = {}
+            if hasattr(self.pg, "_tx"):
+                try:
+                    with self.pg._tx() as cur:
+                        cur.execute(
+                            "SELECT chat_id, scope FROM chat_scope_overrides WHERE platform = 'signal'"
+                        )
+                        for cid, sc in cur.fetchall():
+                            sig_overrides[str(cid)] = str(sc)
+                        cur.execute(
+                            """
+                            SELECT chat_id,
+                                   COALESCE(canonical_chat_id, chat_id) AS canon_id,
+                                   MAX(chat_name) AS chat_name,
+                                   BOOL_OR(is_group) AS is_group,
+                                   MAX(owner_user_id) AS owner_user_id,
+                                   MIN(CASE WHEN scope = 'HOUSEHOLD' THEN '0' ELSE '1' || scope END) AS scope_sort,
+                                   MAX(scope) AS scope_any,
+                                   COUNT(DISTINCT msg_id) AS msg_cnt,
+                                   MIN(sent_at) AS min_sent,
+                                   MAX(sent_at) AS max_sent
+                            FROM messages_archive
+                            WHERE platform = 'signal'
+                            GROUP BY chat_id, COALESCE(canonical_chat_id, chat_id)
+                            """
+                        )
+                        for r in cur.fetchall():
+                            eff_sc = "HOUSEHOLD" if r[5] == "0" else str(r[6] or "HOUSEHOLD")
+                            rec = {
+                                "chat_id": str(r[0]),
+                                "canonical_chat_id": str(r[1]),
+                                "chat_name": str(r[2] or r[0]),
+                                "is_group": bool(r[3]),
+                                "owner": str(r[4] or "przemek"),
+                                "scope": eff_sc,
+                                "msg_count": int(r[7] or 0),
+                                "oldest_at": r[8].isoformat() if r[8] else None,
+                                "newest_at": r[9].isoformat() if r[9] else None,
+                            }
+                            sig_arch[str(r[0])] = rec
+                            sig_arch[str(r[1])] = rec
+                except Exception as exc:
+                    log.debug("Could not load Signal archive stats for backfill catalog: %s", exc)
+
+            sig_seen: set[str] = set()
+            sig_st = self._call_signal_status(force=force_refresh)
+            sig_accounts = [str(a) for a in (sig_st.get("accounts") or []) if a]
+            if sig_st.get("ok") and sig_accounts:
+                for acc in sig_accounts:
+                    acc_digits = re.sub(r"\D+", "", acc)
+                    acc_owner = "przemek"
+                    for rname, ph in res_phones.items():
+                        p_dig = re.sub(r"\D+", "", str(ph or ""))
+                        if acc_digits and p_dig and p_dig.endswith(acc_digits[-9:]):
+                            acc_owner = rname.strip().lower()
+                            break
+                    conn = self._make_signal_connector(sender_number=acc)
+
+                    # 2a. Signal groups
+                    try:
+                        for g in conn.list_groups(force_refresh=force_refresh):
+                            gid = str(g.get("id") or "").strip()
+                            iid = str(g.get("internal_id") or "").strip()
+                            if not gid or gid in sig_seen:
+                                continue
+                            sig_seen.add(gid)
+                            if iid:
+                                sig_seen.add(iid)
+                            members = list(g.get("members") or [])
+                            mem_labels: list[str] = []
+                            for m in members:
+                                mp = reg.resolve_contact(platform="signal", sender_id=m, phone=m)
+                                mem_labels.append(mp.display_name if mp is not None else str(m))
+                            res_only = is_residents_only_signal_group(g, resident_phones=res_phones, person_registry=reg)
+                            arch = sig_arch.get(gid) or sig_arch.get(iid) or sig_arch.get(f"signal:group:{gid}") or sig_arch.get(f"signal:group:{iid}")
+                            ov = sig_overrides.get(gid) or sig_overrides.get(iid) or sig_overrides.get(f"signal:group:{gid}")
+                            if ov:
+                                eff_scope = ov
+                            elif arch:
+                                eff_scope = str(arch["scope"])
+                            elif res_only:
+                                eff_scope = "HOUSEHOLD"
+                            else:
+                                eff_scope = resolve_chat_scope(
+                                    owner_user_id=acc_owner,
+                                    member_ids=[f"@{acc_owner}:alfred.local", *members],
+                                    chat_name=str(g.get("name") or ""),
+                                    is_group=True,
+                                    resident_identifiers=res_ids,
+                                )
+                            if (not include_vaults) and eff_scope.startswith("PRIVATE:"):
+                                continue
+                            all_targets.append(
+                                {
+                                    "platform": "signal",
+                                    "chat_id": gid,
+                                    "room_id": None,
+                                    "remote_id": iid or gid,
+                                    "chat_name": str(g.get("name") or "(grupa Signal)"),
+                                    "raw_name": str(g.get("name") or ""),
+                                    "is_group": True,
+                                    "chat_type": "group",
+                                    "owner": acc_owner,
+                                    "owners": [acc_owner],
+                                    "scope": eff_scope,
+                                    "person_id": None,
+                                    "person_name": None,
+                                    "peer_phone": None,
+                                    "peer_remote_id": iid or gid,
+                                    "participants_preview": ", ".join(mem_labels[:6]) + (f" +{len(mem_labels) - 6}" if len(mem_labels) > 6 else ""),
+                                    "bridge_msg_count": None,
+                                    "bridge_oldest_at": None,
+                                    "bridge_newest_at": None,
+                                    "archived_msg_count": int(arch["msg_count"]) if arch else 0,
+                                    "archived_oldest_at": arch["oldest_at"] if arch else None,
+                                    "archived_newest_at": arch["newest_at"] if arch else None,
+                                    "missing_estimate": 0,
+                                }
+                            )
+                    except Exception as exc:
+                        log.debug("Signal list_groups failed in backfill catalog: %s", exc)
+
+                    # 2b. Signal 1:1 contacts + Note to Self
+                    try:
+                        raw_contacts = conn.list_contacts(force_refresh=force_refresh)
+                    except Exception as exc:
+                        log.debug("Signal list_contacts failed in backfill catalog: %s", exc)
+                        raw_contacts = []
+
+                    # Ensure own Note-to-Self entry is available
+                    if acc and not any(re.sub(r"\D+", "", str(c.get("number") or "")).endswith(acc_digits[-9:]) for c in raw_contacts if acc_digits):
+                        raw_contacts = [{"number": acc, "uuid": "", "name": "Notatka dla siebie (Note to Self)", "blocked": False}, *raw_contacts]
+
+                    for c in raw_contacts:
+                        if c.get("blocked"):
                             continue
-                        sig_seen.add(gid)
-                        if iid:
-                            sig_seen.add(iid)
-                        members = list(g.get("members") or [])
-                        mem_labels: list[str] = []
-                        for m in members:
-                            mp = reg.resolve_contact(platform="signal", sender_id=m, phone=m)
-                            mem_labels.append(mp.display_name if mp is not None else str(m))
-                        res_only = is_residents_only_signal_group(g, resident_phones=res_phones, person_registry=reg)
-                        arch = sig_arch.get(gid) or sig_arch.get(iid) or sig_arch.get(f"signal:group:{gid}") or sig_arch.get(f"signal:group:{iid}")
-                        ov = sig_overrides.get(gid) or sig_overrides.get(iid) or sig_overrides.get(f"signal:group:{gid}")
+                        c_phone = str(c.get("number") or "").strip()
+                        c_uuid = str(c.get("uuid") or "").strip()
+                        c_key = c_phone or c_uuid
+                        if not c_key:
+                            continue
+                        c_dig = re.sub(r"\D+", "", c_phone)
+                        dedup_key = f"dm:{c_dig[-9:]}" if len(c_dig) >= 9 else f"dm:{c_key.lower()}"
+                        if dedup_key in sig_seen:
+                            continue
+                        sig_seen.add(dedup_key)
+
+                        is_self = bool(acc_digits and c_dig and acc_digits[-9:] == c_dig[-9:])
+                        prof = reg.resolve_contact(platform="signal", sender_id=c_key, sender_name=str(c.get("name") or ""), phone=c_phone)
+                        pid_s = prof.person_id if prof is not None else None
+                        pname_s = prof.display_name if prof is not None else None
+                        raw_cname = str(c.get("name") or "").strip()
+                        if is_self:
+                            chat_lbl = f"Notatka dla siebie ({pname_s or acc_owner})"
+                        elif pname_s:
+                            chat_lbl = pname_s
+                        elif raw_cname:
+                            chat_lbl = raw_cname
+                        else:
+                            chat_lbl = c_phone or c_uuid
+
+                        arch = sig_arch.get(c_key) or sig_arch.get(c_phone) or sig_arch.get(c_uuid)
+                        if arch is None and pid_s in ("przemek", "marta") and pid_s != acc_owner:
+                            arch = sig_arch.get("dm:signal:marta+przemek")
+                        ov = sig_overrides.get(c_key) or (sig_overrides.get("dm:signal:marta+przemek") if pid_s in ("przemek", "marta") and pid_s != acc_owner else None)
                         if ov:
                             eff_scope = ov
                         elif arch:
                             eff_scope = str(arch["scope"])
-                        elif res_only:
-                            eff_scope = "HOUSEHOLD"
+                        elif is_self:
+                            eff_scope = f"PRIVATE:{acc_owner}"
                         else:
                             eff_scope = resolve_chat_scope(
                                 owner_user_id=acc_owner,
-                                member_ids=[f"@{acc_owner}:alfred.local", *members],
-                                chat_name=str(g.get("name") or ""),
-                                is_group=True,
+                                member_ids=[f"@{acc_owner}:alfred.local", c_key] + ([f"@{pid_s}:alfred.local"] if pid_s else []),
+                                chat_name=chat_lbl,
+                                is_group=False,
                                 resident_identifiers=res_ids,
                             )
                         if (not include_vaults) and eff_scope.startswith("PRIVATE:"):
                             continue
+
                         all_targets.append(
                             {
                                 "platform": "signal",
-                                "chat_id": gid,
+                                "chat_id": c_key,
                                 "room_id": None,
-                                "remote_id": iid or gid,
-                                "chat_name": str(g.get("name") or "(grupa Signal)"),
-                                "raw_name": str(g.get("name") or ""),
-                                "is_group": True,
-                                "chat_type": "group",
+                                "remote_id": c_uuid or c_phone,
+                                "chat_name": chat_lbl,
+                                "raw_name": raw_cname or c_key,
+                                "is_group": False,
+                                "chat_type": "dm",
                                 "owner": acc_owner,
                                 "owners": [acc_owner],
                                 "scope": eff_scope,
-                                "person_id": None,
-                                "person_name": None,
-                                "peer_phone": None,
-                                "peer_remote_id": iid or gid,
-                                "participants_preview": ", ".join(mem_labels[:6]) + (f" +{len(mem_labels) - 6}" if len(mem_labels) > 6 else ""),
+                                "person_id": pid_s,
+                                "person_name": pname_s,
+                                "peer_phone": c_phone or None,
+                                "peer_remote_id": c_uuid or c_phone,
+                                "participants_preview": "",
                                 "bridge_msg_count": None,
                                 "bridge_oldest_at": None,
                                 "bridge_newest_at": None,
@@ -4757,138 +5009,49 @@ class AlfredAdminContext:
                                 "missing_estimate": 0,
                             }
                         )
-                except Exception as exc:
-                    log.debug("Signal list_groups failed in backfill catalog: %s", exc)
 
-                # 2b. Signal 1:1 contacts + Note to Self
-                try:
-                    raw_contacts = conn.list_contacts(force_refresh=force_refresh)
-                except Exception as exc:
-                    log.debug("Signal list_contacts failed in backfill catalog: %s", exc)
-                    raw_contacts = []
-
-                # Ensure own Note-to-Self entry is available
-                if acc and not any(re.sub(r"\D+", "", str(c.get("number") or "")).endswith(acc_digits[-9:]) for c in raw_contacts if acc_digits):
-                    raw_contacts = [{"number": acc, "uuid": "", "name": "Notatka dla siebie (Note to Self)", "blocked": False}, *raw_contacts]
-
-                for c in raw_contacts:
-                    if c.get("blocked"):
-                        continue
-                    c_phone = str(c.get("number") or "").strip()
-                    c_uuid = str(c.get("uuid") or "").strip()
-                    c_key = c_phone or c_uuid
-                    if not c_key:
-                        continue
-                    c_dig = re.sub(r"\D+", "", c_phone)
-                    dedup_key = f"dm:{c_dig[-9:]}" if len(c_dig) >= 9 else f"dm:{c_key.lower()}"
-                    if dedup_key in sig_seen:
-                        continue
-                    sig_seen.add(dedup_key)
-
-                    is_self = bool(acc_digits and c_dig and acc_digits[-9:] == c_dig[-9:])
-                    prof = reg.resolve_contact(platform="signal", sender_id=c_key, sender_name=str(c.get("name") or ""), phone=c_phone)
-                    pid_s = prof.person_id if prof is not None else None
-                    pname_s = prof.display_name if prof is not None else None
-                    raw_cname = str(c.get("name") or "").strip()
-                    if is_self:
-                        chat_lbl = f"Notatka dla siebie ({pname_s or acc_owner})"
-                    elif pname_s:
-                        chat_lbl = pname_s
-                    elif raw_cname:
-                        chat_lbl = raw_cname
-                    else:
-                        chat_lbl = c_phone or c_uuid
-
-                    arch = sig_arch.get(c_key) or sig_arch.get(c_phone) or sig_arch.get(c_uuid)
-                    if arch is None and pid_s in ("przemek", "marta") and pid_s != acc_owner:
-                        arch = sig_arch.get("dm:signal:marta+przemek")
-                    ov = sig_overrides.get(c_key) or (sig_overrides.get("dm:signal:marta+przemek") if pid_s in ("przemek", "marta") and pid_s != acc_owner else None)
-                    if ov:
-                        eff_scope = ov
-                    elif arch:
-                        eff_scope = str(arch["scope"])
-                    elif is_self:
-                        eff_scope = f"PRIVATE:{acc_owner}"
-                    else:
-                        eff_scope = resolve_chat_scope(
-                            owner_user_id=acc_owner,
-                            member_ids=[f"@{acc_owner}:alfred.local", c_key] + ([f"@{pid_s}:alfred.local"] if pid_s else []),
-                            chat_name=chat_lbl,
-                            is_group=False,
-                            resident_identifiers=res_ids,
-                        )
-                    if (not include_vaults) and eff_scope.startswith("PRIVATE:"):
-                        continue
-
-                    all_targets.append(
-                        {
-                            "platform": "signal",
-                            "chat_id": c_key,
-                            "room_id": None,
-                            "remote_id": c_uuid or c_phone,
-                            "chat_name": chat_lbl,
-                            "raw_name": raw_cname or c_key,
-                            "is_group": False,
-                            "chat_type": "dm",
-                            "owner": acc_owner,
-                            "owners": [acc_owner],
-                            "scope": eff_scope,
-                            "person_id": pid_s,
-                            "person_name": pname_s,
-                            "peer_phone": c_phone or None,
-                            "peer_remote_id": c_uuid or c_phone,
-                            "participants_preview": "",
-                            "bridge_msg_count": None,
-                            "bridge_oldest_at": None,
-                            "bridge_newest_at": None,
-                            "archived_msg_count": int(arch["msg_count"]) if arch else 0,
-                            "archived_oldest_at": arch["oldest_at"] if arch else None,
-                            "archived_newest_at": arch["newest_at"] if arch else None,
-                            "missing_estimate": 0,
-                        }
-                    )
-
-        # Also include any archived Signal chats not returned by live API
-        seen_sig_arch_ids: set[str] = set()
-        for rec in sig_arch.values():
-            cid = rec["chat_id"]
-            if cid in seen_sig_arch_ids:
-                continue
-            seen_sig_arch_ids.add(cid)
-            dig = re.sub(r"\D+", "", cid)
-            dk = f"dm:{dig[-9:]}" if (not rec["is_group"] and len(dig) >= 9) else (cid if rec["is_group"] else f"dm:{cid.lower()}")
-            if cid in sig_seen or dk in sig_seen:
-                continue
-            if (not include_vaults) and str(rec.get("scope") or "").startswith("PRIVATE:"):
-                continue
-            prof = None if rec["is_group"] else reg.resolve_contact(platform="signal", sender_id=cid, sender_name=rec["chat_name"], phone=cid)
-            all_targets.append(
-                {
-                    "platform": "signal",
-                    "chat_id": cid,
-                    "room_id": None,
-                    "remote_id": cid,
-                    "chat_name": (prof.display_name if prof else rec["chat_name"]),
-                    "raw_name": rec["chat_name"],
-                    "is_group": bool(rec["is_group"]),
-                    "chat_type": "group" if rec["is_group"] else "dm",
-                    "owner": rec["owner"],
-                    "owners": [rec["owner"]],
-                    "scope": rec["scope"],
-                    "person_id": prof.person_id if prof else None,
-                    "person_name": prof.display_name if prof else None,
-                    "peer_phone": cid if (not rec["is_group"] and cid.startswith("+")) else None,
-                    "peer_remote_id": cid,
-                    "participants_preview": "",
-                    "bridge_msg_count": None,
-                    "bridge_oldest_at": None,
-                    "bridge_newest_at": None,
-                    "archived_msg_count": int(rec["msg_count"]),
-                    "archived_oldest_at": rec["oldest_at"],
-                    "archived_newest_at": rec["newest_at"],
-                    "missing_estimate": 0,
-                }
-            )
+            # Also include any archived Signal chats not returned by live API
+            seen_sig_arch_ids: set[str] = set()
+            for rec in sig_arch.values():
+                cid = rec["chat_id"]
+                if cid in seen_sig_arch_ids:
+                    continue
+                seen_sig_arch_ids.add(cid)
+                dig = re.sub(r"\D+", "", cid)
+                dk = f"dm:{dig[-9:]}" if (not rec["is_group"] and len(dig) >= 9) else (cid if rec["is_group"] else f"dm:{cid.lower()}")
+                if cid in sig_seen or dk in sig_seen:
+                    continue
+                if (not include_vaults) and str(rec.get("scope") or "").startswith("PRIVATE:"):
+                    continue
+                prof = None if rec["is_group"] else reg.resolve_contact(platform="signal", sender_id=cid, sender_name=rec["chat_name"], phone=cid)
+                all_targets.append(
+                    {
+                        "platform": "signal",
+                        "chat_id": cid,
+                        "room_id": None,
+                        "remote_id": cid,
+                        "chat_name": (prof.display_name if prof else rec["chat_name"]),
+                        "raw_name": rec["chat_name"],
+                        "is_group": bool(rec["is_group"]),
+                        "chat_type": "group" if rec["is_group"] else "dm",
+                        "owner": rec["owner"],
+                        "owners": [rec["owner"]],
+                        "scope": rec["scope"],
+                        "person_id": prof.person_id if prof else None,
+                        "person_name": prof.display_name if prof else None,
+                        "peer_phone": cid if (not rec["is_group"] and cid.startswith("+")) else None,
+                        "peer_remote_id": cid,
+                        "participants_preview": "",
+                        "bridge_msg_count": None,
+                        "bridge_oldest_at": None,
+                        "bridge_newest_at": None,
+                        "archived_msg_count": int(rec["msg_count"]),
+                        "archived_oldest_at": rec["oldest_at"],
+                        "archived_newest_at": rec["newest_at"],
+                        "missing_estimate": 0,
+                    }
+                )
+            self._backfill_targets_cache = (include_vaults, time.monotonic(), [dict(x) for x in all_targets])
 
         # Tag every target (WhatsApp, Messenger, Signal) with live `ignored` status
         ignored_rows = self.pg.list_ignored_chats() if hasattr(self.pg, "list_ignored_chats") else []
@@ -6875,6 +7038,7 @@ class AlfredAdminContext:
             return self._speaker_id
 
     def _bump_biometrics_version(self) -> None:
+        self._bio_summary_cache = None
         try:
             self.privacy_store._r.incr("alfred:biometrics:version")
         except Exception:
@@ -6976,6 +7140,7 @@ class AlfredAdminContext:
         except OSError:
             pass
         os.replace(tmp, mpath)
+        self._bio_summary_cache = None
         try:
             os.chmod(mpath, 0o600)
         except OSError:
@@ -7176,6 +7341,7 @@ class AlfredAdminContext:
                         it["assigned_at"] = now_iso
                         break
             self._write_inbox_meta(inbox, items)
+        self._bio_summary_cache = None
         return {
             "ok": True,
             "clip_id": cid,
@@ -7215,6 +7381,7 @@ class AlfredAdminContext:
                 elif len(new_items) != len(items):
                     deleted = 1
                 self._write_inbox_meta(inbox, new_items)
+        self._bio_summary_cache = None
         return {"ok": True, "deleted": deleted, "inbox": self.list_biometrics_inbox()}
 
     def update_speaker_sample_meta(self, person_id: str, sample_id: str, *, label: str) -> dict[str, Any]:
@@ -7356,8 +7523,12 @@ class AlfredAdminContext:
             "biometrics": self.biometrics_status(),
         }
 
-    def biometrics_storage_summary(self) -> dict[str, Any]:
-        """Return safe file & profile counts for Cleanup Center and Biometrics dashboard (0 float vectors)."""
+    def biometrics_storage_summary(self, *, force: bool = False) -> dict[str, Any]:
+        """Return safe file & profile counts for Cleanup Center and Biometrics dashboard (0 float vectors, cached 15s)."""
+        now = time.monotonic()
+        cached = getattr(self, "_bio_summary_cache", None)
+        if not force and cached is not None and (now - float(cached[0])) < 15.0:
+            return dict(cached[1])
         sid = self.get_speaker_identifier()
         profiles_cnt = len(sid.profiles) if sid is not None else 0
         wav_samples = 0
@@ -7381,7 +7552,7 @@ class AlfredAdminContext:
         cl_store = self._get_unknown_cluster_store()
         cl_sum = cl_store.storage_summary() if cl_store is not None else {"clusters": 0, "wav_samples": 0, "size_bytes": 0}
         size_bytes += int(cl_sum.get("size_bytes") or 0)
-        return {
+        out = {
             "profiles": profiles_cnt,
             "wav_samples": wav_samples,
             "inbox_clips": len(inbox_items),
@@ -7391,9 +7562,12 @@ class AlfredAdminContext:
             "size_bytes": size_bytes,
             "total_items": profiles_cnt + wav_samples + len(inbox_items) + int(cl_sum.get("clusters") or 0) + int(cl_sum.get("wav_samples") or 0),
         }
+        self._bio_summary_cache = (time.monotonic(), dict(out))
+        return out
 
     def wipe_all_biometrics(self) -> dict[str, Any]:
         """Delete ALL voiceprint centroids, ALL WAV samples, ALL unknown speaker clusters, and ALL inbox clips (STRICT_LOCAL)."""
+        self._bio_summary_cache = None
         del_vp = self.delete_speaker_voiceprint(delete_all=True)
         del_inbox = self.delete_biometrics_inbox_clip(delete_all=True)
         del_cl = self.delete_unknown_speaker_cluster(delete_all=True)
@@ -9197,6 +9371,8 @@ print(json.dumps(tokens))
         kg_entities = bundle.kg_entities
         kg_relations = bundle.kg_relations
         household_roster = bundle.household_roster
+        domain_context = list(getattr(bundle, "domain_context", None) or [])
+        recent_l1 = list(getattr(bundle, "recent_l1", None) or [])
 
         # 4. PII scrub preview & exact Layer-0 downgrade diagnostics (mirrors TurnHandler 1:1)
         t_pii0 = time.monotonic()
@@ -9208,6 +9384,12 @@ print(json.dumps(tokens))
         sensitive_kg = has_sensitive_items(kg_relations)
         sensitive_agenda = has_sensitive_items(agenda_items)
         sensitive_digests = has_sensitive_items(message_digests)
+        sensitive_domain = any(
+            bool(d.get("strict_local"))
+            or str(d.get("scope") or "").startswith("PRIVATE:")
+            or str(d.get("category") or "") in ("finance", "health", "contacts", "sentiment")
+            for d in domain_context
+        )
         downgrade_reasons: list[str] = []
         if privacy.private_mode:
             downgrade_reasons.append("private_mode")
@@ -9219,15 +9401,20 @@ print(json.dumps(tokens))
             downgrade_reasons.append("private_agenda")
         if sensitive_digests:
             downgrade_reasons.append("private_digests")
+        if sensitive_domain:
+            downgrade_reasons.append(f"domain_context({len(domain_context)})")
         if historical_l2:
             downgrade_reasons.append(f"historical_l2({len(historical_l2)})")
+        if recent_l1:
+            downgrade_reasons.append(f"recent_l1({len(recent_l1)})")
         if chat_messages:
             downgrade_reasons.append(f"messages_archive({len(chat_messages)})")
         if not cloud_ok:
             downgrade_reasons.append("gemini_api_key_missing")
 
+        _wd_pl = ("poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela")
         now = dt.datetime.now().astimezone()
-        now_label = now.strftime("%Y-%m-%d %H:%M")
+        now_label = f"{_wd_pl[now.weekday()]} {now.strftime('%d.%m.%Y %H:%M')}"
         presence_label = f"{speaker_name} ({mode_enum.value})"
         handler = self._build_turn_handler()
 
@@ -9283,6 +9470,8 @@ print(json.dumps(tokens))
                 message_digests=message_digests,
                 agenda_items=agenda_items,
                 kg_relations=kg_relations,
+                domain_context=domain_context,
+                recent_l1=recent_l1,
                 daily_agenda_query=is_agenda,
                 household_roster=household_roster,
                 pre_decision=pre_decision,
@@ -9338,8 +9527,10 @@ print(json.dumps(tokens))
                 or sensitive_kg
                 or sensitive_agenda
                 or sensitive_digests
+                or sensitive_domain
                 or bool(chat_messages)
                 or bool(historical_l2)
+                or bool(recent_l1)
             ),
             "backend": res.backend,
             "model_used": model_used,
@@ -9405,6 +9596,8 @@ print(json.dumps(tokens))
                 message_digests=message_digests,
                 agenda_items=agenda_items,
                 kg_relations=kg_relations,
+                domain_context=domain_context,
+                recent_l1=recent_l1,
                 daily_agenda_query=is_agenda,
                 household_roster=household_roster if res.route != RouteTarget.LOCAL_HA else "",
             )
@@ -10006,7 +10199,15 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.bridges.poll_management_room(bridge=bridge, user=user))
                 elif path == "/api/proactive/overview":
                     refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
-                    self._send_json(ctx.proactive_overview(force_refresh_calendar=refresh))
+                    days_p = int((qs.get("days") or ["2"])[0])
+                    inc_notif = (qs.get("include_notifications") or ["1"])[0].strip().lower() not in ("0", "false", "no")
+                    self._send_json(
+                        ctx.proactive_overview(
+                            days=days_p,
+                            force_refresh_calendar=refresh,
+                            include_notifications=inc_notif,
+                        )
+                    )
                 elif path == "/api/sentiment/overview":
                     self._send_json(
                         ctx.get_sentiment_overview(
@@ -10025,6 +10226,9 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             q=(qs.get("q") or [""])[0],
                             view=(qs.get("view") or ["threads"])[0],
                             limit=int((qs.get("limit") or ["60"])[0]),
+                            include_rows=(qs.get("include_rows") or ["1"])[0].strip().lower() not in ("0", "false", "no"),
+                            include_meta=(qs.get("include_meta") or ["1"])[0].strip().lower() not in ("0", "false", "no"),
+                            include_backfill_targets=(qs.get("include_backfill_targets") or ["1"])[0].strip().lower() not in ("0", "false", "no"),
                         )
                     )
                 elif path == "/api/sentiment/search":

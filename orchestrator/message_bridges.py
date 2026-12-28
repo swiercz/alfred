@@ -1922,36 +1922,85 @@ class BridgeHealthMonitor:
         signal_api_url: str = "",
         store: Any | None = None,
         on_status_drop: Callable[[str, str], None] | None = None,
+        cache_ttl_s: float = 0.0,
+        persist_interval_s: float = 0.0,
     ) -> None:
         self.matrix_client = matrix_client
         self.signal_api_url = (signal_api_url or "").rstrip("/")
         self.store = store
         self.on_status_drop = on_status_drop
         self._last_status: dict[str, str] = {}
+        self._cache_ttl_s = max(0.0, float(cache_ttl_s))
+        self._persist_interval_s = max(0.0, float(persist_interval_s))
+        self._lock = threading.Lock()
+        self._cache_ts: float = 0.0
+        self._cache_res: dict[str, dict[str, Any]] | None = None
+        self._last_persist_ts: dict[str, float] = {}
 
-    def check_all(self) -> dict[str, dict[str, Any]]:
-        results: dict[str, dict[str, Any]] = {}
+    def check_all(self, *, force: bool = False) -> dict[str, dict[str, Any]]:
+        now = time.monotonic()
+        if not force and self._cache_ttl_s > 0:
+            with self._lock:
+                if self._cache_res is not None and (now - self._cache_ts) < self._cache_ttl_s:
+                    return {k: dict(v) for k, v in self._cache_res.items()}
 
+        tasks: list[tuple[str, Callable[[], tuple[bool, int, str]]]] = []
         if self.signal_api_url:
-            ok, code, info = self._probe_url(f"{self.signal_api_url}/v1/about")
-            results["signal-api"] = {"status": "ok" if ok else "down", "http": code, "detail": info}
+            sig_url = f"{self.signal_api_url}/v1/about"
+            tasks.append(("signal-api", lambda u=sig_url: self._probe_url(u, timeout=2.0)))
 
         if self.matrix_client is not None:
+            mc = self.matrix_client
             for name, path in (
                 ("matrix-synapse", "/health/synapse"),
                 ("mautrix-whatsapp", "/health/mautrix-whatsapp"),
                 ("mautrix-meta", "/health/mautrix-meta"),
             ):
-                ok, code, info = self.matrix_client.probe_health(path)
+                tasks.append((name, lambda p=path, c=mc: c.probe_health(p)))
+
+        results: dict[str, dict[str, Any]] = {}
+        if len(tasks) > 1:
+            import concurrent.futures  # noqa: PLC0415
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks), thread_name_prefix="bridge-probe") as ex:
+                fut_map = {ex.submit(fn): name for name, fn in tasks}
+                for fut in concurrent.futures.as_completed(fut_map):
+                    name = fut_map[fut]
+                    try:
+                        ok, code, info = fut.result()
+                    except Exception as exc:
+                        ok, code, info = False, 0, str(exc)
+                    results[name] = {"status": "ok" if ok else "down", "http": code, "detail": info}
+        else:
+            for name, fn in tasks:
+                try:
+                    ok, code, info = fn()
+                except Exception as exc:
+                    ok, code, info = False, 0, str(exc)
                 results[name] = {"status": "ok" if ok else "down", "http": code, "detail": info}
 
+        # Preserve deterministic display ordering
+        ordered: dict[str, dict[str, Any]] = {}
+        for name, _ in tasks:
+            if name in results:
+                ordered[name] = results[name]
+        results = ordered
+
+        now_done = time.monotonic()
         for name, res in results.items():
             prev = self._last_status.get(name)
             cur = res["status"]
             self._last_status[name] = cur
-            if self.store is not None:
+            should_persist = (
+                force
+                or prev is None
+                or prev != cur
+                or (now_done - self._last_persist_ts.get(name, 0.0)) >= self._persist_interval_s
+            )
+            if self.store is not None and should_persist:
                 try:
                     self.store.upsert_bridge_health(bridge_name=name, status=cur, details=res)
+                    self._last_persist_ts[name] = now_done
                 except Exception as exc:
                     log.debug("Could not persist bridge_health for %s: %s", name, exc)
             if prev == "ok" and cur != "ok" and self.on_status_drop is not None:
@@ -1959,6 +2008,10 @@ class BridgeHealthMonitor:
                     self.on_status_drop(name, f"Mostek {name} przestał odpowiadać (HTTP {res['http']}: {res['detail']})")
                 except Exception as exc:
                     log.warning("Bridge alert callback failed for %s: %s", name, exc)
+
+        with self._lock:
+            self._cache_ts = now_done
+            self._cache_res = {k: dict(v) for k, v in results.items()}
         return results
 
     @staticmethod

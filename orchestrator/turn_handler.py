@@ -274,6 +274,8 @@ class TurnHandler:
         kg_relations: Sequence[Mapping[str, Any]] = (),
         daily_agenda_query: bool = False,
         household_roster: str = "",
+        domain_context: Sequence[Mapping[str, Any]] = (),
+        recent_l1: Sequence[Mapping[str, Any]] = (),
         pre_decision: RouteDecision | None = None,
         device_state: DeviceState | None = None,
         query_embedding: Sequence[float] | None = None,
@@ -322,6 +324,8 @@ class TurnHandler:
                 kg_relations=kg_relations,
                 daily_agenda_query=daily_agenda_query,
                 household_roster=household_roster,
+                domain_context=domain_context,
+                recent_l1=recent_l1,
                 pre_decision=pre_decision,
                 device_state=device_state,
                 query_embedding=query_embedding,
@@ -349,6 +353,8 @@ class TurnHandler:
         kg_relations: Sequence[Mapping[str, Any]] = (),
         daily_agenda_query: bool = False,
         household_roster: str = "",
+        domain_context: Sequence[Mapping[str, Any]] = (),
+        recent_l1: Sequence[Mapping[str, Any]] = (),
         pre_decision: RouteDecision | None = None,
         device_state: DeviceState | None = None,
         query_embedding: Sequence[float] | None = None,
@@ -403,11 +409,21 @@ class TurnHandler:
         digests_list = list(message_digests or ())
         agenda_list = list(agenda_items or ())
         kg_rels_list = list(kg_relations or ())
+        domain_ctx_list = list(domain_context or ())
+        recent_l1_list = list(recent_l1 or ())
         roster_line = (household_roster or "").strip()
 
+        has_sensitive_domain = any(
+            bool(d.get("strict_local"))
+            or str(d.get("scope") or "").startswith("PRIVATE:")
+            or str(d.get("category") or "").lower() in ("finance", "health", "contacts", "sentiment")
+            for d in domain_ctx_list
+            if isinstance(d, Mapping)
+        )
+
         route = decision.target
-        # Layer 0 Context Sensitivity Gate: if retrieved context has PRIVATE:*, SECRET, health/finance,
-        # PRIVATE:* KG relations/agenda/digests, OR STRICT_LOCAL raw chat messages / historical L2 threads,
+        # Layer 0 Context Sensitivity Gate: if retrieved context has PRIVATE:*, SECRET, health/finance/contacts/sentiment,
+        # PRIVATE:* KG relations/agenda/digests, OR STRICT_LOCAL raw chat messages / historical L2 / raw L1 transcripts,
         # force LOCAL_PRIVATE (Bocian) with ZERO cloud egress!
         if route in (RouteTarget.GEMINI_GENERAL, RouteTarget.GEMINI_WITH_CONTEXT):
             if (
@@ -415,16 +431,35 @@ class TurnHandler:
                 or has_sensitive_items(kg_rels_list)
                 or has_sensitive_items(agenda_list)
                 or has_sensitive_items(digests_list)
+                or has_sensitive_domain
                 or raw_chat_msgs
                 or hist_l2_list
+                or recent_l1_list
             ):
                 route = RouteTarget.LOCAL_PRIVATE
-            elif allowed_facts or kg_rels_list or l2_summary or digests_list or agenda_list or daily_agenda_query or roster_line:
+            elif (
+                allowed_facts
+                or kg_rels_list
+                or l2_summary
+                or digests_list
+                or agenda_list
+                or domain_ctx_list
+                or daily_agenda_query
+                or roster_line
+            ):
                 route = RouteTarget.GEMINI_WITH_CONTEXT
 
         # Include public household roster whenever provided (callers omit it for pure GEMINI_GENERAL
         # encyclopedic queries with no known-person mention, keeping them lightweight with data_classes=set()).
         eff_roster = roster_line if (roster_line and route != RouteTarget.LOCAL_HA) else ""
+
+        cloud_safe_domain = [
+            d for d in domain_ctx_list
+            if isinstance(d, Mapping)
+            and not d.get("strict_local")
+            and not str(d.get("scope") or "").startswith("PRIVATE:")
+            and str(d.get("category") or "").lower() not in ("finance", "health", "contacts", "sentiment")
+        ]
 
         facts_text_local = self._format_facts(
             allowed_facts,
@@ -435,6 +470,8 @@ class TurnHandler:
             message_digests=digests_list,
             agenda_items=agenda_list,
             kg_relations=kg_rels_list,
+            domain_context=domain_ctx_list,
+            recent_l1=recent_l1_list,
             daily_agenda_query=daily_agenda_query,
             household_roster=eff_roster,
         )
@@ -447,6 +484,8 @@ class TurnHandler:
             message_digests=digests_list,
             agenda_items=agenda_list,
             kg_relations=kg_rels_list,
+            domain_context=cloud_safe_domain,
+            recent_l1=(),
             daily_agenda_query=daily_agenda_query,
             household_roster=eff_roster,
         )
@@ -599,6 +638,12 @@ class TurnHandler:
                 elif name == "create_calendar_event":
                     if voice_access != "full":
                         raise SecurityViolationError("Tylko domownicy mogą dodawać wydarzenia do kalendarza")
+                elif name == "ha_get_state":
+                    if voice_access == "none":
+                        raise SecurityViolationError("voice_access='none' cannot read sensor states")
+                elif name == "create_reminder":
+                    if voice_access != "full":
+                        raise SecurityViolationError("Tylko domownicy mogą ustawiać przypomnienia")
                 else:
                     raise SecurityViolationError(f"unknown tool {name!r}")
             except SecurityViolationError as exc:
@@ -606,13 +651,76 @@ class TurnHandler:
                 self._log_action(requester_id, channel, name, args, str(exc), blocked=True)
                 continue
 
+            if name == "ha_get_state":
+                ent_id = str(args.get("entity_id") or "").strip()
+                try:
+                    res = self.tool_executor(name, args) if self.tool_executor else {"entity_id": ent_id, "state": "unavailable"}
+                    executed.append({"tool": name, "args": args, "result": res})
+                    self._log_action(requester_id, channel, name, args, "ok", blocked=False)
+                    if isinstance(res, dict):
+                        st_val = res.get("state")
+                        attrs = res.get("attributes") or {}
+                        fname = attrs.get("friendly_name") or ent_id
+                        unit = attrs.get("unit_of_measurement") or ""
+                        cur_temp = attrs.get("current_temperature")
+                        if cur_temp is not None:
+                            cal_confirmations.append(f"{fname}: aktualnie {cur_temp} °C (tryb: {st_val}).")
+                        elif st_val in ("on", "open"):
+                            cal_confirmations.append(f"{fname} jest otwarte / włączone.")
+                        elif st_val in ("off", "closed"):
+                            cal_confirmations.append(f"{fname} jest zamknięte / wyłączone.")
+                        elif st_val not in (None, "", "unavailable", "unknown"):
+                            cal_confirmations.append(f"{fname}: {st_val}{(' ' + str(unit)) if unit else ''}.")
+                        else:
+                            cal_errors.append(f"Nie udało się odczytać stanu {fname} z Home Assistant.")
+                except Exception as exc:
+                    cal_errors.append(f"Błąd odczytu stanu HA: {exc}")
+                    self._log_action(requester_id, channel, name, args, f"error: {exc}", blocked=False)
+                continue
+
+            if name == "create_reminder" and self.pg is not None and hasattr(self.pg, "create_proactive_reminder"):
+                try:
+                    allowed_sc = list(allowed_scopes_for_turn(privacy, channel=channel, requester_id=requester_id)) or ["HOUSEHOLD"]
+                    req_priv = bool(args.get("private", False))
+                    priv_scope = f"PRIVATE:{requester_id}"
+                    if req_priv and priv_scope not in allowed_sc:
+                        raise PermissionError("Nie mogę zapisać prywatnego przypomnienia w trybie publicznym — wyślij przez Signal 1:1.")
+                    eff_sc = priv_scope if req_priv else "HOUSEHOLD"
+                    rem_title = str(args.get("title") or "").strip()
+                    due_raw = str(args.get("due_at") or "").strip()
+                    due_dt = dt.datetime.fromisoformat(due_raw.replace("Z", "+00:00"))
+                    if due_dt.tzinfo is None:
+                        due_dt = due_dt.replace(tzinfo=dt.datetime.now().astimezone().tzinfo)
+                    rem_id = self.pg.create_proactive_reminder(
+                        title=rem_title,
+                        due_at=due_dt,
+                        scope=eff_sc,
+                        owner_id=requester_id,
+                        location=str(args.get("location") or "").strip() or None,
+                        details=str(args.get("details") or "").strip() or None,
+                        source="voice" if channel != "private" else "signal",
+                    )
+                    executed.append({"tool": name, "args": args, "result": {"reminder_id": rem_id, "scope": eff_sc}})
+                    self._log_action(requester_id, channel, name, args, "ok", blocked=False)
+                    cal_confirmations.append(
+                        f"Zapisałem przypomnienie „{rem_title}” na {due_dt.strftime('%d.%m.%Y o %H:%M')}."
+                    )
+                except Exception as exc:
+                    cal_errors.append(f"Błąd zapisu przypomnienia: {exc}")
+                    self._log_action(requester_id, channel, name, args, f"error: {exc}", blocked=False)
+                continue
+
             if name == "update_shopping_list" and self.pg is not None and hasattr(self.pg, "_tx"):
                 try:
                     smgr = ShoppingListManager(self.pg, on_changed=self.on_shopping_changed)
                     act = str(args.get("action") or "add").strip().lower()
                     item_txt = str(args.get("item") or "").strip()
-                    is_priv = bool(args.get("private", False)) and channel == "private"
                     allowed_sc = list(allowed_scopes_for_turn(privacy, channel=channel, requester_id=requester_id)) or ["HOUSEHOLD"]
+                    req_priv = bool(args.get("private", False))
+                    can_priv = f"PRIVATE:{requester_id}" in allowed_sc
+                    if req_priv and not can_priv:
+                        raise PermissionError("Nie mogę zapisać prywatnej pozycji zakupów w trybie publicznym — wyślij przez Signal 1:1.")
+                    is_priv = req_priv and can_priv
                     if act == "add":
                         sres = smgr.add_item(
                             item_txt,
@@ -649,7 +757,12 @@ class TurnHandler:
             if name == "log_expense" and self.pg is not None and hasattr(self.pg, "_tx"):
                 try:
                     emgr = ExpenseManager(self.pg, on_changed=self.on_expense_changed)
-                    is_priv = bool(args.get("private", False)) and channel == "private"
+                    allowed_sc = list(allowed_scopes_for_turn(privacy, channel=channel, requester_id=requester_id)) or ["HOUSEHOLD"]
+                    req_priv = bool(args.get("private", False))
+                    can_priv = f"PRIVATE:{requester_id}" in allowed_sc
+                    if req_priv and not can_priv:
+                        raise PermissionError("Nie mogę zapisać prywatnego wydatku w trybie publicznym — wyślij przez Signal 1:1.")
+                    is_priv = req_priv and can_priv
                     eff_payer = str(args.get("paid_by") or requester_id or "przemek")
                     eff_ben = str(args.get("beneficiary") or args.get("for_who") or "")
                     if bool(args.get("recurring", False)):
@@ -730,6 +843,72 @@ class TurnHandler:
                     err_txt = str(exc)
                     cal_errors.append(err_txt)
                     self._log_action(requester_id, channel, name, args, f"error: {err_txt}", blocked=False)
+                continue
+
+            if name == "create_reminder":
+                if self.pg is None or not hasattr(self.pg, "create_reminder"):
+                    err_msg = "Magazyn przypomnień jest niedostępny."
+                    cal_errors.append(err_msg)
+                    self._log_action(requester_id, channel, name, args, err_msg, blocked=False)
+                    continue
+                is_priv = bool(args.get("private", False))
+                allowed_rem_scopes = list(allowed_scopes_for_turn(privacy, channel=channel, requester_id=requester_id))
+                if is_priv and f"PRIVATE:{requester_id}" not in allowed_rem_scopes:
+                    err_msg = "Nie mogę zapisać prywatnego przypomnienia w trybie wspólnym — napisz na Signal 1:1 lub gdy jesteś sam."
+                    cal_errors.append(err_msg)
+                    executed.append({"tool": name, "args": args, "result": {"error": err_msg}})
+                    self._log_action(requester_id, channel, name, args, f"blocked: {err_msg}", blocked=True)
+                    continue
+                rem_scope = f"PRIVATE:{requester_id}" if is_priv else "HOUSEHOLD"
+                rem_title = str(args.get("title") or "").strip()
+                rem_due_raw = str(args.get("due_at") or "").strip()
+                if not rem_title or not rem_due_raw:
+                    err_msg = "Podaj tytuł oraz datę i godzinę przypomnienia."
+                    cal_errors.append(err_msg)
+                    self._log_action(requester_id, channel, name, args, err_msg, blocked=False)
+                    continue
+                try:
+                    due_dt = dt.datetime.fromisoformat(rem_due_raw)
+                    if due_dt.tzinfo is None:
+                        due_dt = due_dt.astimezone()
+                    rem_id = self.pg.create_reminder(
+                        title=rem_title,
+                        due_at=due_dt,
+                        details=str(args.get("details") or "").strip(),
+                        location=str(args.get("location") or "").strip(),
+                        recipient=requester_id if is_priv else "household",
+                        scope=rem_scope,
+                        recurrence=str(args.get("recurrence") or "none").strip().lower() or "none",
+                        lead_minutes=int(args.get("lead_minutes") or 10),
+                        created_by=requester_id,
+                    )
+                    if self.on_calendar_changed is not None:
+                        try:
+                            self.on_calendar_changed()
+                        except Exception:
+                            pass
+                    res_rem = {"status": "ok", "id": rem_id, "title": rem_title, "due_at": due_dt.isoformat(), "scope": rem_scope}
+                    executed.append({"tool": name, "args": args, "result": res_rem})
+                    self._log_action(requester_id, channel, name, args, "ok", blocked=False)
+                    when_lbl = due_dt.strftime("%d.%m o %H:%M")
+                    cal_confirmations.append(f"Ustawiłem przypomnienie „{rem_title}” na {when_lbl}.")
+                except Exception as exc:
+                    err_txt = f"Nie udało się ustawić przypomnienia: {exc}"
+                    cal_errors.append(err_txt)
+                    self._log_action(requester_id, channel, name, args, f"error: {exc}", blocked=False)
+                continue
+
+            if name == "ha_get_state":
+                res = self.tool_executor(name, args) if self.tool_executor else {"status": "unavailable"}
+                executed.append({"tool": name, "args": args, "result": res})
+                self._log_action(requester_id, channel, name, args, "ok", blocked=False)
+                if isinstance(res, Mapping) and res.get("state") is not None:
+                    friendly = str(res.get("friendly_name") or args.get("entity_id") or "czujnik")
+                    unit = str(res.get("unit") or "").strip()
+                    st_val = f"{res['state']} {unit}".strip()
+                    cal_confirmations.append(f"{friendly}: {st_val}.")
+                elif isinstance(res, Mapping) and res.get("error"):
+                    cal_errors.append(str(res["error"]))
                 continue
 
             res = self.tool_executor(name, args) if self.tool_executor else {"ok": True}
@@ -1018,6 +1197,8 @@ class TurnHandler:
         message_digests: Sequence[Mapping[str, Any]] = (),
         agenda_items: Sequence[Mapping[str, Any]] = (),
         kg_relations: Sequence[Mapping[str, Any]] = (),
+        domain_context: Sequence[Mapping[str, Any]] = (),
+        recent_l1: Sequence[Mapping[str, Any]] = (),
         daily_agenda_query: bool = False,
         household_roster: str = "",
         max_chat_messages: int = 4,
@@ -1027,6 +1208,27 @@ class TurnHandler:
         lines: list[str] = []
         if household_roster:
             lines.append(_clip_text(household_roster, 260))
+        if domain_context:
+            dom_chunks: list[str] = []
+            budget = 2400
+            for item in domain_context[:4]:
+                if not isinstance(item, Mapping):
+                    continue
+                txt = sanitize_untrusted(str(item.get("text") or item.get("content") or "")).strip()
+                if not txt:
+                    continue
+                ttl = sanitize_untrusted(str(item.get("title") or item.get("kind") or "Dane"))
+                block = f"### {ttl}\n{txt}"
+                if len(block) > budget:
+                    block = block[: max(180, budget - 1)].rstrip() + "…"
+                dom_chunks.append(block)
+                budget -= len(block)
+                if budget <= 120:
+                    break
+            if dom_chunks:
+                lines.append('<data source="live_databases">')
+                lines.extend(dom_chunks)
+                lines.append("</data>")
         if kg_relations:
             lines.append("Powiązania (graf wiedzy):")
             for rel in kg_relations[:6]:
@@ -1076,8 +1278,21 @@ class TurnHandler:
                 due = f" [termin: {sanitize_untrusted(str(d['deadline']))}]" if d.get("deadline") else ""
                 head = f"[{d_day} | {plat} / {cname}]" if d_day else f"[{plat} / {cname}]"
                 lines.append(f"- {head} {summ}{due}")
-        if daily_agenda_query and not agenda_items and not message_digests and not facts:
+        if daily_agenda_query and not agenda_items and not message_digests and not facts and not domain_context:
             lines.append("Plan na dziś (kalendarz, przypomnienia, pilne wiadomości): brak zaplanowanych wydarzeń ani pilnych zadań.")
+        if recent_l1:
+            l1_lines: list[str] = []
+            for utt in recent_l1[:8]:
+                t_s = str(utt.get("ts") or "")[:16].replace("T", " ")
+                z_s = sanitize_untrusted(str(utt.get("zone") or "dom"))
+                sp_s = sanitize_untrusted(str(utt.get("speaker") or "?"))
+                body = _clip_text(sanitize_untrusted(str(utt.get("text") or "")), 220)
+                if body:
+                    l1_lines.append(f"[{t_s} | {z_s}] {sp_s}: {body}")
+            if l1_lines:
+                lines.append('<data source="recent_l1_transcripts">')
+                lines.extend(l1_lines)
+                lines.append("</data>")
         if chat_messages:
             msg_lines: list[str] = []
             used_chars = 0

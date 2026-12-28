@@ -2751,6 +2751,37 @@ class AdminExtensions:
         else:
             lines.append("Brak pilnych spraw z komunikatorów na dziś.")
 
+        due_rec = ov.get("due_recurring") or []
+        if due_rec:
+            overdue = [r for r in due_rec if r.get("status") == "overdue"]
+            near = [r for r in due_rec if r.get("status") != "overdue"]
+            if overdue:
+                lines.append(f"Zaległe rachunki stałe ({len(overdue)}):")
+                for r in overdue[:3]:
+                    amt = (
+                        f"{float(r['amount']):.2f} {r.get('currency') or 'PLN'}"
+                        if r.get("amount") is not None
+                        else "kwota zmienna — podaj kwotę"
+                    )
+                    lines.append(f"• {r.get('title')} ({amt}, termin {r.get('next_due_date')}).")
+            if near:
+                lines.append(f"Nadchodzące rachunki stałe ({len(near)}):")
+                for r in near[:3]:
+                    amt = (
+                        f"{float(r['amount']):.2f} {r.get('currency') or 'PLN'}"
+                        if r.get("amount") is not None
+                        else "kwota zmienna"
+                    )
+                    lines.append(f"• {r.get('title')} ({amt}, termin {r.get('next_due_date')}).")
+
+        urg_shop = ov.get("urgent_shopping") or []
+        if urg_shop:
+            names = ", ".join(
+                f"{it.get('name')}{' (' + str(it.get('quantity')) + ')' if it.get('quantity') else ''}"
+                for it in urg_shop[:5]
+            )
+            lines.append(f"Pilne zakupy ({len(urg_shop)}): {names}.")
+
         # Mention any offline bridge
         try:
             br = self.ctx.bridge_monitor.check_all()
@@ -2767,6 +2798,8 @@ class AdminExtensions:
             "spoken_text": spoken_text,
             "upcoming_count": len(upcoming),
             "digests_count": len(digests),
+            "due_recurring_count": len(due_rec),
+            "urgent_shopping_count": len(urg_shop),
             "generated_at": now.isoformat(),
         }
         if speak:
@@ -4564,24 +4597,30 @@ class AdminExtensions:
                 pass
         recent_activity.sort(key=lambda x: str(x.get("ts") or ""), reverse=True)
 
-        # Upcoming meetings & active action_today tasks (no blocking remote iCal refresh)
+        # Upcoming meetings & active action_today tasks (no blocking remote iCal refresh, skip notifications)
         pro_ov: dict[str, Any] = {}
         try:
-            pro_ov = self.ctx.proactive_overview(force_refresh_calendar=False)
+            try:
+                pro_ov = self.ctx.proactive_overview(force_refresh_calendar=False, include_notifications=False)
+            except TypeError:
+                pro_ov = self.ctx.proactive_overview(force_refresh_calendar=False)
         except Exception:
             pass
 
-        # Bridges health summary
+        # Bridges health summary (20s cached parallel probes)
         bridges_health: dict[str, Any] = {}
         try:
             bridges_health = self.ctx.bridge_monitor.check_all()
         except Exception:
             pass
 
-        # TTS active summary
+        # TTS active summary (zero disk scan!)
         tts_cfg: dict[str, Any] = {}
         try:
-            tts_cfg = self.ctx.get_tts_config()
+            if hasattr(self.ctx, "_effective_global_tts"):
+                tts_cfg = self.ctx._effective_global_tts()
+            elif hasattr(self.ctx, "get_tts_config"):
+                tts_cfg = self.ctx.get_tts_config()
         except Exception:
             pass
 
@@ -4699,6 +4738,46 @@ class AdminExtensions:
                 }
             )
 
+        due_rec = pro_ov.get("due_recurring") or []
+        overdue_rec = [r for r in due_rec if r.get("status") == "overdue"]
+        if overdue_rec:
+            attention.append(
+                {
+                    "severity": "err",
+                    "icon": "💸",
+                    "title": f"Zaległe rachunki stałe: {len(overdue_rec)}",
+                    "detail": ", ".join(str(r.get("title") or "") for r in overdue_rec[:3]),
+                    "tab": "expenses",
+                    "subtab": "recurring",
+                    "action": "Sprawdź",
+                }
+            )
+        elif due_rec:
+            attention.append(
+                {
+                    "severity": "warn",
+                    "icon": "📅",
+                    "title": f"Nadchodzące rachunki stałe: {len(due_rec)}",
+                    "detail": ", ".join(f"{r.get('title')} ({r.get('next_due_date')})" for r in due_rec[:3]),
+                    "tab": "expenses",
+                    "subtab": "recurring",
+                    "action": "Otwórz",
+                }
+            )
+        urg_shop = pro_ov.get("urgent_shopping") or []
+        if urg_shop:
+            attention.append(
+                {
+                    "severity": "blue",
+                    "icon": "🛒",
+                    "title": f"Pilne zakupy na liście: {len(urg_shop)}",
+                    "detail": ", ".join(str(x.get("name") or "") for x in urg_shop[:4]),
+                    "tab": "shopping",
+                    "subtab": "",
+                    "action": "Lista",
+                }
+            )
+
         sidebar_badges = {
             "proactive": len(pro_ov.get("upcoming") or []) + len(pro_ov.get("action_digests") or []),
             "memory": int(inbox_counts["unconfirmed_l3"]),
@@ -4706,10 +4785,15 @@ class AdminExtensions:
             "bridges_down": len(down_bridges),
         }
 
-        # Quick 7-day sentiment mood snapshot for the redesigned Executive Home Dashboard
+        # Ultra-fast 7-day sentiment mood snapshot (~3ms SQL vs 18-query full overview!)
         sentiment_7d: dict[str, Any] = {}
         try:
-            if hasattr(self.ctx, "get_sentiment_overview"):
+            if hasattr(self.ctx.pg, "query_sentiment_quick_summary"):
+                sentiment_7d = self.ctx.pg.query_sentiment_quick_summary(
+                    days=7,
+                    include_vaults=bool(self.ctx.debug_mode),
+                )
+            elif hasattr(self.ctx, "get_sentiment_overview"):
                 sov = self.ctx.get_sentiment_overview(category="all", days=7, view="threads", limit=5)
                 ss = sov.get("summary") or {}
                 ds = sov.get("descriptive_summary") or {}
@@ -4781,6 +4865,8 @@ class AdminExtensions:
                 "policy": pro_ov.get("policy") or {},
                 "upcoming": (pro_ov.get("upcoming") or [])[:6],
                 "action_digests": (pro_ov.get("action_digests") or [])[:6],
+                "urgent_shopping": (pro_ov.get("urgent_shopping") or [])[:6],
+                "due_recurring": (pro_ov.get("due_recurring") or [])[:6],
             },
             "sentiment_7d": sentiment_7d,
             "mcp": mcp_summary,

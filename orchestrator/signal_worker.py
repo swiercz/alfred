@@ -249,6 +249,9 @@ def is_residents_only_signal_group(
     return True
 
 
+_HOUSEHOLD_GROUP_NAME_CACHE: dict[tuple[int, str], tuple[float, str, str]] = {}
+
+
 def resolve_household_signal_group(
     signal_connector: Any,
     *,
@@ -274,6 +277,24 @@ def resolve_household_signal_group(
     env_gid = os.environ.get("ALFRED_SIGNAL_HOUSEHOLD_GROUP_ID", "").strip()
     gm = cfg.get("group_modes") or {}
 
+    explicit_gid = cfg_gid or env_gid
+    explicit_src = "config" if cfg_gid else ("env" if env_gid else "")
+    if explicit_gid and groups is None:
+        cache_key = (id(signal_connector), explicit_gid)
+        cached = _HOUSEHOLD_GROUP_NAME_CACHE.get(cache_key)
+        if cached is not None and (time.monotonic() - cached[0]) < 300.0:
+            return (cached[1], cached[2], explicit_src)
+        cached_name = str(cfg.get("household_group_name") or "").strip()
+        if cfg_gid and cached_name:
+            resolved = (
+                signal_connector.resolve_send_group_id(cfg_gid)
+                if signal_connector is not None and hasattr(signal_connector, "resolve_send_group_id")
+                else encode_signal_api_group_id(cfg_gid)
+            )
+            api_id = resolved or cfg_gid
+            _HOUSEHOLD_GROUP_NAME_CACHE[cache_key] = (time.monotonic(), api_id, cached_name)
+            return (api_id, cached_name, "config")
+
     raw_groups: list[dict[str, Any]] = list(groups) if groups is not None else []
     if not raw_groups and signal_connector is not None and hasattr(signal_connector, "list_groups"):
         try:
@@ -297,9 +318,13 @@ def resolve_household_signal_group(
 
     if cfg_gid:
         api_id, gname = _find_name(cfg_gid)
+        if groups is None:
+            _HOUSEHOLD_GROUP_NAME_CACHE[(id(signal_connector), cfg_gid)] = (time.monotonic(), api_id, gname)
         return (api_id, gname, "config")
     if env_gid:
         api_id, gname = _find_name(env_gid)
+        if groups is None:
+            _HOUSEHOLD_GROUP_NAME_CACHE[(id(signal_connector), env_gid)] = (time.monotonic(), api_id, gname)
         return (api_id, gname, "env")
 
     # Safe auto-detect strictly within residents_only groups
@@ -1199,7 +1224,9 @@ class SignalChatWorker:
             person_registry=reg,
             calendar=self.calendar,
         )
-        now_label = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
+        _pl_days = ("poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela")
+        _now_dt = dt.datetime.now().astimezone()
+        now_label = f"{_pl_days[_now_dt.weekday()]} {_now_dt.strftime('%d.%m.%Y %H:%M')}"
         presence_label = f"{sender.display_name} ({privacy.mode.value} / Signal {'grupa' if is_group else '1:1'})"
         res = self.turn_handler.handle_turn(
             question=question,
@@ -1220,6 +1247,8 @@ class SignalChatWorker:
             kg_relations=bundle.kg_relations,
             daily_agenda_query=bundle.daily_agenda_query,
             household_roster=bundle.household_roster,
+            domain_context=bundle.domain_context,
+            recent_l1=bundle.recent_l1,
             pre_decision=bundle.pre_decision,
             query_embedding=bundle.query_embedding,
         )
@@ -1273,6 +1302,8 @@ class SignalChatWorker:
                         kg_relations=priv_bundle.kg_relations,
                         daily_agenda_query=priv_bundle.daily_agenda_query,
                         household_roster=priv_bundle.household_roster,
+                        domain_context=priv_bundle.domain_context,
+                        recent_l1=priv_bundle.recent_l1,
                         pre_decision=priv_bundle.pre_decision,
                         query_embedding=priv_bundle.query_embedding,
                     )

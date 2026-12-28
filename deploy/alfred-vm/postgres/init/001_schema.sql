@@ -605,3 +605,22 @@ CREATE TABLE IF NOT EXISTS calendar_sources (
 );
 CREATE INDEX IF NOT EXISTS idx_calendar_sources_scope ON calendar_sources (scope, enabled);
 CREATE INDEX IF NOT EXISTS idx_calendar_sources_account ON calendar_sources (account_id);
+
+-- Performance indexes (messages archive, L1/L2/L3, KG, sentiment, kb_jobs, expenses)
+CREATE INDEX IF NOT EXISTS idx_messages_archive_sent_at ON messages_archive (sent_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_archive_scope_sent ON messages_archive (scope, sent_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_archive_sender_person ON messages_archive (sender_person_id, platform) WHERE sender_person_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_memory_l2_zone_updated ON memory_l2 (zone, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_l2_unembedded ON memory_l2 (updated_at DESC) WHERE embedding IS NULL;
+CREATE INDEX IF NOT EXISTS idx_memory_l3_unembedded ON memory_l3 (fact_id) WHERE embedding IS NULL;
+CREATE INDEX IF NOT EXISTS idx_memory_l3_unconfirmed ON memory_l3 (created_at DESC) WHERE confirmed = FALSE;
+CREATE INDEX IF NOT EXISTS idx_memory_l1_ts ON memory_l1 (ts DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_l1_speaker_ts ON memory_l1 (speaker, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_sentiment_records_chat_time ON sentiment_records (chat_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sentiment_records_speaker_time ON sentiment_records (speaker_id, occurred_at DESC) WHERE speaker_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_sentiment_records_src_thread ON sentiment_records (source_kind, source_id) WHERE thread_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_kg_entities_scope ON kg_entities (scope);
+CREATE INDEX IF NOT EXISTS idx_kg_relations_object ON kg_relations (object_name);
+CREATE INDEX IF NOT EXISTS idx_kg_relations_scope ON kg_relations (scope);
+CREATE INDEX IF NOT EXISTS idx_kb_jobs_kind_started ON kb_jobs (kind, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_expenses_paid_by_date ON expenses (paid_by, expense_date DESC);

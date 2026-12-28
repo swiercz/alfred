@@ -389,7 +389,7 @@ class ShoppingListManager:
                     scope, owner_id, category, content, source, confirmed,
                     source_occurred_at, fact_date, fact_date_source, expires_at
                 )
-                VALUES (%s, %s, 'shopping', %s, 'shopping_list', TRUE, NOW(), CURRENT_DATE, 'shopping_list', %s)
+                VALUES (%s, %s, 'shopping', %s, 'shopping_list', TRUE, NOW(), CURRENT_DATE, 'source', %s)
                 RETURNING fact_id
                 """,
                 (scope, owner_id, content, expires),
@@ -817,19 +817,50 @@ class ShoppingListManager:
             "stores": stores,
         }
 
-    def format_for_llm_context(self, *, allowed_scopes: Sequence[str]) -> str:
+    def format_for_llm_context(self, *, allowed_scopes: Sequence[str], query: str = "") -> str:
         res = self.list_items(status="open", allowed_scopes=allowed_scopes, limit=60)
         items = res["items"]
+        q_low = (query or "").lower()
+        store_filter = ""
+        for st_name in res.get("stores") or []:
+            if st_name and st_name.lower() in q_low:
+                store_filter = st_name
+                break
+        lines: list[str] = []
         if not items:
-            return "Lista zakupów jest obecnie pusta."
-        lines = [f"Otwarte pozycje na liście zakupów ({len(items)}):"]
-        for it in items[:40]:
-            qty = f" ({it['quantity']} {it['unit']})".replace(" )", ")").strip() if (it["quantity"] or it["unit"]) else ""
-            qty = f" {qty}" if qty else ""
-            st = f" [{it['store']}]" if it["store"] else ""
-            urg = " [PILNE]" if it["priority"] == "urgent" else ""
-            sc = f" (sejf {it['scope']})" if it["scope"] != "HOUSEHOLD" else ""
-            lines.append(f"- {it['name']}{qty}{st}{urg} — {it['category']}{sc}")
+            lines.append("Lista zakupów jest obecnie pusta (0 otwartych pozycji).")
+        else:
+            shown = [it for it in items if not store_filter or str(it.get("store") or "").lower() == store_filter.lower()]
+            if store_filter and shown:
+                lines.append(f"Otwarte pozycje na liście zakupów dla sklepu {store_filter} ({len(shown)} z {len(items)}):")
+            else:
+                shown = items
+                lines.append(f"Otwarte pozycje na liście zakupów ({len(items)}):")
+            for it in shown[:40]:
+                qty_raw = f"{it['quantity']} {it['unit']}".strip() if (it.get("quantity") or it.get("unit")) else ""
+                qty = f" ({qty_raw})" if qty_raw else ""
+                st = f" [{it['store']}]" if it.get("store") else ""
+                urg = " [PILNE]" if it.get("priority") == "urgent" else ""
+                est = f" (~{format_pln(it['estimated_price'])})" if it.get("estimated_price") else ""
+                note = f" — uwaga: {it['note']}" if it.get("note") else ""
+                sc = f" (sejf {it['scope']})" if it["scope"] != "HOUSEHOLD" else ""
+                lines.append(f"- {it['name']}{qty}{st}{urg}{est} — {it['category']}{note}{sc}")
+        # Include recently bought items (7 days) so Alfred can also answer "co kupiliśmy ostatnio / czy już kupione?"
+        try:
+            bought_res = self.list_items(status="bought", allowed_scopes=allowed_scopes, limit=12)
+            cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).isoformat()
+            recent_bought = [
+                it for it in bought_res["items"]
+                if (it.get("bought_at") or it.get("updated_at") or "") >= cutoff
+            ][:8]
+            if recent_bought:
+                b_txt = ", ".join(
+                    f"{it['name']}" + (f" ({it['quantity']} {it['unit']})" if (it.get("quantity") or it.get("unit")) else "").replace(" )", ")")
+                    for it in recent_bought
+                )
+                lines.append(f"Ostatnio kupione (7 dni): {b_txt}.")
+        except Exception:
+            pass
         return "\n".join(lines)
 
     def format_signal_board(self, *, scope: str = "HOUSEHOLD") -> str:
@@ -963,7 +994,7 @@ class ExpenseManager:
                     scope, owner_id, category, content, source, confirmed,
                     source_occurred_at, fact_date, fact_date_source
                 )
-                VALUES (%s, %s, 'finance', %s, %s, TRUE, %s::date, %s, 'expense_ledger')
+                VALUES (%s, %s, 'finance', %s, %s, TRUE, %s::date, %s, 'source')
                 RETURNING fact_id
                 """,
                 (scope, owner_id, content, f"expense:{source}", expense_date, expense_date),
@@ -1677,7 +1708,9 @@ class ExpenseManager:
                 loops += 1
             rem_days = int(rec.get("remind_days_before") or 0)
             days_until = (due - ref_today).days
-            if rem_days > 0 and 0 <= days_until <= rem_days:
+            # Notify on: (a) overdue unpaid/variable bills up to 14d past due, (b) due today, (c) within remind window
+            should_remind = (-14 <= days_until < 0) or (days_until == 0) or (rem_days > 0 and 0 < days_until <= rem_days)
+            if should_remind:
                 upcoming_reminders.append(
                     {
                         "recurring_id": rec["recurring_id"],
@@ -1688,6 +1721,7 @@ class ExpenseManager:
                         "currency": rec["currency"],
                         "due_date": due.isoformat(),
                         "days_until": days_until,
+                        "status": "overdue" if days_until < 0 else ("due_today" if days_until == 0 else "upcoming"),
                         "scope": rec["scope"],
                         "paid_by": rec["paid_by"],
                         "beneficiary": rec["beneficiary"],
@@ -1879,31 +1913,181 @@ class ExpenseManager:
             "beneficiaries": [{"id": b, "label": beneficiary_label(b)} for b in EXPENSE_BENEFICIARIES],
         }
 
-    def format_for_llm_context(self, *, allowed_scopes: Sequence[str], month: str = "") -> str:
-        an = self.get_analytics(month=month, allowed_scopes=allowed_scopes)
+    @staticmethod
+    def _infer_month_from_query(query: str) -> str:
+        """Resolve Polish month phrases ('zeszły miesiąc', 'w listopadzie', '2026-11') to YYYY-MM or ''."""
+        q = (query or "").strip().lower()
+        if not q:
+            return ""
+        m_iso = re.search(r"\b(20\d{2})-(0[1-9]|1[0-2])\b", q)
+        if m_iso:
+            return f"{m_iso.group(1)}-{m_iso.group(2)}"
+        today = dt.date.today()
+        if re.search(r"\b(zeszł\w*|poprzedni\w*|ubiegł\w*)\s+miesi[aąę]c\w*\b", q):
+            first = today.replace(day=1) - dt.timedelta(days=1)
+            return first.strftime("%Y-%m")
+        pl_months = [
+            (1, r"\bstycz(?:eń|nia|niu|niem)\b"),
+            (2, r"\blut(?:y|ego|ym)\b"),
+            (3, r"\bmar(?:zec|ca|cu|cem)\b"),
+            (4, r"\bkwiet(?:zień|nia|niu|niem)\b"),
+            (5, r"\bmaj(?:a|u|em)?\b"),
+            (6, r"\bczerw(?:iec|ca|cu|cem)\b"),
+            (7, r"\blip(?:iec|ca|cu|cem)\b"),
+            (8, r"\bsierp(?:ień|nia|niu|niem)\b"),
+            (9, r"\bwrześ(?:ień|nia|niu|niem)\b"),
+            (10, r"\bpaździernik(?:a|u|iem)?\b"),
+            (11, r"\blistopad(?:a|zie|em)?\b"),
+            (12, r"\bgrud(?:zień|nia|niu|niem)\b"),
+        ]
+        m_yr = re.search(r"\b(20\d{2})\b", q)
+        for m_num, pat in pl_months:
+            if re.search(pat, q):
+                yr = int(m_yr.group(1)) if m_yr else (today.year if m_num <= today.month else today.year - 1)
+                return f"{yr:04d}-{m_num:02d}"
+        return ""
+
+    def format_for_llm_context(self, *, allowed_scopes: Sequence[str], month: str = "", query: str = "") -> str:
+        eff_month = month or self._infer_month_from_query(query)
+        an = self.get_analytics(month=eff_month, allowed_scopes=allowed_scopes)
         var_note = (
             f" + {an['variable_recurring_count']} ze zmienną kwotą (~{format_pln(an['estimated_variable_monthly_pln'])}/mies.)"
             if an.get("variable_recurring_count")
             else ""
         )
+        mom = ""
+        if an.get("prev_month") and an.get("prev_month_total_pln"):
+            delta = float(an.get("mom_delta_pln") or 0)
+            sign = "+" if delta > 0 else ""
+            mom = f" (vs {an['prev_month']}: {sign}{format_pln(delta)})"
         lines = [
-            f"Wydatki za {an['month']}: łącznie {format_pln(an['total_pln'])} "
+            f"Wydatki za {an['month']}: łącznie {format_pln(an['total_pln'])}{mom} "
             f"(jednorazowe: {format_pln(an['one_off_pln'])}, powtarzalne zaksięgowane: {format_pln(an['recurring_actual_pln'])}, "
             f"liczba wpisów: {an['expenses_count']}).",
             f"Stałe miesięczne zobowiązania (aktywnych reguł: {an['recurring_active_count']}): ok. {format_pln(an['recurring_monthly_commitment_pln'])}/mies.{var_note}.",
         ]
         if an["by_category"]:
             top = ", ".join(f"{c['category']}: {format_pln(c['amount'])} ({c['pct']}%)" for c in an["by_category"][:6])
-            lines.append(f"Główne kategorie: {top}.")
+            lines.append(f"Kategorie: {top}.")
+        if an.get("by_payer"):
+            payers = ", ".join(f"{p['paid_by']}: {format_pln(p['amount'])}" for p in an["by_payer"][:4])
+            lines.append(f"Płatnicy (kto zapłacił): {payers}.")
         if an.get("by_beneficiary"):
             bens = ", ".join(f"{b['label']}: {format_pln(b['amount'])}" for b in an["by_beneficiary"][:5])
             lines.append(f"Podział (dotyczy): {bens}.")
-        if an["upcoming_14d"]:
-            ups = ", ".join(
-                f"{u['title']} {format_pln(u['amount'], u['currency'])} ({u['next_due_date']})"
-                for u in an["upcoming_14d"][:5]
-            )
-            lines.append(f"Najbliższe stałe rachunki (14 dni): {ups}.")
+        st = an.get("settlement") or {}
+        if float(st.get("shared_total_pln") or 0) > 0:
+            t_amt = float(st.get("transfer_amount_pln") or 0)
+            if t_amt > 0 and st.get("transfer_from") and st.get("transfer_to"):
+                lines.append(
+                    f"Rozliczenie wspólne 50/50 ({format_pln(st['shared_total_pln'])}): "
+                    f"Przemek zapłacił {format_pln(st.get('shared_paid_przemek_pln', 0))}, "
+                    f"Marta {format_pln(st.get('shared_paid_marta_pln', 0))} → wyrównanie: {st['transfer_from']} → {st['transfer_to']} {format_pln(t_amt)}."
+                )
+            else:
+                lines.append(f"Rozliczenie wspólne 50/50 ({format_pln(st['shared_total_pln'])}): rozliczone po równo.")
+
+        # Full active recurring schedule (so Alfred knows rent/electricity/preschool/etc. even if due >14d away)
+        try:
+            recs = self.list_recurring(active_only=True, allowed_scopes=allowed_scopes)
+            if recs:
+                rec_parts: list[str] = []
+                for r in recs[:12]:
+                    if r.get("is_variable_amount"):
+                        amt_s = (
+                            f"zmienna (ost. {format_pln(r['last_actual_amount'], r['currency'])})"
+                            if r.get("last_actual_amount") is not None
+                            else "zmienna"
+                        )
+                    else:
+                        amt_s = format_pln(r["amount"], r["currency"])
+                    paid_tag = " [opłacone]" if r.get("paid_this_month") else ""
+                    rec_parts.append(f"{r['title']}: {amt_s}, termin {r.get('next_due_date') or '?'}{paid_tag}")
+                lines.append("Wydatki powtarzalne i rachunki: " + "; ".join(rec_parts) + ".")
+        except Exception:
+            pass
+
+        # Targeted receipt line-item / merchant search using query tokens ("mleko", "banany", "Lidl", "prąd")
+        q_clean = (query or "").strip()
+        if q_clean:
+            stop = {
+                "ile", "za", "na", "w", "we", "z", "ze", "do", "od", "po", "czy", "kto", "co", "jak", "kiedy",
+                "wydaliśmy", "wydalismy", "wydałem", "wydalem", "wydała", "wydala", "zapłaciliśmy", "zaplacilismy",
+                "kupiliśmy", "kupilismy", "kupiłem", "kupilem", "kupiła", "kupila", "kosztuje", "kosztował", "kosztowało",
+                "paragon", "paragony", "paragonie", "paragonu", "paragonów", "wydatek", "wydatki", "wydatków",
+                "rachunek", "rachunki", "rachunków", "budżet", "miesiąc", "miesiącu", "zeszłym", "tym", "ostatnio",
+                "ostatni", "ostatnie", "nasz", "nasze", "moje", "marta", "martą", "przemek", "przemkiem", "romek",
+                "rozliczenie", "płacimy", "placimy", "stałe", "opłaty", "sztuk", "kilogramów", "kilo",
+            }
+            tokens = [t for t in re.findall(r"[0-9a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,}", q_clean.lower()) if t not in stop]
+            stems = []
+            for tok in tokens[:5]:
+                stems.append(tok[:5] if len(tok) >= 6 else tok)
+            if stems:
+                try:
+                    recent_all = self.list_expenses(allowed_scopes=allowed_scopes, limit=120)
+                    matched_lines: list[str] = []
+                    matched_total = 0.0
+                    matched_qty_by_unit: dict[str, float] = {}
+                    for ex in recent_all:
+                        ex_date = ex.get("expense_date") or "?"
+                        ex_shop = ex.get("merchant") or ex.get("title") or "Wydatek"
+                        cur = ex.get("currency") or "PLN"
+                        ex_items = ex.get("items") or []
+                        item_hit = False
+                        for it in ex_items:
+                            if not isinstance(it, dict):
+                                continue
+                            nm = str(it.get("name") or it.get("raw_name") or "")
+                            hay_it = f"{nm} {ex_shop}".lower()
+                            if any(s in hay_it for s in stems):
+                                item_hit = True
+                                q_disp = it.get("quantity_display") or ""
+                                amt_v = it.get("amount") if it.get("amount") is not None else it.get("price")
+                                amt_s = format_pln(amt_v, cur) if amt_v is not None else "?"
+                                matched_lines.append(f"- [{ex_date} | {ex_shop}] {nm}: {q_disp or '1 szt.'} — {amt_s}")
+                                if amt_v is not None:
+                                    matched_total += float(amt_v)
+                                q_num = it.get("quantity")
+                                u_lbl = str(it.get("unit") or "szt.")
+                                if isinstance(q_num, (int, float)):
+                                    matched_qty_by_unit[u_lbl] = matched_qty_by_unit.get(u_lbl, 0.0) + float(q_num)
+                        if not item_hit:
+                            hay_ex = f"{ex.get('title') or ''} {ex.get('merchant') or ''} {ex.get('category') or ''} {ex.get('notes') or ''}".lower()
+                            if any(s in hay_ex for s in stems):
+                                matched_lines.append(
+                                    f"- [{ex_date} | {ex_shop}] {ex.get('title')} — {format_pln(ex.get('amount'), cur)} ({ex.get('paid_by')}→{ex.get('beneficiary_label')})"
+                                )
+                                matched_total += float(ex.get("amount") or 0)
+                        if len(matched_lines) >= 12:
+                            break
+                    if matched_lines:
+                        qty_sum_parts = []
+                        for u_lbl, q_tot in matched_qty_by_unit.items():
+                            q_s = str(int(round(q_tot))) if abs(q_tot - round(q_tot)) <= 1e-6 else f"{q_tot:.3f}".rstrip("0").rstrip(".").replace(".", ",")
+                            qty_sum_parts.append(f"{q_s} {u_lbl}")
+                        qty_sum_s = f", łącznie ilość: {', '.join(qty_sum_parts)}" if qty_sum_parts else ""
+                        lines.append(
+                            f"Dopasowane pozycje z paragonów i wydatków (suma: {format_pln(matched_total)}{qty_sum_s}):"
+                        )
+                        lines.extend(matched_lines[:10])
+                except Exception:
+                    pass
+
+        # Recent individual expenses for general month/spending overview
+        try:
+            rec_exps = self.list_expenses(month=an["month"], allowed_scopes=allowed_scopes, limit=8)
+            if rec_exps:
+                exp_s = "; ".join(
+                    f"{e.get('expense_date', '')[5:]} {e['title']} {format_pln(e['amount'], e['currency'])} ({e['paid_by']}→{e['beneficiary_label']}"
+                    + (f", {len(e['items'])} poz." if e.get("items") else "")
+                    + ")"
+                    for e in rec_exps[:6]
+                )
+                lines.append(f"Ostatnie wydatki w {an['month']}: {exp_s}.")
+        except Exception:
+            pass
+
         return "\n".join(lines)
 
     def format_signal_board(self, *, month: str = "", scope: str = "HOUSEHOLD") -> str:

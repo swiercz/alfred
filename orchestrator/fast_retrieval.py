@@ -57,15 +57,38 @@ _DETAIL_ELABORATION_RE = re.compile(
 )
 
 _SHOPPING_READ_RE = re.compile(
-    r"\b(list[aęy]\s+zakup[óo]w|co\s+(?:mamy\s+)?kupi[ćc]|na\s+li[śs]cie\s+zakup|zakupy\s+do\s+zrobienia|czego\s+brakuje)\b",
+    r"\b(list[aęy]\s+zakup\w*|co\s+(?:mam|mamy|jest)?\s*(?:do\s+)?kupi[ćc]|na\s+li[śs]cie\s+zakup\w*|zakupy\s+do\s+zrobienia|czego\s+brakuje|piln\w*\s+zakup\w*|czy\s+(?:mam|mamy)\s+\w+\s+na\s+li[śs]cie)\b",
     re.IGNORECASE,
 )
 _EXPENSE_READ_RE = re.compile(
-    r"\b(wydat(?:ek|ki|k[óo]w)|ile\s+wydali[śs]my|ile\s+kosztuj\w*|bud[żz]et\w*|sta[łl]e\s+op[łl]at\w*|rachunk(?:i|[óo]w)|subskrypcj\w*|paragon\w*)\b",
+    r"\b("
+    r"wydat(?:ek|ki|k[óo]w)|ile\s+(?:wydali[śs]my|wyda[łl](?:em|am|a)?|zap[łl]ac\w*|kosztuj\w*|wynosi\w*|posz[łl]o)|"
+    r"kto\s+ile\s+(?:wyda[łl]|zap[łl]aci[łl])|rozliczeni\w*|po\s+po[łl]owie|50\s*/\s*50|win(?:ien|na|ny)|"
+    r"bud[żz]et\w*|sta[łl]e\s+op[łl]at\w*|rachun(?:ek|ki|k[óo]w)|faktur\w*|subskrypcj\w*|abonament\w*|paragon\w*|"
+    r"czynsz\w*|kiedy\s+p[łl]acimy|ile\s+(?:sztuk|kilo|kg|banan\w*|mlek\w*)\s+kupil\w*"
+    r")\b",
     re.IGNORECASE,
 )
 _LEDGER_ACTION_RE = re.compile(
-    r"\b(dodaj|dopisz|wpisz|zanotuj|zapisz|skre[śs]l|odhacz|usu[ńn]|kupili[śs]my)\b.*\b(list[aęy]\s+zakup|zakup|wydatek|wydatki|rachunek|op[łl]at[ęe]|paragon)\b",
+    r"(?:"
+    r"\b(dodaj|dopisz|wpisz|zanotuj|zapisz|skre[śs]l|odhacz|usu[ńn]|kupili[śs]my|kupi[łl](?:em|am|a))\b.{0,50}\b(list[aęy]\s+zakup|zakup\w*|wydatek|wydatki|rachunek|op[łl]at[ęe]|paragon\w*)\b"
+    r"|\b(wyda[łl](?:em|am|a)|zap[łl]aci[łl](?:em|am|a))\s+\d+"
+    r"|\b(sko[ńn]czy[łl][ao]?\s+si[ęe]|brakuje)\s+\w+"
+    r"|\b(odhacz|skre[śs]l)\s+\w+"
+    r"|\b(przypomnij\s+mi|ustaw\s+przypomnieni\w*|dodaj\s+przypomnieni\w*)\b"
+    r")",
+    re.IGNORECASE,
+)
+_CONTACT_QUERY_RE = re.compile(
+    r"\b(numer\s+(?:telefonu|tel\.?|do)|jaki\s+(?:ma\s+)?numer|telefon\s+do|kontakt\s+do|kim\s+jest|kto\s+to\s+jest)\b",
+    re.IGNORECASE,
+)
+_SENTIMENT_QUERY_RE = re.compile(
+    r"\b(atmosfer[aęy]|nastr[óo]j\w*|sentyment\w*|napi[ęe](?:ci[ae]|t[aey])|k[łl][óo]tni\w*|jak\s+si[ęe]\s+dogadujemy|relacj[ae]\s+w\s+domu)\b",
+    re.IGNORECASE,
+)
+_RECENT_L1_CUE_RE = re.compile(
+    r"\b(przed\s+chwil[aą]|chwil[ęe]\s+temu|w[łl]a[śs]nie\s+(?:m[óo]wi[łl]|powiedzia[łl])|co\s+(?:teraz|przed\s+chwil[aą]|dzisiaj)\s+(?:m[óo]wi[łl]|rozmawiali[śs]my|ustalili[śs]my))\b",
     re.IGNORECASE,
 )
 
@@ -101,9 +124,11 @@ class RetrievalBundle:
     past_l2_decision: PastRecallDecision = field(default_factory=lambda: PastRecallDecision(False, 0.0, "skipped"))
     historical_l2: list[dict[str, Any]] = field(default_factory=list)
 
-    # T4: Raw L1 / Chat Archive + Digests
+    # T4: Raw L1 / Chat Archive + Digests + Structured Live Domain Context
     chat_messages: list[dict[str, Any]] = field(default_factory=list)
     message_digests: list[dict[str, Any]] = field(default_factory=list)
+    recent_l1: list[dict[str, Any]] = field(default_factory=list)
+    domain_context: list[dict[str, Any]] = field(default_factory=list)
 
     # Escalation & Cache Telemetry
     max_tier_reached: str = "T0"
@@ -209,14 +234,18 @@ class FastMemoryRetriever:
             )
 
         is_agenda = is_daily_agenda_query(q)
-        is_shopping_read = bool(_SHOPPING_READ_RE.search(q)) and not bool(_LEDGER_ACTION_RE.search(q))
-        is_expense_read = bool(_EXPENSE_READ_RE.search(q)) and not bool(_LEDGER_ACTION_RE.search(q))
+        is_ledger_action = bool(_LEDGER_ACTION_RE.search(q))
+        is_shopping_read = bool(_SHOPPING_READ_RE.search(q)) and not is_ledger_action
+        is_expense_read = bool(_EXPENSE_READ_RE.search(q)) and not is_ledger_action
+        is_contact_query = bool(_CONTACT_QUERY_RE.search(q))
+        is_sentiment_query = bool(_SENTIMENT_QUERY_RE.search(q))
         explicit_chat = has_explicit_chat_cue(q)
         explicit_verbatim = bool(_VERBATIM_QUOTE_RE.search(q))
+        wants_recent_l1 = bool(_RECENT_L1_CUE_RE.search(q))
 
-        if _LEDGER_ACTION_RE.search(q):
+        if is_ledger_action:
             t_rt0 = time.perf_counter()
-            ha_dec = RouteDecision(RouteTarget.LOCAL_HA, "shopping/expense ledger action", needs_house_context=False, allow_cloud=False)
+            ha_dec = RouteDecision(RouteTarget.LOCAL_HA, "shopping/expense/reminder action", needs_house_context=False, allow_cloud=False)
             timings["router_ms"] = round((time.perf_counter() - t_rt0) * 1000, 2)
             return RetrievalBundle(
                 pre_decision=ha_dec,
@@ -228,7 +257,17 @@ class FastMemoryRetriever:
                 timings_ms=timings,
             )
 
-        if not is_agenda and not is_shopping_read and not is_expense_read and not explicit_chat and not explicit_verbatim and not _PAST_RECALL_LEXICAL_RE.search(q):
+        if (
+            not is_agenda
+            and not is_shopping_read
+            and not is_expense_read
+            and not is_contact_query
+            and not is_sentiment_query
+            and not explicit_chat
+            and not explicit_verbatim
+            and not wants_recent_l1
+            and not _PAST_RECALL_LEXICAL_RE.search(q)
+        ):
             t_rt0 = time.perf_counter()
             if _HARD_LOCAL_HA_RE.search(q):
                 ha_dec = RouteDecision(RouteTarget.LOCAL_HA, "hard HA safety rule", needs_house_context=False, allow_cloud=False)
@@ -320,21 +359,21 @@ class FastMemoryRetriever:
         timings["router_ms"] = round((time.perf_counter() - t_rt0) * 1000, 2)
 
         if pre_decision.target == RouteTarget.LOCAL_HA:
-            # Structural KG guard: never drop matched non-core KG memory (e.g. "czyszczenie rynien i naprawy")
-            # on a low-confidence semantic LOCAL_HA guess that lacks an explicit HA control verb!
-            non_core_kg = [
-                e for e in kg_match.entities if _fold_pl(str(e.get("name") or "")) not in _CORE_HOUSEHOLD_NAMES
-            ]
+            # Structural domain/agenda guard: never drop explicit agenda, shopping/expense/contact/sentiment reads
+            # or matched non-core KG memory into T0_FAST_HA!
             has_ha_verb = bool(_FAST_NON_PAST_HA_RE.search(q) or _HARD_LOCAL_HA_RE.search(q))
-            if non_core_kg and not has_ha_verb and pre_decision.confidence < 0.72:
-                ent_label = str(non_core_kg[0].get("name") or "")
-                use_local = kg_match.has_private or privacy.private_mode or not cloud_available
+            if (is_agenda or is_shopping_read or is_expense_read or is_contact_query or is_sentiment_query) and not has_ha_verb:
+                use_local = (
+                    is_expense_read
+                    or is_contact_query
+                    or is_sentiment_query
+                    or kg_match.has_private
+                    or privacy.private_mode
+                    or not cloud_available
+                )
                 pre_decision = RouteDecision(
                     target=RouteTarget.LOCAL_PRIVATE if use_local else RouteTarget.GEMINI_WITH_CONTEXT,
-                    reason=(
-                        f"kg_override_low_conf_ha (entity={ent_label!r}, "
-                        f"ha_conf={pre_decision.confidence:.2f})"
-                    ),
+                    reason="domain_or_agenda_override_ha",
                     needs_house_context=True,
                     allow_cloud=not use_local,
                     confidence=pre_decision.confidence,
@@ -342,16 +381,35 @@ class FastMemoryRetriever:
                     needs_background_label=True,
                 )
             else:
-                return RetrievalBundle(
-                    pre_decision=pre_decision,
-                    query_embedding=q_emb,
-                    allowed_scopes=allowed_scopes,
-                    max_tier_reached="T0_FAST_HA",
-                    stopped_early=True,
-                    stop_reason="semantic_ha_bypass",
-                    cache_hits=cache_hits,
-                    timings_ms=timings,
-                )
+                non_core_kg = [
+                    e for e in kg_match.entities if _fold_pl(str(e.get("name") or "")) not in _CORE_HOUSEHOLD_NAMES
+                ]
+                if non_core_kg and not has_ha_verb and pre_decision.confidence < 0.72:
+                    ent_label = str(non_core_kg[0].get("name") or "")
+                    use_local = kg_match.has_private or privacy.private_mode or not cloud_available
+                    pre_decision = RouteDecision(
+                        target=RouteTarget.LOCAL_PRIVATE if use_local else RouteTarget.GEMINI_WITH_CONTEXT,
+                        reason=(
+                            f"kg_override_low_conf_ha (entity={ent_label!r}, "
+                            f"ha_conf={pre_decision.confidence:.2f})"
+                        ),
+                        needs_house_context=True,
+                        allow_cloud=not use_local,
+                        confidence=pre_decision.confidence,
+                        probabilities=pre_decision.probabilities,
+                        needs_background_label=True,
+                    )
+                else:
+                    return RetrievalBundle(
+                        pre_decision=pre_decision,
+                        query_embedding=q_emb,
+                        allowed_scopes=allowed_scopes,
+                        max_tier_reached="T0_FAST_HA",
+                        stopped_early=True,
+                        stop_reason="semantic_ha_bypass",
+                        cache_hits=cache_hits,
+                        timings_ms=timings,
+                    )
 
         t_gate0 = time.perf_counter()
         past_l2_dec = needs_past_l2(q, query_embedding=q_emb)
@@ -421,50 +479,139 @@ class FastMemoryRetriever:
         ):
             household_roster = person_registry.public_household_roster()
 
-        # Inject structured Shopping List / Expense Ledger context directly when asked (strictly scope-filtered!)
+        # Inject structured Live Database Context (Shopping, Expenses/Receipts, Persons/Contacts, Sentiment)
+        # Stored in dedicated `domain_context` so it is NEVER dropped via `raw_l3` nor clipped at 260 chars!
+        domain_context: list[dict[str, Any]] = []
+        has_priv_scope = any(s.startswith("PRIVATE:") for s in allowed_scopes)
         if allowed_scopes and self.pg is not None and hasattr(self.pg, "_tx"):
             if is_shopping_read:
                 try:
-                    shop_txt = ShoppingListManager(self.pg).format_for_llm_context(allowed_scopes=allowed_scopes)
-                    has_priv_scope = any(s.startswith("PRIVATE:") for s in allowed_scopes)
-                    syn_scope = f"PRIVATE:{requester_id}" if (has_priv_scope and channel == "private") else "HOUSEHOLD"
-                    syn_fact = L3Fact(
-                        fact_id=0,
-                        scope=syn_scope,
-                        owner_id=requester_id,
-                        category="shopping",
-                        content=shop_txt,
+                    shop_txt = ShoppingListManager(self.pg).format_for_llm_context(allowed_scopes=allowed_scopes, query=q)
+                    syn_scope = f"PRIVATE:{requester_id}" if has_priv_scope else "HOUSEHOLD"
+                    domain_context.append(
+                        {
+                            "kind": "shopping_list",
+                            "title": "Lista zakupów",
+                            "scope": syn_scope,
+                            "category": "shopping",
+                            "strict_local": syn_scope.startswith("PRIVATE:"),
+                            "text": shop_txt,
+                        }
                     )
-                    eff_allowed = [syn_fact, *eff_allowed]
                     if syn_scope.startswith("PRIVATE:"):
                         vault_used = True
                 except Exception as exc:
                     log.debug("Shopping context injection skipped: %s", exc)
             if is_expense_read:
                 try:
-                    exp_txt = ExpenseManager(self.pg).format_for_llm_context(allowed_scopes=allowed_scopes)
-                    has_priv_scope = any(s.startswith("PRIVATE:") for s in allowed_scopes)
-                    syn_scope = f"PRIVATE:{requester_id}" if (has_priv_scope and channel == "private") else "HOUSEHOLD"
-                    syn_fact = L3Fact(
-                        fact_id=0,
-                        scope=syn_scope,
-                        owner_id=requester_id,
-                        category="finance",
-                        content=exp_txt,
+                    exp_txt = ExpenseManager(self.pg).format_for_llm_context(allowed_scopes=allowed_scopes, query=q)
+                    syn_scope = f"PRIVATE:{requester_id}" if has_priv_scope else "HOUSEHOLD"
+                    domain_context.append(
+                        {
+                            "kind": "expenses_ledger",
+                            "title": "Wydatki, rachunki i paragony",
+                            "scope": syn_scope,
+                            "category": "finance",
+                            "strict_local": True,
+                            "text": exp_txt,
+                        }
                     )
-                    eff_allowed = [syn_fact, *eff_allowed]
                     if syn_scope.startswith("PRIVATE:"):
                         vault_used = True
                 except Exception as exc:
                     log.debug("Expense context injection skipped: %s", exc)
+            if is_sentiment_query and hasattr(self.pg, "query_sentiment_quick_summary"):
+                try:
+                    q_days = 30 if re.search(r"\b(miesiąc|miesiącu|ostatnich\s+30)\b", q, re.IGNORECASE) else 7
+                    s_sum = self.pg.query_sentiment_quick_summary(days=q_days, include_vaults=has_priv_scope)
+                    s_lines = [
+                        f"Analiza nastroju i atmosfery z ostatnich {s_sum['days']} dni: ton {s_sum['overall_tone']} "
+                        f"(średni wynik: {s_sum['avg_score']:+.2f}, wątki: {s_sum['threads_total']}, wiadomości/wypowiedzi: {s_sum['messages_total']}).",
+                        f"Rozkład wątków: pozytywne {s_sum['positive_cnt']} ({s_sum['positive_pct']}%), "
+                        f"neutralne {s_sum['neutral_cnt']}, napięte/negatywne {s_sum['negative_cnt']} ({s_sum['negative_pct']}%).",
+                    ]
+                    if s_sum.get("trend_delta") is not None:
+                        td = float(s_sum["trend_delta"])
+                        s_lines.append(f"Trend względem poprzedniego okresu: {td:+.2f}.")
+                    domain_context.append(
+                        {
+                            "kind": "sentiment_summary",
+                            "title": "Analiza sentymentu i atmosfery",
+                            "scope": f"PRIVATE:{requester_id}" if has_priv_scope else "HOUSEHOLD",
+                            "category": "sentiment",
+                            "strict_local": True,
+                            "text": "\n".join(s_lines),
+                        }
+                    )
+                except Exception as exc:
+                    log.debug("Sentiment context injection skipped: %s", exc)
 
-        # Pure GEMINI_GENERAL fast-stop: if 0 KG hits, 0 L3 hits, not agenda, not explicit chat -> ZERO PG queries!
+        # Local-only Persons / Contacts directory lookup (phones, aliases, relations, notes — NEVER sent to cloud!)
+        mentioned_person_ids: list[str] = []
+        if allowed_scopes:
+            eff_reg = person_registry
+            if is_contact_query and self.pg is not None and hasattr(self.pg, "load_persons"):
+                try:
+                    db_reg = self.pg.load_persons()
+                    if db_reg is not None and (hasattr(db_reg, "all") and db_reg.all()):
+                        eff_reg = db_reg
+                except Exception:
+                    pass
+            if eff_reg is not None:
+                q_fold = _fold_pl(q)
+                matched_profiles = []
+                try:
+                    if hasattr(eff_reg, "all"):
+                        all_profiles = list(eff_reg.all())
+                    elif hasattr(eff_reg, "all_profiles"):
+                        all_profiles = list(eff_reg.all_profiles())
+                    else:
+                        all_profiles = []
+                except Exception:
+                    all_profiles = []
+                for prof in all_profiles:
+                    cands = [
+                        str(getattr(prof, "display_name", "") or ""),
+                        str(getattr(prof, "person_id", "") or ""),
+                        str(getattr(prof, "relation", "") or ""),
+                        *list(getattr(prof, "aliases", ()) or ()),
+                        *list(getattr(prof, "name_forms", ()) or ()),
+                    ]
+                    if any(c and len(c) >= 3 and re.search(rf"(?<![a-z0-9]){re.escape(_fold_pl(c))}(?![a-z0-9])", q_fold) for c in cands):
+                        matched_profiles.append(prof)
+                        pid = str(getattr(prof, "person_id", "") or "").strip().lower()
+                        if pid and pid not in mentioned_person_ids:
+                            mentioned_person_ids.append(pid)
+                if is_contact_query or (matched_profiles and any(p.person_id not in ("przemek", "marta", "romek") for p in matched_profiles)):
+                    target_profs = matched_profiles if matched_profiles else all_profiles[:12]
+                    c_lines: list[str] = []
+                    for p in target_profs[:10]:
+                        phones = list(dict.fromkeys([x for x in [getattr(p, "phone_number", None), *(getattr(p, "phone_numbers", ()) or ())] if x]))
+                        ph_s = f" | tel: {', '.join(phones)}" if phones else ""
+                        al_s = f" | aliasy: {', '.join(list(p.aliases)[:4])}" if getattr(p, "aliases", None) else ""
+                        nt_s = f" | notatka: {p.notes}" if getattr(p, "notes", None) else ""
+                        c_lines.append(f"- {p.display_name} ({p.relation or p.person_id}){ph_s}{al_s}{nt_s}")
+                    if c_lines:
+                        domain_context.append(
+                            {
+                                "kind": "persons_directory",
+                                "title": "Katalog osób i kontaktów",
+                                "scope": "HOUSEHOLD",
+                                "category": "contacts",
+                                "strict_local": True,
+                                "text": "\n".join(c_lines),
+                            }
+                        )
+
+        # Pure GEMINI_GENERAL fast-stop: if 0 KG hits, 0 L3 hits, 0 domain context, not agenda, not explicit chat -> ZERO PG queries!
         if (
             pre_decision.target == RouteTarget.GEMINI_GENERAL
             and not kg_match.entities
             and not eff_allowed
+            and not domain_context
             and not is_agenda
             and not explicit_chat
+            and not wants_recent_l1
         ):
             return RetrievalBundle(
                 pre_decision=pre_decision,
@@ -526,20 +673,23 @@ class FastMemoryRetriever:
                 active_l2_sid = active_l2_session_provider(zone) if active_l2_session_provider is not None else None
             elif self.pg is not None and hasattr(self.pg, "recent_l2_summaries"):
                 try:
-                    recent_l2 = [
+                    all_recent = [
                         s
-                        for s in self.pg.recent_l2_summaries(hours=6, limit=6)
-                        if s.get("zone") == zone and str(s.get("scope") or "HOUSEHOLD") in allowed_scopes
+                        for s in self.pg.recent_l2_summaries(hours=6, limit=8)
+                        if str(s.get("scope") or "HOUSEHOLD") in allowed_scopes
                     ]
-                    if recent_l2:
-                        l2_summary = str(recent_l2[-1].get("summary") or "")
-                        active_l2_sid = str(recent_l2[-1].get("session_id") or "") or None
-                        self.cache.set_active_l2(
-                            zone=zone,
-                            session_id=active_l2_sid,
-                            summary=l2_summary,
-                            scope=str(recent_l2[-1].get("scope") or "HOUSEHOLD"),
-                        )
+                    same_zone = [s for s in all_recent if s.get("zone") == zone]
+                    chosen = same_zone[-1] if same_zone else (all_recent[-1] if (all_recent and zone == "signal") else None)
+                    if chosen:
+                        l2_summary = str(chosen.get("summary") or "")
+                        active_l2_sid = str(chosen.get("session_id") or "") or None
+                        if same_zone:
+                            self.cache.set_active_l2(
+                                zone=zone,
+                                session_id=active_l2_sid,
+                                summary=l2_summary,
+                                scope=str(chosen.get("scope") or "HOUSEHOLD"),
+                            )
                 except Exception as exc:
                     log.debug("FastMemoryRetriever active L2 fetch failed: %s", exc)
 
@@ -607,10 +757,11 @@ class FastMemoryRetriever:
 
         # ------------------------------------------------------------------
         # T4: Progressive Escalation to Raw L1 / `messages_archive` (Deepest Layer!)
-        #     ONLY when explicit chat cue / verbatim request OR T1+T2+T3 found NOTHING on topical LOCAL_PRIVATE!
+        #     ONLY when explicit chat cue / verbatim / recent L1 request OR T1+T2+T3 found NOTHING!
         # ------------------------------------------------------------------
         chat_messages: list[dict[str, Any]] = []
-        upper_has_answer = bool(kg_match.relations or eff_allowed or historical_l2 or agenda_items)
+        recent_l1: list[dict[str, Any]] = []
+        upper_has_answer = bool(kg_match.relations or eff_allowed or domain_context or historical_l2 or agenda_items)
         want_archive_gate = needs_chat_archive_lookup(
             q,
             route=pre_decision.target,
@@ -622,34 +773,64 @@ class FastMemoryRetriever:
             or explicit_verbatim
             or (want_archive_gate and not upper_has_answer)
         )
+        need_t4_l1 = bool(allowed_scopes) and (
+            wants_recent_l1
+            or explicit_verbatim
+            or (explicit_past_lex and not historical_l2 and not chat_messages)
+        )
 
-        if need_t4_archive and self.pg is not None:
+        if (need_t4_archive or need_t4_l1) and self.pg is not None:
             t_ar0 = time.perf_counter()
             max_tier = "T4_ARCHIVE"
             stopped_early = False
-            stop_reason = "explicit_chat_or_verbatim" if (explicit_chat or explicit_verbatim) else "escalated_no_upper_hits"
+            stop_reason = "explicit_chat_or_verbatim" if (explicit_chat or explicit_verbatim or wants_recent_l1) else "escalated_no_upper_hits"
 
-            # L2-guided indexed drill-down first if we escalated through specific L2 sessions (and not a broader chat search)
-            hit_l2_ids = [str(h["session_id"]) for h in historical_l2 if h.get("session_id")]
-            if not hit_l2_ids and kg_match.l2_ids:
-                hit_l2_ids = list(kg_match.l2_ids)
-            if hit_l2_ids and explicit_verbatim and not explicit_chat and hasattr(self.pg, "fetch_messages_by_l2_sessions"):
+            if need_t4_archive:
+                # L2-guided indexed drill-down first if we escalated through specific L2 sessions (and not a broader chat search)
+                hit_l2_ids = [str(h["session_id"]) for h in historical_l2 if h.get("session_id")]
+                if not hit_l2_ids and kg_match.l2_ids:
+                    hit_l2_ids = list(kg_match.l2_ids)
+                if hit_l2_ids and explicit_verbatim and not explicit_chat and hasattr(self.pg, "fetch_messages_by_l2_sessions"):
+                    try:
+                        chat_messages = self.pg.fetch_messages_by_l2_sessions(
+                            hit_l2_ids, allowed_scopes=allowed_scopes, limit=4
+                        )
+                    except Exception:
+                        chat_messages = []
+                if not chat_messages and hasattr(self.pg, "search_messages_archive"):
+                    try:
+                        try:
+                            chat_messages = self.pg.search_messages_archive(
+                                q,
+                                limit=4,
+                                allowed_scopes=allowed_scopes,
+                                sender_person_ids=mentioned_person_ids or None,
+                            )
+                        except TypeError:
+                            chat_messages = self.pg.search_messages_archive(q, limit=4, allowed_scopes=allowed_scopes)
+                    except Exception as exc:
+                        log.debug("FastMemoryRetriever archive search failed: %s", exc)
+                if explicit_chat and not message_digests and hasattr(self.pg, "recent_message_digests"):
+                    try:
+                        message_digests = self.pg.recent_message_digests(limit=5, days=14, allowed_scopes=allowed_scopes)
+                    except Exception:
+                        message_digests = []
+
+            if need_t4_l1:
                 try:
-                    chat_messages = self.pg.fetch_messages_by_l2_sessions(
-                        hit_l2_ids, allowed_scopes=allowed_scopes, limit=4
-                    )
-                except Exception:
-                    chat_messages = []
-            if not chat_messages and hasattr(self.pg, "search_messages_archive"):
-                try:
-                    chat_messages = self.pg.search_messages_archive(q, limit=4, allowed_scopes=allowed_scopes)
+                    if wants_recent_l1 and hasattr(self.pg, "fetch_recent_uncompressed_l1"):
+                        recent_l1 = self.pg.fetch_recent_uncompressed_l1(minutes=120, limit=8, allowed_scopes=allowed_scopes)
+                    elif hasattr(self.pg, "search_memory_l1"):
+                        recent_l1 = self.pg.search_memory_l1(
+                            q,
+                            days=14,
+                            limit=6,
+                            allowed_scopes=allowed_scopes,
+                            speakers=mentioned_person_ids or None,
+                        )
                 except Exception as exc:
-                    log.debug("FastMemoryRetriever archive search failed: %s", exc)
-            if explicit_chat and not message_digests and hasattr(self.pg, "recent_message_digests"):
-                try:
-                    message_digests = self.pg.recent_message_digests(limit=5, days=14, allowed_scopes=allowed_scopes)
-                except Exception:
-                    message_digests = []
+                    log.debug("FastMemoryRetriever L1 search failed: %s", exc)
+
             timings["archive_ms"] = round((time.perf_counter() - t_ar0) * 1000, 2)
 
         timings["context_fetch_ms"] = round((time.perf_counter() - t_ctx0) * 1000, 2)
@@ -677,6 +858,8 @@ class FastMemoryRetriever:
             historical_l2=historical_l2,
             chat_messages=chat_messages,
             message_digests=message_digests,
+            recent_l1=recent_l1,
+            domain_context=domain_context,
             max_tier_reached=max_tier,
             stopped_early=stopped_early,
             stop_reason=stop_reason,

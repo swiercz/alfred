@@ -1585,7 +1585,9 @@ class CalendarConnector:
 
         all_events: list[CalendarEvent] = []
         seen_ics_urls: set[str] = set()
+        fetch_timeout = min(float(self.timeout), 8.0)
 
+        db_jobs: list[dict[str, Any]] = []
         # 1. Database-managed calendars (Google Calendar API R/W + R/O AND ICS feeds)
         for src in self.list_db_sources(enabled_only=True, include_vaults=include_vaults):
             cid = int(src["calendar_id"])
@@ -1597,8 +1599,39 @@ class CalendarConnector:
                 if not url:
                     continue
                 seen_ics_urls.add(url)
+                db_jobs.append({"kind": "db_ics", "cid": cid, "src": src, "url": url})
+            elif stype == "google":
+                if str(src.get("account_status") or "") not in ("connected", ""):
+                    continue
+                db_jobs.append({"kind": "db_google", "cid": cid, "src": src})
+
+        # 2. Legacy ALFRED_CALENDAR_ICS_URLS fallback (deduplicated against DB ICS URLs)
+        if id_filter is None:
+            for raw_spec in self.ics_urls:
+                url, owner, scope, is_work_busy = parse_calendar_feed_spec(raw_spec)
+                if not url or url in seen_ics_urls:
+                    continue
+                if not include_vaults and scope.startswith("PRIVATE:"):
+                    continue
+                seen_ics_urls.add(url)
+                db_jobs.append(
+                    {
+                        "kind": "env_ics",
+                        "url": url,
+                        "owner": owner,
+                        "scope": scope,
+                        "is_work_busy": is_work_busy,
+                    }
+                )
+
+        def _run_job(job: dict[str, Any]) -> list[CalendarEvent]:
+            kind = job["kind"]
+            if kind == "db_ics":
+                cid = job["cid"]
+                src = job["src"]
+                url = job["url"]
                 try:
-                    text = _fetch_ics_text(url, timeout=self.timeout)
+                    text = _fetch_ics_text(url, timeout=fetch_timeout)
                     parsed = parse_ics_events(
                         text,
                         owner=str(src.get("owner_id") or "household"),
@@ -1612,17 +1645,18 @@ class CalendarConnector:
                         window_end=win_end,
                     )
                     in_win = [ev for ev in parsed if win_start <= ev.start <= win_end]
-                    all_events.extend(in_win)
                     if hasattr(self.pg, "update_calendar_source_sync"):
                         self.pg.update_calendar_source_sync(cid, events_count=len(in_win), last_error="")
+                    return in_win
                 except Exception as exc:
                     friendly_err = explain_ics_fetch_error(url, exc)
                     log.warning("Failed to fetch DB ICS calendar #%d (%s): %s", cid, src.get("name"), friendly_err)
                     if hasattr(self.pg, "update_calendar_source_sync"):
                         self.pg.update_calendar_source_sync(cid, last_error=friendly_err)
-            elif stype == "google":
-                if str(src.get("account_status") or "") not in ("connected", ""):
-                    continue
+                    return []
+            if kind == "db_google":
+                cid = job["cid"]
+                src = job["src"]
                 try:
                     gclient = self._get_google_client()
                     gevs = gclient.list_events(
@@ -1631,41 +1665,52 @@ class CalendarConnector:
                         time_min=win_start,
                         time_max=win_end,
                     )
-                    all_events.extend(gevs)
                     if hasattr(self.pg, "update_calendar_source_sync"):
                         self.pg.update_calendar_source_sync(cid, events_count=len(gevs), last_error="")
+                    return list(gevs)
                 except Exception as exc:
                     log.warning("Failed to fetch Google calendar #%d (%s): %s", cid, src.get("name"), exc)
                     if hasattr(self.pg, "update_calendar_source_sync"):
                         self.pg.update_calendar_source_sync(cid, last_error=str(exc))
-
-        # 2. Legacy ALFRED_CALENDAR_ICS_URLS fallback (deduplicated against DB ICS URLs)
-        if id_filter is None:
-            for raw_spec in self.ics_urls:
-                url, owner, scope, is_work_busy = parse_calendar_feed_spec(raw_spec)
-                if not url or url in seen_ics_urls:
-                    continue
-                if not include_vaults and scope.startswith("PRIVATE:"):
-                    continue
-                seen_ics_urls.add(url)
-                try:
-                    with urllib.request.urlopen(url, timeout=self.timeout) as resp:
-                        text = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
-                except Exception as exc:
-                    log.warning("Failed to fetch iCal feed %s: %s", url, exc)
-                    continue
+                    return []
+            # env_ics
+            url = job["url"]
+            try:
+                with urllib.request.urlopen(url, timeout=fetch_timeout) as resp:
+                    text = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+            except Exception as exc:
+                log.warning("Failed to fetch iCal feed %s: %s", url, exc)
+                return []
+            return [
+                ev
                 for ev in parse_ics_events(
                     text,
-                    owner=owner,
-                    scope=scope,
-                    is_work_busy=is_work_busy,
+                    owner=job["owner"],
+                    scope=job["scope"],
+                    is_work_busy=job["is_work_busy"],
                     calendar_name="Kalendarz ICS (.env)",
-                    category="work" if is_work_busy else ("private" if scope.startswith("PRIVATE:") else "shared"),
+                    category="work" if job["is_work_busy"] else ("private" if job["scope"].startswith("PRIVATE:") else "shared"),
                     window_start=win_start,
                     window_end=win_end,
-                ):
-                    if win_start <= ev.start <= win_end:
-                        all_events.append(ev)
+                )
+                if win_start <= ev.start <= win_end
+            ]
+
+        if len(db_jobs) > 1:
+            import concurrent.futures  # noqa: PLC0415
+
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(6, len(db_jobs)),
+                thread_name_prefix="alfred-cal",
+            ) as ex:
+                futs = [ex.submit(_run_job, j) for j in db_jobs]
+                for fut in futs:
+                    try:
+                        all_events.extend(fut.result())
+                    except Exception as exc:
+                        log.warning("Calendar parallel fetch job failed: %s", exc)
+        elif len(db_jobs) == 1:
+            all_events.extend(_run_job(db_jobs[0]))
 
         all_events.sort(key=lambda e: e.start)
         return all_events

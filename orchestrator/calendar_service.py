@@ -302,6 +302,9 @@ def resolve_target_write_calendar(
             work_cals = [s for s in rw_allowed if str(s.get("category") or "") == "work"]
             if work_cals:
                 return work_cals[0]
+            raise PermissionError(
+                "Brak dostępu do zapisu w kalendarzu służbowym w bieżącym trybie (wymagany prywatny kanał lub skonfigurowany kalendarz R/W)."
+            )
         if any(k in hint for k in ("wspoln", "marta", "rodzin", "domow", "przedszkol", "household", "shared", "razem", "nasz")):
             sh_cals = [
                 s
@@ -319,6 +322,9 @@ def resolve_target_write_calendar(
             ]
             if priv_cals:
                 return sorted(priv_cals, key=lambda x: (not bool(x.get("is_default_write")), int(x.get("calendar_id") or 0)))[0]
+            raise PermissionError(
+                "Nie mogę zapisać prywatnego wydarzenia w trybie publicznym lub bez uprawnionego prywatnego kalendarza R/W — wyślij prośbę przez prywatny Signal 1:1."
+            )
 
     # Default priority:
     # 1. Explicit default_write on HOUSEHOLD (shared with Marta)

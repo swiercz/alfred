@@ -176,6 +176,8 @@ class VoiceWorker:
         kg_relations = bundle.kg_relations
         is_agenda = bundle.daily_agenda_query
         household_roster = bundle.household_roster
+        domain_context = bundle.domain_context
+        recent_l1 = bundle.recent_l1
         pre_decision = bundle.pre_decision
         strict_local_tts = bool(privacy.private_mode)
 
@@ -246,6 +248,8 @@ class VoiceWorker:
                 kg_relations=kg_relations,
                 daily_agenda_query=is_agenda,
                 household_roster=household_roster,
+                domain_context=domain_context,
+                recent_l1=recent_l1,
                 pre_decision=pre_decision,
                 query_embedding=q_emb,
                 on_sentence=_on_sentence,

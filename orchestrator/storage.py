@@ -71,13 +71,18 @@ _POLISH_SEARCH_STOPWORDS: frozenset[str] = frozenset(
 )
 
 
+_SHORT_DOMAIN_TOKENS = frozenset(
+    {"gaz", "lek", "zus", "nip", "pit", "vat", "kot", "dom", "syn", "pin", "lpg", "oc", "ac"}
+)
+
+
 def _extract_search_tokens(query: str, *, min_len: int = 4) -> list[str]:
     """Return deduplicated, meaningful Polish search tokens (longest first), excluding stopwords."""
     raw = re.findall(r"[a-ząćęłńóśźż0-9]+", (query or "").lower())
     seen: set[str] = set()
     out: list[str] = []
     for tok in raw:
-        if len(tok) < min_len or tok in _POLISH_SEARCH_STOPWORDS or tok in seen:
+        if (len(tok) < min_len and tok not in _SHORT_DOMAIN_TOKENS) or tok in _POLISH_SEARCH_STOPWORDS or tok in seen:
             continue
         seen.add(tok)
         out.append(tok)
@@ -169,6 +174,8 @@ _CACHE_TABLE_LAYERS: tuple[tuple[str, str], ...] = (
     ("memory_l2", "l2"),
     ("proactive_reminders", "agenda"),
     ("message_digests", "agenda"),
+    ("calendar_sources", "agenda"),
+    ("calendar_accounts", "agenda"),
     ("persons", "persons"),
 )
 _CORE_HOUSEHOLD_ENTITY_NAMES = frozenset({"przemek", "marta", "romek"})
@@ -198,10 +205,15 @@ class _MutationTrackingCursor:
         self._cur = cur
         self._touched = touched
 
-    def _inspect_sql(self, query: Any) -> None:
+    def _inspect_sql(self, query: Any, *, rowcount: int | None = None) -> None:
         if not isinstance(query, str):
             return
-        if not _SQL_WRITE_PREFIX_RE.match(query):
+        m = _SQL_WRITE_PREFIX_RE.match(query)
+        if not m:
+            return
+        verb = (m.group(1) or "").upper()
+        # Avoid busting Redis caches on no-op UPDATE/DELETE statements (e.g. expire_stale_tasks touching 0 rows!)
+        if verb in ("UPDATE", "DELETE") and rowcount == 0:
             return
         low = query.lower()
         for tbl, layer in _CACHE_TABLE_LAYERS:
@@ -209,14 +221,14 @@ class _MutationTrackingCursor:
                 self._touched.add(layer)
 
     def execute(self, query: Any, vars: Any = None) -> Any:
-        self._inspect_sql(query)
-        if vars is None:
-            return self._cur.execute(query)
-        return self._cur.execute(query, vars)
+        res = self._cur.execute(query) if vars is None else self._cur.execute(query, vars)
+        self._inspect_sql(query, rowcount=getattr(self._cur, "rowcount", None))
+        return res
 
     def executemany(self, query: Any, vars_list: Any) -> Any:
-        self._inspect_sql(query)
-        return self._cur.executemany(query, vars_list)
+        res = self._cur.executemany(query, vars_list)
+        self._inspect_sql(query, rowcount=getattr(self._cur, "rowcount", None))
+        return res
 
     def __iter__(self):
         return iter(self._cur)
@@ -233,7 +245,7 @@ class PostgresStore:
         dsn: str | None = None,
         *,
         pool_min: int = 1,
-        pool_max: int = 8,
+        pool_max: int = 16,
         cache_invalidator: Callable[[set[str]], None] | None = None,
     ) -> None:
         self.dsn = dsn or default_pg_dsn()
@@ -241,9 +253,12 @@ class PostgresStore:
         self._pool_max = max(self._pool_min, int(pool_max))
         self._pool: Any = None
         self._pool_lock = threading.Lock()
+        self._pool_sem = threading.BoundedSemaphore(self._pool_max)
         self._cache_invalidator = cache_invalidator
         self._bridge_ts_cache: dict[str, tuple[float, dict[str, dt.datetime]]] = {}
         self._bridge_ident_cache: dict[str, tuple[float, dict[str, dict[str, str]], dict[str, dict[str, str]]]] = {}
+        self._lid_map_cache: tuple[float, dict[str, str]] | None = None
+        self._res_bridge_cache: tuple[float, str, dict[str, Any]] | None = None
         atexit.register(self.close)
 
     def set_cache_invalidator(self, fn: Callable[[set[str]], None] | None) -> None:
@@ -274,16 +289,22 @@ class PostgresStore:
         # Preserve backwards-compatibility when tests monkeypatch `pg._connect` on an instance
         if "_connect" in self.__dict__:
             return None, self._connect()
-        pool = self._get_pool()
-        conn = pool.getconn()
-        # Drop dead/closed connections transparently and re-acquire once
-        if getattr(conn, "closed", 0):
-            try:
-                pool.putconn(conn, close=True)
-            except Exception:
-                pass
+        if not self._pool_sem.acquire(timeout=15.0):
+            raise TimeoutError("PostgreSQL connection pool semaphore timed out after 15s")
+        try:
+            pool = self._get_pool()
             conn = pool.getconn()
-        return pool, conn
+            # Drop dead/closed connections transparently and re-acquire once
+            if getattr(conn, "closed", 0):
+                try:
+                    pool.putconn(conn, close=True)
+                except Exception:
+                    pass
+                conn = pool.getconn()
+            return pool, conn
+        except Exception:
+            self._pool_sem.release()
+            raise
 
     def close(self) -> None:
         with self._pool_lock:
@@ -329,6 +350,8 @@ class PostgresStore:
                         conn.close()
                     except Exception:
                         pass
+                finally:
+                    self._pool_sem.release()
         if touched and self._cache_invalidator is not None:
             try:
                 self._cache_invalidator(touched)
@@ -851,8 +874,12 @@ class PostgresStore:
             "kg_merge": kg_merge_res,
         }
 
-    def load_whatsapp_lid_map(self) -> dict[str, str]:
-        """Return `{lid: pn, 'lid-<lid>': pn}` from `mautrix_whatsapp.whatsmeow_lid_map` (read-only)."""
+    def load_whatsapp_lid_map(self, *, force_refresh: bool = False) -> dict[str, str]:
+        """Return `{lid: pn, 'lid-<lid>': pn}` from `mautrix_whatsapp.whatsmeow_lid_map` (read-only, cached 60s)."""
+        now = time.monotonic()
+        cached = getattr(self, "_lid_map_cache", None)
+        if not force_refresh and cached is not None and (now - float(cached[0])) < 60.0:
+            return dict(cached[1])
         out: dict[str, str] = {}
         conn = None
         try:
@@ -873,6 +900,7 @@ class PostgresStore:
                     conn.close()
                 except Exception:
                     pass
+        self._lid_map_cache = (time.monotonic(), dict(out))
         return out
 
     def discover_bridge_contacts(
@@ -1809,7 +1837,8 @@ class PostgresStore:
             return []
         conf_clause = "" if include_unconfirmed else "AND f.confirmed = TRUE"
         stale_clause = (
-            "AND NOT (f.flags && ARRAY['outdated', 'contradicted', 'duplicate', 'expired']::text[])"
+            "AND NOT (f.flags && ARRAY['outdated', 'contradicted', 'duplicate', 'expired']::text[]) "
+            "AND (f.expires_at IS NULL OR f.expires_at > NOW())"
             if exclude_stale
             else ""
         )
@@ -2932,6 +2961,7 @@ class PostgresStore:
                 SELECT COUNT(*)
                 FROM memory_l3
                 WHERE NOT (flags && ARRAY['outdated', 'contradicted', 'duplicate', 'expired']::text[])
+                  AND (expires_at IS NULL OR expires_at > NOW())
                 """
             )
             total_active = int(cur.fetchone()[0] or 0)
@@ -2950,6 +2980,7 @@ class PostgresStore:
                        ) AS source_date
                 FROM memory_l3 f
                 WHERE NOT (f.flags && ARRAY['outdated', 'contradicted', 'duplicate', 'expired']::text[])
+                  AND (f.expires_at IS NULL OR f.expires_at > NOW())
                 ORDER BY COALESCE(f.fact_date, f.source_occurred_at::date, f.created_at::date) DESC, f.created_at DESC
                 LIMIT %s
                 """,
@@ -4508,8 +4539,19 @@ class PostgresStore:
         conn.set_session(readonly=True, autocommit=True)
         return conn
 
-    def load_resident_bridge_identifiers(self, resident_phones: Mapping[str, str]) -> dict[str, set[str]]:
-        """Map Przemek/Marta phones, WhatsApp LIDs, AND Messenger IDs/names from `persons` + `.env`."""
+    def load_resident_bridge_identifiers(
+        self,
+        resident_phones: Mapping[str, str],
+        *,
+        force_refresh: bool = False,
+    ) -> dict[str, set[str]]:
+        """Map Przemek/Marta phones, WhatsApp LIDs, AND Messenger IDs/names from `persons` + `.env` (cached 60s)."""
+        key = tuple(sorted((str(k).strip().lower(), str(v or "").strip()) for k, v in (resident_phones or {}).items()))
+        now = time.monotonic()
+        cached = getattr(self, "_res_bridge_cache", None)
+        if not force_refresh and cached is not None and cached[0] == key and (now - float(cached[1])) < 60.0:
+            return {k: set(v) for k, v in cached[2].items()}
+
         out: dict[str, set[str]] = {"przemek": {"@przemek:"}, "marta": {"@marta:"}}
         pn_to_owner: dict[str, str] = {}
 
@@ -4553,6 +4595,7 @@ class PostgresStore:
             log.debug("Could not enrich resident bridge identifiers from persons table: %s", exc)
 
         if not pn_to_owner:
+            self._res_bridge_cache = (key, time.monotonic(), {k: set(v) for k, v in out.items()})
             return out
 
         conn = None
@@ -4577,6 +4620,7 @@ class PostgresStore:
                     conn.close()
                 except Exception:
                     pass
+        self._res_bridge_cache = (key, time.monotonic(), {k: set(v) for k, v in out.items()})
         return out
 
     def deduplicate_archived_messages(self, resident_phones: Mapping[str, str] | None = None) -> dict[str, int]:
@@ -5831,6 +5875,10 @@ class PostgresStore:
             rt_pending = int(cur.fetchone()[0])
             cur.execute("SELECT COUNT(*) FROM router_training_examples")
             rt_examples = int(cur.fetchone()[0])
+            cur.execute(f"SELECT COUNT(*) FROM proactive_reminders WHERE {msg_where} AND status IN ('pending', 'sent')")
+            rem_cnt = int((cur.fetchone() or (0,))[0] or 0)
+            cur.execute(f"SELECT COUNT(*) FROM notifications WHERE {msg_where}")
+            notif_cnt = int((cur.fetchone() or (0,))[0] or 0)
 
         l3_out: dict[str, Any] = {
             "total_public": int(l3_hh or 0),  # kept for backward compatibility (HOUSEHOLD count)
@@ -5884,7 +5932,113 @@ class PostgresStore:
             },
             "chat_apps": self.admin_chat_apps_stats(include_vaults=include_vaults),
             "router_training": {"pending_queue": rt_pending, "examples": rt_examples},
+            "proactive": {"reminders_count": rem_cnt, "notifications_count": notif_cnt},
         }
+
+    def fetch_recent_uncompressed_l1(
+        self,
+        *,
+        minutes: int = 120,
+        limit: int = 12,
+        zone: str | None = None,
+        allowed_scopes: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch recent raw L1 voice transcripts (uncompressed or very fresh) strictly filtered by `allowed_scopes`."""
+        scopes = [str(s) for s in (allowed_scopes if allowed_scopes is not None else ("HOUSEHOLD",)) if s]
+        if not scopes:
+            return []
+        mins = max(5, min(int(minutes or 120), 24 * 60))
+        lim = max(1, min(int(limit or 12), 30))
+        conds = ["scope = ANY(%s)", "ts >= NOW() - (%s || ' minutes')::interval"]
+        params: list[Any] = [scopes, mins]
+        if zone:
+            conds.append("zone = %s")
+            params.append(zone)
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT utterance_id, ts, zone, speaker, COALESCE(NULLIF(text_refined, ''), text_fast) AS body,
+                       scope, session_id
+                FROM memory_l1
+                WHERE {' AND '.join(conds)}
+                ORDER BY ts DESC
+                LIMIT %s
+                """,
+                (*params, lim),
+            )
+            rows = cur.fetchall()
+        out = [
+            {
+                "utterance_id": int(r[0]),
+                "ts": r[1].isoformat() if r[1] else None,
+                "zone": str(r[2] or "dom"),
+                "speaker": str(r[3] or "unknown"),
+                "text": str(r[4] or ""),
+                "scope": str(r[5] or "HOUSEHOLD"),
+                "session_id": str(r[6]) if r[6] else None,
+            }
+            for r in reversed(rows)
+            if str(r[4] or "").strip()
+        ]
+        return out
+
+    def search_memory_l1(
+        self,
+        query: str,
+        *,
+        days: int = 30,
+        limit: int = 8,
+        allowed_scopes: Sequence[str] | None = None,
+        speakers: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Search raw L1 voice transcripts by Polish stems + optional speaker filter (strictly scope-filtered)."""
+        scopes = [str(s) for s in (allowed_scopes if allowed_scopes is not None else ("HOUSEHOLD",)) if s]
+        if not scopes:
+            return []
+        tokens = _extract_search_tokens(query)
+        sp_list = [str(s).strip().lower() for s in (speakers or ()) if str(s or "").strip()]
+        if not tokens and not sp_list:
+            return self.fetch_recent_uncompressed_l1(minutes=180, limit=limit, allowed_scopes=scopes)
+        lim = max(1, min(int(limit or 8), 25))
+        conds = ["scope = ANY(%s)", "ts >= NOW() - (%s || ' days')::interval"]
+        params: list[Any] = [scopes, max(1, int(days or 30))]
+        if sp_list:
+            conds.append("LOWER(speaker) = ANY(%s)")
+            params.append(sp_list)
+        if tokens:
+            sel = tokens[:4]
+            parts = []
+            for tok in sel:
+                pat = rf"\m{_polish_word_stem(tok)}"
+                parts.append("(COALESCE(NULLIF(text_refined, ''), text_fast) ~* %s)")
+                params.append(pat)
+            conds.append("(" + " OR ".join(parts) + ")")
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT utterance_id, ts, zone, speaker, COALESCE(NULLIF(text_refined, ''), text_fast) AS body,
+                       scope, session_id
+                FROM memory_l1
+                WHERE {' AND '.join(conds)}
+                ORDER BY ts DESC
+                LIMIT %s
+                """,
+                (*params, lim),
+            )
+            rows = cur.fetchall()
+        return [
+            {
+                "utterance_id": int(r[0]),
+                "ts": r[1].isoformat() if r[1] else None,
+                "zone": str(r[2] or "dom"),
+                "speaker": str(r[3] or "unknown"),
+                "text": str(r[4] or ""),
+                "scope": str(r[5] or "HOUSEHOLD"),
+                "session_id": str(r[6]) if r[6] else None,
+            }
+            for r in reversed(rows)
+            if str(r[4] or "").strip()
+        ]
 
     def search_messages_archive(
         self,
@@ -5894,8 +6048,9 @@ class PostgresStore:
         platform: str | None = None,
         days: int = 365,
         allowed_scopes: Sequence[str] | None = None,
+        sender_person_ids: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Search archived WhatsApp/Messenger/Signal messages restricted to `allowed_scopes` via FTS + stem ILIKE."""
+        """Search archived WhatsApp/Messenger/Signal messages restricted to `allowed_scopes` via FTS + stem ILIKE + person ID."""
         q = (query or "").strip()
         lim = max(1, min(int(limit), 30))
         scopes = [str(s) for s in (allowed_scopes if allowed_scopes is not None else ("HOUSEHOLD",)) if s]
@@ -5916,6 +6071,11 @@ class PostgresStore:
         if plat in ("whatsapp", "messenger", "signal"):
             clauses.append("platform = %s")
             base_params.append(plat)
+        person_ids = [str(p).strip().lower() for p in (sender_person_ids or ()) if str(p or "").strip()]
+        if person_ids:
+            clauses.append("(LOWER(COALESCE(sender_person_id, '')) = ANY(%s) OR LOWER(chat_name) ~* %s)")
+            base_params.append(person_ids)
+            base_params.append("|".join(re.escape(p) for p in person_ids))
         base_where = " AND ".join(clauses)
 
         def _fmt(rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
@@ -11481,6 +11641,66 @@ class PostgresStore:
         }
         return mapping_sr.get(s, mapping_sr["date_desc"])
 
+    def query_sentiment_quick_summary(self, *, days: int = 7, include_vaults: bool = False) -> dict[str, Any]:
+        """Ultra-fast 2-query sentiment summary for Homepage & interactive mood answers (~3 ms vs ~200 ms)."""
+        d_int = max(1, int(days or 7))
+        scope_st = "TRUE" if include_vaults else "st.scope = 'HOUSEHOLD'"
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT COUNT(*), COALESCE(AVG(st.score), 0),
+                       COUNT(*) FILTER (WHERE st.label = 'positive'),
+                       COUNT(*) FILTER (WHERE st.label = 'neutral'),
+                       COUNT(*) FILTER (WHERE st.label = 'negative'),
+                       COALESCE(SUM(st.message_count), 0)
+                FROM sentiment_threads st
+                WHERE {scope_st} AND st.ended_at >= NOW() - (%s || ' days')::interval
+                """,
+                (d_int,),
+            )
+            r = cur.fetchone() or (0, 0.0, 0, 0, 0, 0)
+            cur.execute(
+                f"""
+                SELECT COALESCE(AVG(st.score), 0), COUNT(*)
+                FROM sentiment_threads st
+                WHERE {scope_st}
+                  AND st.ended_at >= NOW() - (%s || ' days')::interval
+                  AND st.ended_at < NOW() - (%s || ' days')::interval
+                """,
+                (d_int * 2, d_int),
+            )
+            pr = cur.fetchone() or (0.0, 0)
+        tot = int(r[0] or 0)
+        avg_s = round(float(r[1] or 0.0), 3)
+        pos_c = int(r[2] or 0)
+        neu_c = int(r[3] or 0)
+        neg_c = int(r[4] or 0)
+        msgs_c = int(r[5] or 0)
+        prev_cnt = int(pr[1] or 0)
+        prev_avg = round(float(pr[0] or 0.0), 3) if prev_cnt else None
+        trend_delta = round(avg_s - prev_avg, 3) if (tot and prev_avg is not None) else None
+        if tot == 0:
+            tone = "brak danych"
+        elif avg_s >= 0.20:
+            tone = "ciepła i wspierająca"
+        elif avg_s <= -0.15:
+            tone = "napięta — warto porozmawiać spokojnie"
+        else:
+            tone = "spokojna i zrównoważona"
+        return {
+            "days": d_int,
+            "threads_total": tot,
+            "messages_total": msgs_c,
+            "avg_score": avg_s,
+            "trend_delta": trend_delta,
+            "positive_cnt": pos_c,
+            "neutral_cnt": neu_c,
+            "negative_cnt": neg_c,
+            "positive_pct": round(100.0 * pos_c / tot, 1) if tot else 0.0,
+            "negative_pct": round(100.0 * neg_c / tot, 1) if tot else 0.0,
+            "overall_tone": tone,
+        }
+
     def query_sentiment_overview(
         self,
         *,
@@ -11500,6 +11720,10 @@ class PostgresStore:
         view: str = "threads",
         include_vaults: bool = False,
         limit: int = 60,
+        include_both_views: bool = True,
+        include_samples: bool = True,
+        include_meta: bool = True,
+        include_rows: bool = True,
     ) -> dict[str, Any]:
         """Compute conversation/thread-first sentiment analytics, trend series, breakdowns, and drilldowns."""
         cat = (category or "all").strip().lower()
@@ -12222,90 +12446,99 @@ class PostgresStore:
                     "arc_counts": arc_counts,
                 }
 
-            # 7. Threads drilldown + contextual messages drilldown
+            # 7. Threads drilldown + contextual messages drilldown (skip unused queries when slim flags set)
             order_st = self._sentiment_order_sql("threads", sort_f)
             order_sr = self._sentiment_order_sql("messages", sort_f)
-            cur.execute(
-                f"SELECT {st_cols} FROM sentiment_threads st WHERE {where_st} ORDER BY {order_st} LIMIT %s",
-                tuple(params_st + [lim]),
-            )
-            threads = [_row_to_thread(r) for r in cur.fetchall()]
+            threads: list[dict[str, Any]] = []
+            items: list[dict[str, Any]] = []
+            if include_rows:
+                if include_both_views or use_threads:
+                    cur.execute(
+                        f"SELECT {st_cols} FROM sentiment_threads st WHERE {where_st} ORDER BY {order_st} LIMIT %s",
+                        tuple(params_st + [lim]),
+                    )
+                    threads = [_row_to_thread(r) for r in cur.fetchall()]
+                if include_both_views or not use_threads:
+                    cur.execute(
+                        f"SELECT {sr_cols} FROM sentiment_records sr WHERE {where_sr} ORDER BY {order_sr} LIMIT %s",
+                        tuple(params_sr + [lim]),
+                    )
+                    items = [_row_to_item(r) for r in cur.fetchall()]
 
-            cur.execute(
-                f"SELECT {sr_cols} FROM sentiment_records sr WHERE {where_sr} ORDER BY {order_sr} LIMIT %s",
-                tuple(params_sr + [lim]),
-            )
-            items = [_row_to_item(r) for r in cur.fetchall()]
-
-            # 8. Thread-level samples for local LLM descriptive synthesis (whole conversations, NOT isolated lines!)
-            cur.execute(
-                f"SELECT {st_cols} FROM sentiment_threads st WHERE {where_st} AND st.label = 'positive' ORDER BY st.score DESC, st.message_count DESC, st.ended_at DESC LIMIT 6",
-                tuple(params_st),
-            )
-            pos_threads = [_row_to_thread(r) for r in cur.fetchall()]
-            cur.execute(
-                f"SELECT {st_cols} FROM sentiment_threads st WHERE {where_st} AND st.label = 'negative' ORDER BY st.score ASC, st.message_count DESC, st.ended_at DESC LIMIT 6",
-                tuple(params_st),
-            )
-            neg_threads = [_row_to_thread(r) for r in cur.fetchall()]
-            cur.execute(
-                f"SELECT {st_cols} FROM sentiment_threads st WHERE {where_st} AND st.arc = 'resolution_positive' ORDER BY st.ended_at DESC LIMIT 4",
-                tuple(params_st),
-            )
-            resolved_threads = [_row_to_thread(r) for r in cur.fetchall()]
-
-            # Fallback item samples if threads table is empty
+            # 8. Thread-level samples for local LLM descriptive synthesis (only when needed for AI report!)
+            pos_threads: list[dict[str, Any]] = []
+            neg_threads: list[dict[str, Any]] = []
+            resolved_threads: list[dict[str, Any]] = []
             pos_samples: list[dict[str, Any]] = []
             neg_samples: list[dict[str, Any]] = []
-            if not threads:
+            if include_samples:
                 cur.execute(
-                    f"SELECT {sr_cols} FROM sentiment_records sr WHERE {where_sr} AND sr.label = 'positive' ORDER BY sr.score DESC, sr.occurred_at DESC LIMIT 6",
-                    tuple(params_sr),
+                    f"SELECT {st_cols} FROM sentiment_threads st WHERE {where_st} AND st.label = 'positive' ORDER BY st.score DESC, st.message_count DESC, st.ended_at DESC LIMIT 6",
+                    tuple(params_st),
                 )
-                pos_samples = [_row_to_item(r) for r in cur.fetchall()]
+                pos_threads = [_row_to_thread(r) for r in cur.fetchall()]
                 cur.execute(
-                    f"SELECT {sr_cols} FROM sentiment_records sr WHERE {where_sr} AND sr.label = 'negative' ORDER BY sr.score ASC, sr.occurred_at DESC LIMIT 6",
-                    tuple(params_sr),
+                    f"SELECT {st_cols} FROM sentiment_threads st WHERE {where_st} AND st.label = 'negative' ORDER BY st.score ASC, st.message_count DESC, st.ended_at DESC LIMIT 6",
+                    tuple(params_st),
                 )
-                neg_samples = [_row_to_item(r) for r in cur.fetchall()]
+                neg_threads = [_row_to_thread(r) for r in cur.fetchall()]
+                cur.execute(
+                    f"SELECT {st_cols} FROM sentiment_threads st WHERE {where_st} AND st.arc = 'resolution_positive' ORDER BY st.ended_at DESC LIMIT 4",
+                    tuple(params_st),
+                )
+                resolved_threads = [_row_to_thread(r) for r in cur.fetchall()]
+                if not threads:
+                    cur.execute(
+                        f"SELECT {sr_cols} FROM sentiment_records sr WHERE {where_sr} AND sr.label = 'positive' ORDER BY sr.score DESC, sr.occurred_at DESC LIMIT 6",
+                        tuple(params_sr),
+                    )
+                    pos_samples = [_row_to_item(r) for r in cur.fetchall()]
+                    cur.execute(
+                        f"SELECT {sr_cols} FROM sentiment_records sr WHERE {where_sr} AND sr.label = 'negative' ORDER BY sr.score ASC, sr.occurred_at DESC LIMIT 6",
+                        tuple(params_sr),
+                    )
+                    neg_samples = [_row_to_item(r) for r in cur.fetchall()]
 
             # 9. Filter dropdown options
-            cur.execute(
-                f"""
-                SELECT DISTINCT sr.category, sr.platform, sr.chat_id, sr.chat_name, sr.is_group
-                FROM sentiment_records sr
-                WHERE {scope_sr}
-                ORDER BY sr.chat_name ASC
-                LIMIT 120
-                """
-            )
-            avail_chats = [
-                {
-                    "category": str(r[0]),
-                    "platform": str(r[1]),
-                    "chat_id": str(r[2] or ""),
-                    "chat_name": str(r[3] or r[2] or "?"),
-                    "is_group": bool(r[4]),
-                }
-                for r in cur.fetchall()
-            ]
-            cur.execute(
-                f"""
-                SELECT COALESCE(sr.speaker_id, LOWER(sr.speaker_name)) AS sp_key,
-                       MAX(sr.speaker_id) AS sid,
-                       MAX(sr.speaker_name) AS sname,
-                       COUNT(*) AS cnt
-                FROM sentiment_records sr
-                WHERE {scope_sr}
-                GROUP BY COALESCE(sr.speaker_id, LOWER(sr.speaker_name))
-                ORDER BY cnt DESC
-                LIMIT 40
-                """
-            )
-            avail_speakers = [
-                {"key": str(r[0]), "speaker_id": str(r[1]) if r[1] else None, "speaker_name": str(r[2] or r[0]), "count": int(r[3])}
-                for r in cur.fetchall()
-            ]
+            avail_chats: list[dict[str, Any]] = []
+            avail_speakers: list[dict[str, Any]] = []
+            if include_meta:
+                cur.execute(
+                    f"""
+                    SELECT DISTINCT sr.category, sr.platform, sr.chat_id, sr.chat_name, sr.is_group
+                    FROM sentiment_records sr
+                    WHERE {scope_sr}
+                    ORDER BY sr.chat_name ASC
+                    LIMIT 120
+                    """
+                )
+                avail_chats = [
+                    {
+                        "category": str(r[0]),
+                        "platform": str(r[1]),
+                        "chat_id": str(r[2] or ""),
+                        "chat_name": str(r[3] or r[2] or "?"),
+                        "is_group": bool(r[4]),
+                    }
+                    for r in cur.fetchall()
+                ]
+                cur.execute(
+                    f"""
+                    SELECT COALESCE(sr.speaker_id, LOWER(sr.speaker_name)) AS sp_key,
+                           MAX(sr.speaker_id) AS sid,
+                           MAX(sr.speaker_name) AS sname,
+                           COUNT(*) AS cnt
+                    FROM sentiment_records sr
+                    WHERE {scope_sr}
+                    GROUP BY COALESCE(sr.speaker_id, LOWER(sr.speaker_name))
+                    ORDER BY cnt DESC
+                    LIMIT 40
+                    """
+                )
+                avail_speakers = [
+                    {"key": str(r[0]), "speaker_id": str(r[1]) if r[1] else None, "speaker_name": str(r[2] or r[0]), "count": int(r[3])}
+                    for r in cur.fetchall()
+                ]
 
         return {
             "debug_mode": include_vaults,

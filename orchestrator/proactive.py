@@ -297,9 +297,13 @@ class TravelTimeEstimator:
         if direct is not None:
             return direct
         key = _fold_pl(place)
+        now_m = time.monotonic()
         with self._lock:
             if key in self._geo_cache:
                 return self._geo_cache[key]
+            neg_ts = getattr(self, "_geo_neg_cache", {}).get(key)
+            if neg_ts is not None and (now_m - neg_ts) < 1800.0:
+                return None
         url = f"https://nominatim.openstreetmap.org/search?format=json&limit=1&q={urllib.parse.quote(place)}"
         req = urllib.request.Request(url, headers={"User-Agent": "AlfredHomeAssistant/1.0"})
         try:
@@ -312,6 +316,10 @@ class TravelTimeEstimator:
                 return coords
         except Exception as exc:
             log.debug("Geocode failed for %r: %s", place, exc)
+        with self._lock:
+            if not hasattr(self, "_geo_neg_cache"):
+                self._geo_neg_cache: dict[str, float] = {}
+            self._geo_neg_cache[key] = now_m
         return None
 
     def _query_osrm_minutes(self, destination: str) -> int | None:
@@ -1265,8 +1273,16 @@ class ProactiveMonitor:
         self._cal_ver_seen: str | None = None
         self._cal_events: list[CalendarEvent] = []
         self._cal_lock = threading.Lock()
+        self._last_recurring_check_at: float = 0.0
+        self._last_urgent_shop_check_at: float = 0.0
 
-    def _get_calendar_events(self, *, now: dt.datetime, force_refresh: bool = False) -> list[CalendarEvent]:
+    def _get_calendar_events(
+        self,
+        *,
+        now: dt.datetime,
+        force_refresh: bool = False,
+        days: int = 2,
+    ) -> list[CalendarEvent]:
         if self.calendar is None:
             return []
         has_src = self.calendar.has_sources() if hasattr(self.calendar, "has_sources") else bool(self.calendar.ics_urls)
@@ -1281,18 +1297,29 @@ class ProactiveMonitor:
                     cal_ver = raw_v.decode("utf-8") if isinstance(raw_v, (bytes, bytearray)) else str(raw_v)
             except Exception:
                 pass
+        req_days = max(1, min(int(days or 2), 31))
+        fetch_days = max(7, req_days)
         mono = time.monotonic()
         with self._cal_lock:
             ver_same = cal_ver is None or cal_ver == self._cal_ver_seen
-            if not force_refresh and ver_same and (mono - self._cal_cache_at) < self.calendar_cache_seconds:
-                return list(self._cal_events)
-        events = self.calendar.upcoming_events(days=2, now=now)
+            cached_days = getattr(self, "_cal_cached_days", 0)
+            if (
+                not force_refresh
+                and ver_same
+                and cached_days >= req_days
+                and (mono - self._cal_cache_at) < self.calendar_cache_seconds
+            ):
+                horizon_end = _to_local_naive(now) + dt.timedelta(days=req_days)
+                return [e for e in self._cal_events if _to_local_naive(e.start) <= horizon_end]
+        events = self.calendar.upcoming_events(days=fetch_days, now=now)
         with self._cal_lock:
             self._cal_events = list(events)
+            self._cal_cached_days = fetch_days
             self._cal_cache_at = mono
             if cal_ver is not None:
                 self._cal_ver_seen = cal_ver
-        return events
+        horizon_end = _to_local_naive(now) + dt.timedelta(days=req_days)
+        return [e for e in events if _to_local_naive(e.start) <= horizon_end]
 
     def build_meeting_alert(
         self,
@@ -1438,16 +1465,22 @@ class ProactiveMonitor:
         now: dt.datetime | None = None,
         include_vaults: bool = False,
         force_refresh_calendar: bool = False,
+        days: int = 2,
     ) -> list[dict[str, Any]]:
         """Build unified upcoming schedule (calendar events + reminders) with computed travel & departure times."""
         ref = _to_local_naive(now or dt.datetime.now())
+        horizon_days = max(1, min(31, int(days or 2)))
         items: list[dict[str, Any]] = []
 
-        for ev in self._get_calendar_events(now=ref, force_refresh=force_refresh_calendar):
+        for ev in self._get_calendar_events(now=ref, force_refresh=force_refresh_calendar, days=horizon_days):
             if ev.scope.startswith("PRIVATE:") and not include_vaults:
                 continue
             start_dt = _to_local_naive(ev.start)
-            if start_dt < ref - dt.timedelta(minutes=15):
+            is_all_day = bool(getattr(ev, "all_day", False))
+            if is_all_day:
+                if start_dt.date() < ref.date():
+                    continue
+            elif start_dt < ref - dt.timedelta(minutes=15):
                 continue
             est = self.travel.estimate(ev.location, description=ev.description)
             leave_dt = start_dt - dt.timedelta(minutes=est.total_lead_minutes)
@@ -1458,7 +1491,8 @@ class ProactiveMonitor:
                     "id": ev.uid,
                     "title": ev.summary,
                     "start": start_dt.isoformat(),
-                    "start_hhmm": _fmt_hhmm(start_dt),
+                    "start_hhmm": "cały dzień" if is_all_day else _fmt_hhmm(start_dt),
+                    "all_day": is_all_day,
                     "location": ev.location,
                     "is_online": est.is_online,
                     "travel_minutes": est.minutes,
@@ -1541,10 +1575,28 @@ class ProactiveMonitor:
             except Exception as exc:
                 log.debug("expire_stale_tasks failed: %s", exc)
 
-        # 1. Calendar meetings + travel time
-        for ev in self._get_calendar_events(now=ref, force_refresh=force_refresh_calendar):
+        # 1. Calendar meetings + travel time (skip midnight 00:00 triggers for all-day events!)
+        for ev in self._get_calendar_events(now=ref, force_refresh=force_refresh_calendar, days=2):
             checked["calendar"] += 1
             start_dt = _to_local_naive(ev.start)
+            if getattr(ev, "all_day", False):
+                # Announce all-day events gently once in the morning (08:15-09:15) instead of 00:00!
+                if start_dt.date() == ref.date() and (8 * 60 + 15) <= (ref.hour * 60 + ref.minute) <= (9 * 60 + 15):
+                    al_day = ProactiveAlert(
+                        source="calendar",
+                        title=f"Dzisiaj (cały dzień): {ev.summary}",
+                        spoken_text=f"Przypominam o dzisiejszym wydarzeniu całodniowym: {ev.summary}.",
+                        signal_text=f"📅 Dzisiaj (cały dzień): {ev.summary}" + (f" ({ev.location})" if ev.location else ""),
+                        recipient=ev.owner,
+                        scope=ev.scope,
+                        severity="info",
+                        dedup_key=f"cal:{ev.uid}:allday:{ref.strftime('%Y-%m-%d')}",
+                        dedup_hours=24,
+                    )
+                    res_d = self.broker.dispatch(al_day, now=ref)
+                    if not res_d.deduplicated:
+                        dispatched.append({"source": "calendar", "title": al_day.title, **res_d.to_dict()})
+                continue
             est = self.travel.estimate(ev.location, description=ev.description)
             if not est.is_online and est.minutes > 0:
                 leave_dt = start_dt - dt.timedelta(minutes=est.total_lead_minutes)
@@ -1691,11 +1743,20 @@ class ProactiveMonitor:
                 and ref.hour == 19
                 and ref.minute >= 30
                 and self.pg is not None
-                and hasattr(self.pg, "get_sentiment_overview")
+                and hasattr(self.pg, "query_sentiment_overview")
             ):
                 iso_wk = ref.isocalendar()
                 dedup_wk = f"sent_weekly:{iso_wk.year}-W{iso_wk.week:02d}"
-                ov = self.pg.get_sentiment_overview(category="all", days=7, include_vaults=False, view="threads", limit=10)
+                ov = self.pg.query_sentiment_overview(
+                    category="all",
+                    days=7,
+                    include_vaults=False,
+                    view="threads",
+                    limit=10,
+                    include_both_views=False,
+                    include_samples=False,
+                    include_meta=False,
+                )
                 if int((ov.get("summary") or {}).get("total") or 0) > 0:
                     desc = build_descriptive_summary(
                         category="all",
@@ -1724,14 +1785,24 @@ class ProactiveMonitor:
         except Exception as exc:
             log.debug("Weekly sentiment digest check skipped: %s", exc)
 
-        # 6. Recurring expenses materialization (auto_log) + upcoming bill reminders
-        if self.pg is not None and hasattr(self.pg, "_tx"):
+        # 6. Recurring expenses materialization (auto_log) + upcoming/overdue bill reminders (throttled every 15 min)
+        mono_now = time.monotonic()
+        if self.pg is not None and hasattr(self.pg, "_tx") and (mono_now - self._last_recurring_check_at) >= 900.0:
+            self._last_recurring_check_at = mono_now
             try:
                 emgr = ExpenseManager(self.pg)
                 mat = emgr.materialize_due_recurring(today=ref.date())
                 for rem in mat.get("upcoming_reminders") or []:
                     days_left = int(rem.get("days_until") or 0)
-                    when_s = "dzisiaj" if days_left == 0 else ("jutro" if days_left == 1 else f"za {days_left} dni ({rem['due_date']})")
+                    stage_tag = str(rem.get("status") or ("overdue" if days_left < 0 else ("due_today" if days_left == 0 else "upcoming")))
+                    if days_left < 0:
+                        when_s = f"{abs(days_left)} dni po terminie ({rem['due_date']})"
+                    elif days_left == 0:
+                        when_s = "dzisiaj"
+                    elif days_left == 1:
+                        when_s = "jutro"
+                    else:
+                        when_s = f"za {days_left} dni ({rem['due_date']})"
                     sc = str(rem.get("scope") or "HOUSEHOLD")
                     rec_target = sc.split(":", 1)[1] if sc.startswith("PRIVATE:") else "household"
                     if rem.get("amount") is not None:
@@ -1739,27 +1810,62 @@ class ProactiveMonitor:
                         spoken_amt = f"na kwotę {amt_s}"
                     elif rem.get("last_actual_amount") is not None:
                         last_s = format_pln(rem["last_actual_amount"], rem.get("currency", "PLN"))
-                        amt_s = f"kwota zmienna (ostatnio {last_s})"
+                        amt_s = f"kwota zmienna (ostatnio {last_s}) — wpisz kwotę i zaksięguj"
                         spoken_amt = f"o zmiennej kwocie, ostatnio {last_s}"
                     else:
-                        amt_s = "kwota zmienna"
+                        amt_s = "kwota zmienna — wpisz kwotę i zaksięguj"
                         spoken_amt = "o zmiennej kwocie"
+                    prefix = "⚠️ Zaległy rachunek" if days_left < 0 else "💳 Nadchodzący stały wydatek"
                     al_rec = ProactiveAlert(
                         source="recurring_expense",
                         title=f"Stały wydatek: {rem['title']}",
-                        spoken_text=f"Przypominam o stałej płatności {rem['title']} {spoken_amt}, termin {when_s}.",
-                        signal_text=f"💳 Nadchodzący stały wydatek ({when_s}): {rem['title']} — {amt_s}",
+                        spoken_text=f"Przypominam o płatności {rem['title']} {spoken_amt}, termin {when_s}.",
+                        signal_text=f"{prefix} ({when_s}): {rem['title']} — {amt_s}",
                         recipient=rec_target,
                         scope=sc,
-                        severity="normal" if days_left > 1 else "urgent",
-                        dedup_key=f"rec_exp:{rem['recurring_id']}:{rem['due_date']}",
-                        dedup_hours=36,
+                        severity="urgent" if days_left <= 1 else "normal",
+                        dedup_key=f"rec_exp:{rem['recurring_id']}:{rem['due_date']}:{stage_tag}",
+                        dedup_hours=24 if days_left < 0 else 36,
                     )
                     res_r = self.broker.dispatch(al_rec, now=ref)
                     if not res_r.deduplicated:
                         dispatched.append({"source": "recurring_expense", "title": al_rec.title, **res_r.to_dict()})
             except Exception as exc:
                 log.debug("Recurring expense check skipped: %s", exc)
+
+        # 7. Urgent shopping items daily reminder (09:00-19:00, once per day per item set)
+        if (
+            self.pg is not None
+            and hasattr(self.pg, "_tx")
+            and 9 <= ref.hour <= 19
+            and (mono_now - self._last_urgent_shop_check_at) >= 1800.0
+        ):
+            self._last_urgent_shop_check_at = mono_now
+            try:
+                from .household_ledger import ShoppingListManager  # noqa: PLC0415
+
+                s_res = ShoppingListManager(self.pg).list_items(status="open", allowed_scopes=["HOUSEHOLD"], limit=30)
+                urg_items = [it for it in (s_res.get("items") or []) if it.get("priority") == "urgent"]
+                if urg_items:
+                    names = [str(it.get("name") or "") for it in urg_items[:6] if it.get("name")]
+                    sig_tag = ",".join(sorted(n.lower() for n in names))[:80]
+                    al_shop = ProactiveAlert(
+                        source="shopping_urgent",
+                        title=f"Pilne zakupy ({len(urg_items)})",
+                        spoken_text=f"Na liście zakupów są pilne rzeczy do kupienia: {', '.join(names)}.",
+                        signal_text=f"🛒 Pilne zakupy ({len(urg_items)}): {', '.join(names)}",
+                        recipient="household",
+                        scope="HOUSEHOLD",
+                        severity="normal",
+                        desired_channel="signal",
+                        dedup_key=f"shop_urg:{ref.strftime('%Y-%m-%d')}:{sig_tag}",
+                        dedup_hours=24,
+                    )
+                    res_s = self.broker.dispatch(al_shop, now=ref)
+                    if not res_s.deduplicated:
+                        dispatched.append({"source": "shopping_urgent", "title": al_shop.title, **res_s.to_dict()})
+            except Exception as exc:
+                log.debug("Urgent shopping check skipped: %s", exc)
 
         return {
             "checked": checked,
