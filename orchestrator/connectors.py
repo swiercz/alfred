@@ -791,14 +791,20 @@ class SignalConnector:
 
         currency = str(data.get("currency") or "PLN").strip().upper()[:8] or "PLN"
         payment_method = str(data.get("payment_method") or "").strip().lower() or None
+        raw_cat = str(data.get("category") or "").strip().lower() or None
+        raw_ben = str(data.get("suggested_beneficiary") or data.get("beneficiary") or "").strip().lower() or None
+        explicit_is_receipt = data.get("is_receipt")
         needs_review = bool(total is not None and has_item_prices and abs(items_sum - total) > 0.05)
-        is_valid_receipt = bool(
-            total is not None
-            and total > 0
-            and (bool(merchant) or bool(norm_items) or bool(payment_method) or bool(date_iso))
-        )
+        if explicit_is_receipt is False:
+            is_valid_receipt = False
+        else:
+            is_valid_receipt = bool(
+                total is not None
+                and total > 0
+                and (bool(merchant) or bool(norm_items) or bool(payment_method) or bool(date_iso))
+            )
 
-        return {
+        out = {
             "merchant": merchant,
             "store": merchant,
             "purchased_at": purchased_at or None,
@@ -806,11 +812,18 @@ class SignalConnector:
             "total": total,
             "currency": currency,
             "payment_method": payment_method,
+            "category": raw_cat,
+            "suggested_beneficiary": raw_ben,
             "items": norm_items,
             "items_sum": round(items_sum, 2) if has_item_prices else None,
             "needs_review": needs_review,
             "is_valid_receipt": is_valid_receipt,
         }
+        if data.get("ocr_backend"):
+            out["ocr_backend"] = str(data["ocr_backend"])
+        if data.get("ocr_model"):
+            out["ocr_model"] = str(data["ocr_model"])
+        return out
 
     @staticmethod
     def parse_receipt_locally(local_llm: LocalLLMClient, image_b64: str, *, mime: str = "image/jpeg") -> dict[str, Any]:
@@ -820,7 +833,224 @@ class SignalConnector:
             {},
             image_data_url=f"data:{mime};base64,{image_b64}",
         )
-        return SignalConnector.normalize_receipt_ocr(raw)
+        out = SignalConnector.normalize_receipt_ocr(raw)
+        if out:
+            out.setdefault("ocr_backend", "local_gemma")
+            out.setdefault("ocr_model", "gemma-4-12b")
+        return out
+
+    @staticmethod
+    def parse_receipt_with_gemini(
+        gemini_client: Any,
+        image_b64: str,
+        *,
+        mime: str = "image/jpeg",
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Process a receipt photo via Gemini Vision (fast, high-accuracy structured JSON)."""
+        system_prompt = (
+            "Jesteś precyzyjnym systemem OCR do polskich paragonów i faktur dla asystenta domowego Alfred. "
+            "Zwracasz wyłącznie poprawny obiekt JSON bez żadnego dodatkowego komentarza. "
+            "Jeśli na zdjęciu NIE ma paragonu, faktury ani rachunku (np. to zwykłe zdjęcie rodzinne lub krajobraz), "
+            "ustaw is_receipt=false, total=null, merchant=null i items=[]. "
+            "Kwoty zapisuj jako liczby dziesiętne z kropką (np. 145.50). Niczego nie zgaduj."
+        )
+        user_prompt = (
+            "Odczytaj paragon/fakturę ze zdjęcia i zwróć JSON z polami: "
+            '{"is_receipt": true/false, "merchant": nazwa sklepu/usługodawcy lub null, '
+            '"purchased_at": "YYYY-MM-DDTHH:MM" lub "YYYY-MM-DD" lub null, '
+            '"total": końcowa kwota do zapłaty (liczba) lub null, '
+            '"currency": "PLN" (lub inna waluta z paragonu), '
+            '"payment_method": "card" | "cash" | "blik" | null, '
+            '"category": jedna z ["spożywcze","dom i rachunki","przedszkole i dziecko","zdrowie","transport i auto","rozrywka i wyjścia","ubrania","subskrypcje","inne"], '
+            '"items": [{"raw_name": nazwa pozycji, "quantity": liczba lub null, "unit_price": cena jedn. lub null, "discount": rabat (0 gdy brak), "amount": kwota po rabacie, "vat_rate": litera VAT lub null}]}.'
+        )
+        parsed_raw, used_model = gemini_client.generate_json_with_image(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            image_b64=image_b64,
+            mime=mime,
+            purpose="receipt_ocr",
+            data_classes={"receipt_ocr_opted_in"},
+            model=(model or "").strip() or None,
+            temperature=0.0,
+            max_output_tokens=2048,
+        )
+        out = SignalConnector.normalize_receipt_ocr(parsed_raw)
+        if out:
+            out["ocr_backend"] = "gemini"
+            out["ocr_model"] = used_model
+        return out
+
+    @staticmethod
+    def parse_receipt_auto(
+        *,
+        image_b64: str,
+        mime: str = "image/jpeg",
+        local_llm: LocalLLMClient | None = None,
+        gemini_client: Any = None,
+        engine: str | None = None,
+        gemini_model: str | None = None,
+        scope: str = "HOUSEHOLD",
+        redis_client: Any = None,
+    ) -> dict[str, Any]:
+        """Parse a receipt using the configured OCR policy (Gemini Vision and/or local Gemma-4-12B fallback)."""
+        cfg = load_receipt_ocr_config(redis_client)
+        eff_engine = (engine or "").strip().lower()
+        if eff_engine not in VALID_RECEIPT_OCR_ENGINES:
+            eff_engine = cfg["engine"]
+        eff_gem_model = (gemini_model if gemini_model is not None else cfg.get("gemini_model") or "").strip() or None
+        vault_local_only = bool(cfg.get("vault_local_only", True))
+
+        # Vault privacy guard: PRIVATE:* receipts stay local unless user explicitly forced gemini_only
+        if (scope or "").startswith("PRIVATE:") and vault_local_only and eff_engine != "gemini_only":
+            eff_engine = "local_only"
+
+        gem_ready = bool(
+            gemini_client is not None
+            and hasattr(gemini_client, "generate_json_with_image")
+            and bool((getattr(gemini_client, "api_key", None) or "").strip())
+        )
+        local_ready = local_llm is not None
+
+        def _run_gem() -> dict[str, Any]:
+            if not gem_ready:
+                raise RuntimeError("Gemini API key nie jest skonfigurowany")
+            return SignalConnector.parse_receipt_with_gemini(
+                gemini_client, image_b64, mime=mime, model=eff_gem_model
+            )
+
+        def _run_local() -> dict[str, Any]:
+            if not local_ready:
+                raise RuntimeError("Lokalny model Gemma-4-12B nie jest skonfigurowany")
+            assert local_llm is not None
+            return SignalConnector.parse_receipt_locally(local_llm, image_b64, mime=mime)
+
+        if eff_engine == "local_only":
+            res = _run_local()
+            if res:
+                res["ocr_fallback_used"] = False
+                res["ocr_fallback_reason"] = None
+            return res
+
+        if eff_engine == "gemini_only":
+            res = _run_gem()
+            if res:
+                res["ocr_fallback_used"] = False
+                res["ocr_fallback_reason"] = None
+            return res
+
+        if eff_engine == "local_fallback_gemini":
+            local_err = ""
+            res_local: dict[str, Any] = {}
+            if local_ready:
+                try:
+                    res_local = _run_local()
+                    if res_local and res_local.get("is_valid_receipt") and not res_local.get("needs_review"):
+                        res_local["ocr_fallback_used"] = False
+                        res_local["ocr_fallback_reason"] = None
+                        return res_local
+                    if res_local and not res_local.get("is_valid_receipt") and not gem_ready:
+                        return res_local
+                    local_err = "needs_review" if res_local.get("needs_review") else "incomplete_local_ocr"
+                except Exception as exc:
+                    local_err = str(exc)
+                    log.warning("Local receipt OCR failed (%s); trying Gemini fallback", exc)
+            if gem_ready:
+                try:
+                    res_gem = _run_gem()
+                    if res_gem:
+                        res_gem["ocr_fallback_used"] = bool(local_ready)
+                        res_gem["ocr_fallback_reason"] = local_err or None
+                    return res_gem
+                except Exception as gexc:
+                    if res_local:
+                        res_local["ocr_fallback_used"] = False
+                        res_local["ocr_fallback_reason"] = f"gemini_fallback_failed: {gexc}"
+                        return res_local
+                    raise
+            if res_local:
+                return res_local
+            raise RuntimeError(local_err or "Brak dostępnego silnika OCR paragonów")
+
+        # Default: "gemini_fallback_local" — fast, accurate Gemini Vision with automatic local Gemma failover!
+        gem_err = ""
+        if gem_ready:
+            try:
+                res_gem = _run_gem()
+                if res_gem:
+                    res_gem["ocr_fallback_used"] = False
+                    res_gem["ocr_fallback_reason"] = None
+                    return res_gem
+                gem_err = "empty_gemini_response"
+            except Exception as exc:
+                gem_err = str(exc)
+                log.warning("Gemini receipt OCR failed (%s); falling back to local Gemma-4-12B", exc)
+        else:
+            gem_err = "gemini_not_configured"
+
+        if local_ready:
+            res_loc = _run_local()
+            if res_loc:
+                res_loc["ocr_fallback_used"] = True
+                res_loc["ocr_fallback_reason"] = gem_err or None
+            return res_loc
+        raise RuntimeError(gem_err or "Brak dostępnego silnika OCR paragonów")
+
+
+RECEIPT_OCR_CONFIG_REDIS_KEY = "alfred:receipt_ocr:config"
+VALID_RECEIPT_OCR_ENGINES: tuple[str, ...] = (
+    "gemini_fallback_local",
+    "local_fallback_gemini",
+    "gemini_only",
+    "local_only",
+)
+
+
+def normalize_receipt_ocr_config(raw: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    src = dict(raw or {})
+    env_eng = os.environ.get("ALFRED_RECEIPT_OCR_ENGINE", "gemini_fallback_local").strip().lower()
+    eng = str(src.get("engine") or env_eng or "gemini_fallback_local").strip().lower()
+    if eng not in VALID_RECEIPT_OCR_ENGINES:
+        eng = "gemini_fallback_local"
+    gem_model = str(src.get("gemini_model") if "gemini_model" in src else os.environ.get("ALFRED_RECEIPT_OCR_GEMINI_MODEL", "")).strip()
+    v_raw = src.get("vault_local_only") if "vault_local_only" in src else os.environ.get("ALFRED_RECEIPT_VAULT_LOCAL_ONLY", "1")
+    if isinstance(v_raw, bool):
+        vault_local_only = v_raw
+    else:
+        vault_local_only = str(v_raw).strip().lower() not in ("0", "false", "no", "off")
+    return {
+        "engine": eng,
+        "gemini_model": gem_model,
+        "vault_local_only": vault_local_only,
+    }
+
+
+def load_receipt_ocr_config(redis_client: Any = None) -> dict[str, Any]:
+    if redis_client is not None:
+        try:
+            raw = redis_client.get(RECEIPT_OCR_CONFIG_REDIS_KEY)
+            if raw:
+                if isinstance(raw, bytes):
+                    raw = raw.decode("utf-8", errors="replace")
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return normalize_receipt_ocr_config(parsed)
+        except Exception:
+            pass
+    return normalize_receipt_ocr_config(None)
+
+
+def save_receipt_ocr_config(redis_client: Any, updates: Mapping[str, Any]) -> dict[str, Any]:
+    cur = load_receipt_ocr_config(redis_client)
+    merged = {**cur, **{k: v for k, v in (updates or {}).items() if v is not None}}
+    norm = normalize_receipt_ocr_config(merged)
+    if redis_client is not None:
+        try:
+            redis_client.set(RECEIPT_OCR_CONFIG_REDIS_KEY, json.dumps(norm, ensure_ascii=False))
+        except Exception as exc:
+            log.warning("Could not persist receipt OCR config in Redis: %s", exc)
+    return norm
 
 
 @dataclass(frozen=True)

@@ -613,8 +613,23 @@ class SignalChatWorker:
                 out_asset.append(stored)
             if not raw:
                 return None, None
+            eff_scope, eff_payer, eff_ben = _extract_receipt_caption_hints(
+                caption,
+                default_payer=paid_by,
+                default_scope=scope,
+            )
+            if beneficiary and not eff_ben:
+                eff_ben = beneficiary
+
             b64 = base64.b64encode(raw).decode("ascii")
-            parsed = SignalConnector.parse_receipt_locally(self.turn_handler.local_llm, b64, mime=ctype)
+            parsed = SignalConnector.parse_receipt_auto(
+                image_b64=b64,
+                mime=ctype,
+                local_llm=self.turn_handler.local_llm,
+                gemini_client=getattr(self.turn_handler, "gemini", None),
+                scope=eff_scope,
+                redis_client=self.redis,
+            )
             if not isinstance(parsed, dict) or not parsed:
                 return None, None
             if require_valid_receipt and not parsed.get("is_valid_receipt"):
@@ -647,19 +662,16 @@ class SignalChatWorker:
             currency = str(parsed.get("currency") or "PLN").strip().upper() or "PLN"
             date_str = str(parsed.get("date") or parsed.get("purchased_at") or "").strip()
             items = parsed.get("items") or []
-            eff_scope, eff_payer, eff_ben = _extract_receipt_caption_hints(
-                caption,
-                default_payer=paid_by,
-                default_scope=scope,
-            )
-            if beneficiary and not eff_ben:
-                eff_ben = beneficiary
+            ocr_backend = str(parsed.get("ocr_backend") or "local_gemma")
+            ocr_model = str(parsed.get("ocr_model") or ("gemini" if ocr_backend == "gemini" else "gemma-4-12b"))
+            ocr_lbl = f"Gemini ({ocr_model})" if ocr_backend == "gemini" else f"lokalnie ({ocr_model})"
+            parsed_cat = str(parsed.get("category") or "").strip().lower()
 
             # Automatically log parsed receipt as a SINGLE expense (linked to persistent local receipt photo!)
             saved_exp: dict[str, Any] | None = None
             if self.expense_mgr is not None and total is not None:
                 try:
-                    note_parts = ["Automatyczny odczyt paragonu z Signala (Gemma-4-12B)"]
+                    note_parts = [f"Automatyczny odczyt paragonu z Signala ({ocr_lbl})"]
                     if parsed.get("payment_method"):
                         note_parts.append(f"płatność: {parsed['payment_method']}")
                     if parsed.get("needs_review"):
@@ -668,6 +680,7 @@ class SignalChatWorker:
                         title=f"Paragon: {store}",
                         amount=total,
                         currency=currency,
+                        category=parsed_cat,
                         merchant=store,
                         scope=eff_scope,
                         paid_by=eff_payer,
@@ -687,7 +700,7 @@ class SignalChatWorker:
                     log.warning("Auto-saving receipt expense failed: %s", exp_exc)
 
             total_disp = format_pln(total, currency) if total is not None else f"? {currency}"
-            lines = [f"🧾 Paragon odczytany lokalnie (Gemma-4-12B): {store} — suma: {total_disp}".strip()]
+            lines = [f"🧾 Paragon odczytany ({ocr_lbl}): {store} — suma: {total_disp}".strip()]
             if date_str:
                 lines.append(f"Data: {date_str[:10]}")
             if isinstance(items, list) and items:

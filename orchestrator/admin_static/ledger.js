@@ -253,6 +253,12 @@
     document.querySelectorAll(".ledger-vault-opt").forEach((el) => {
       el.hidden = !data.debug_mode;
     });
+    if (data.receipt_ocr_config) {
+      const engEl = $("#exp-receipt-ocr-engine");
+      if (engEl && data.receipt_ocr_config.engine) engEl.value = data.receipt_ocr_config.engine;
+      const vEl = $("#exp-receipt-vault-local");
+      if (vEl && typeof data.receipt_ocr_config.vault_local_only === "boolean") vEl.checked = data.receipt_ocr_config.vault_local_only;
+    }
 
     const momPct = an.mom_delta_pct;
     const momBadge =
@@ -558,9 +564,11 @@
     const ben = $("#exp-receipt-ben")?.value || "";
     const scope = $("#exp-receipt-scope")?.value || "HOUSEHOLD";
     const autoSave = !!$("#exp-receipt-autosave")?.checked;
+    const ocrEngine = $("#exp-receipt-ocr-engine")?.value || "auto";
+    const engineLabel = ocrEngine.startsWith("gemini") ? "Gemini Vision" : ocrEngine === "local_only" ? "lokalny Gemma-4-12B" : "OCR";
 
     if (statusBox) {
-      statusBox.innerHTML = `<div class="alert alert-info">🔍 Przesyłanie paragonu <strong>${esc(file.name || "paragon.jpg")}</strong> i lokalny odczyt OCR (Gemma-4-12B, 0 chmury)…</div>`;
+      statusBox.innerHTML = `<div class="alert alert-info">🔍 Przesyłanie paragonu <strong>${esc(file.name || "paragon.jpg")}</strong> i odczyt (${esc(engineLabel)})…</div>`;
     }
     try {
       const dataUrl = await readFileAsDataUrl(file);
@@ -573,12 +581,19 @@
           paid_by: payer,
           beneficiary: ben,
           scope,
+          ocr_engine: ocrEngine,
           auto_save: autoSave,
           run_ocr: true,
         }),
       });
       const sug = res.suggested || {};
       const imgUrl = `/api/assets/local?uri=${encodeURIComponent(sug.receipt_asset_uri || "")}`;
+      const backendBadge = res.ocr_ok
+        ? (res.ocr_backend === "gemini"
+            ? `<span class="pill pill-purple">✨ Gemini (${esc(res.ocr_model || "vision")})</span>`
+            : `<span class="pill pill-ok">🏠 Gemma lokalnie (${esc(res.ocr_model || "gemma-4-12b")})</span>`) +
+          (res.ocr_fallback_used ? ` <span class="pill pill-muted" title="${esc(res.ocr_fallback_reason || "")}">↪️ fallback</span>` : "")
+        : "";
 
       if (res.saved && res.expense) {
         clearPendingReceiptAttachment();
@@ -587,7 +602,7 @@
           statusBox.innerHTML = `<div class="alert alert-ok" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
             <a href="${imgUrl}" target="_blank" rel="noopener"><img src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:72px;max-height:96px;border-radius:6px;border:1px solid var(--border)" /></a>
             <div>
-              <strong>✅ Automatycznie zapisano wydatek pojedynczy #${res.expense.expense_id}: ${esc(res.expense.title)} — ${fmtPln(res.expense.amount, res.expense.currency)}</strong>
+              <strong>✅ Automatycznie zapisano wydatek pojedynczy #${res.expense.expense_id}: ${esc(res.expense.title)} — ${fmtPln(res.expense.amount, res.expense.currency)}</strong> ${backendBadge}
               <div class="muted-note mt-4">Płatnik: ${esc(payerLbl(res.expense.paid_by))} • Dotyczy: ${esc(benLbl(res.expense.beneficiary, res.expense.beneficiary_label))} • Plik: <code>${esc(sug.receipt_asset_uri)}</code></div>
             </div>
           </div>`;
@@ -627,7 +642,7 @@
         statusBox.innerHTML = `<div class="alert alert-info" style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">
           <a href="${imgUrl}" target="_blank" rel="noopener"><img src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:86px;max-height:115px;border-radius:6px;border:1px solid var(--border)" /></a>
           <div style="flex:1;min-width:220px">
-            <div><strong>🧾 Paragon wczytany: ${esc(sug.merchant || sug.title || "Paragon")}</strong> ${sug.amount != null ? `— <strong>${fmtPln(sug.amount, sug.currency)}</strong>` : ""} ${sumBadge}</div>
+            <div><strong>🧾 Paragon wczytany: ${esc(sug.merchant || sug.title || "Paragon")}</strong> ${sug.amount != null ? `— <strong>${fmtPln(sug.amount, sug.currency)}</strong>` : ""} ${backendBadge} ${sumBadge}</div>
             ${ocrWarn}
             ${itemsPreview}
           </div>
@@ -864,6 +879,23 @@
     });
     $("#btn-exp-export-csv")?.addEventListener("click", exportExpensesCsv);
     $("#btn-exp-export-csv-single")?.addEventListener("click", exportExpensesCsv);
+
+    // Receipt OCR global engine settings (Panel Admina + Signal)
+    async function saveReceiptOcrSettings() {
+      try {
+        const eng = $("#exp-receipt-ocr-engine")?.value || "gemini_fallback_local";
+        const vLoc = !!$("#exp-receipt-vault-local")?.checked;
+        await apiJson("/api/expenses/receipt/ocr-config", {
+          method: "POST",
+          body: JSON.stringify({ engine: eng, vault_local_only: vLoc }),
+        });
+        showToast("⚙️ Zapisano ustawienia silnika OCR paragonów (Panel + Signal)");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+    $("#exp-receipt-ocr-engine")?.addEventListener("change", saveReceiptOcrSettings);
+    $("#exp-receipt-vault-local")?.addEventListener("change", saveReceiptOcrSettings);
 
     // Receipt upload dropzone (browse, drag & drop, clipboard paste)
     const dropzone = $("#exp-receipt-dropzone");

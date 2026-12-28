@@ -46,7 +46,14 @@ from orchestrator.backup_manager import (
     resolve_default_backups_dir,
     restore_backup_archive,
 )
-from orchestrator.connectors import SignalConnector, parse_calendar_feed_spec, parse_ics_events
+from orchestrator.connectors import (
+    VALID_RECEIPT_OCR_ENGINES,
+    SignalConnector,
+    load_receipt_ocr_config,
+    parse_calendar_feed_spec,
+    parse_ics_events,
+    save_receipt_ocr_config,
+)
 from orchestrator.household_ledger import (
     BENEFICIARY_LABELS,
     EXPENSE_BENEFICIARIES,
@@ -3981,6 +3988,10 @@ class AdminExtensions:
                 payers.append({"id": fallback_p, "label": fallback_p.capitalize()})
 
         beneficiaries = [{"id": b, "label": BENEFICIARY_LABELS.get(b, b.capitalize())} for b in EXPENSE_BENEFICIARIES] + extra_bens
+        redis_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+        ocr_cfg = load_receipt_ocr_config(redis_cli)
+        gem_cli = getattr(self.ctx, "gemini", None)
+        gem_ready = bool(gem_cli is not None and bool((getattr(gem_cli, "api_key", None) or "").strip()))
         return {
             "analytics": an,
             "expenses": items,
@@ -3989,10 +4000,25 @@ class AdminExtensions:
             "cadences": list(RECURRING_CADENCES),
             "payers": payers,
             "beneficiaries": beneficiaries,
+            "receipt_ocr_config": ocr_cfg,
+            "receipt_ocr_engines": list(VALID_RECEIPT_OCR_ENGINES),
+            "gemini_available": gem_ready,
             "debug_mode": inc_v,
             "household_group": {"id": hh[0], "name": hh[1]} if hh else None,
             "signal_board": exp_board,
         }
+
+    def save_receipt_ocr_settings(self, body: dict[str, Any]) -> dict[str, Any]:
+        redis_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+        updates: dict[str, Any] = {}
+        if "engine" in body:
+            updates["engine"] = body.get("engine")
+        if "gemini_model" in body:
+            updates["gemini_model"] = body.get("gemini_model")
+        if "vault_local_only" in body:
+            updates["vault_local_only"] = bool(body.get("vault_local_only"))
+        cfg = save_receipt_ocr_config(redis_cli, updates)
+        return {"ok": True, "receipt_ocr_config": cfg}
 
     def add_expense_entry(self, body: dict[str, Any]) -> dict[str, Any]:
         sc = str(body.get("scope") or "HOUSEHOLD")
@@ -4087,10 +4113,22 @@ class AdminExtensions:
         parsed: dict[str, Any] = {}
         ocr_ok = False
         ocr_error = ""
+        redis_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+        req_engine = str(body.get("ocr_engine") or "").strip().lower() or None
+        if req_engine == "auto":
+            req_engine = None
         if bool(body.get("run_ocr", True)):
             try:
                 clean_b64 = base64.b64encode(raw_bytes).decode("ascii")
-                parsed = SignalConnector.parse_receipt_locally(self.ctx.llm, clean_b64, mime=mime)
+                parsed = SignalConnector.parse_receipt_auto(
+                    image_b64=clean_b64,
+                    mime=mime,
+                    local_llm=getattr(self.ctx, "llm", None),
+                    gemini_client=getattr(self.ctx, "gemini", None),
+                    engine=req_engine,
+                    scope=sc,
+                    redis_client=redis_cli,
+                )
                 ocr_ok = bool(parsed)
                 if ocr_ok:
                     try:
@@ -4107,7 +4145,9 @@ class AdminExtensions:
         currency = str(parsed.get("currency") or "PLN").strip().upper()[:8] or "PLN"
         items = list(parsed.get("items") or [])
         items_hint = " ".join(str(it.get("name") or it.get("raw_name") or "") for it in items[:12] if isinstance(it, dict))
-        category = guess_expense_category(f"{title} {items_hint}", merchant, str(body.get("category") or ""))
+        parsed_cat = str(parsed.get("category") or "").strip().lower()
+        explicit_cat = str(body.get("category") or "").strip().lower() or (parsed_cat if parsed_cat in EXPENSE_CATEGORIES else "")
+        category = guess_expense_category(f"{title} {items_hint}", merchant, explicit_cat)
         exp_date = str(parsed.get("date") or dt.date.today().isoformat())[:10]
         eff_payer = normalize_payer(body.get("paid_by") or "przemek")
         eff_ben = normalize_beneficiary(
@@ -4117,7 +4157,10 @@ class AdminExtensions:
             title=title,
             merchant=merchant,
         )
-        note_parts = ["Paragon wgrany w Panelu Admina (OCR Gemma-4-12B)" if ocr_ok else "Paragon wgrany w Panelu Admina"]
+        ocr_backend = str(parsed.get("ocr_backend") or "")
+        ocr_model = str(parsed.get("ocr_model") or "")
+        ocr_lbl = f"Gemini ({ocr_model})" if ocr_backend == "gemini" else (f"Gemma ({ocr_model})" if ocr_model else "OCR")
+        note_parts = [f"Paragon wgrany w Panelu Admina ({ocr_lbl})" if ocr_ok else "Paragon wgrany w Panelu Admina"]
         if parsed.get("payment_method"):
             note_parts.append(f"płatność: {parsed['payment_method']}")
         if parsed.get("needs_review"):
@@ -4138,6 +4181,10 @@ class AdminExtensions:
             "needs_review": bool(parsed.get("needs_review")),
             "payment_method": parsed.get("payment_method"),
             "receipt_asset_uri": stored.local_uri,
+            "ocr_backend": ocr_backend or None,
+            "ocr_model": ocr_model or None,
+            "ocr_fallback_used": bool(parsed.get("ocr_fallback_used")),
+            "ocr_fallback_reason": parsed.get("ocr_fallback_reason"),
             "notes": " • ".join(note_parts),
         }
 
@@ -4164,6 +4211,10 @@ class AdminExtensions:
             "ok": True,
             "ocr_ok": ocr_ok,
             "ocr_error": ocr_error or None,
+            "ocr_backend": ocr_backend or None,
+            "ocr_model": ocr_model or None,
+            "ocr_fallback_used": bool(parsed.get("ocr_fallback_used")),
+            "ocr_fallback_reason": parsed.get("ocr_fallback_reason"),
             "saved": saved_exp is not None,
             "expense": saved_exp,
             "parsed": parsed,

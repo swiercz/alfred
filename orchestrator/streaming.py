@@ -239,6 +239,7 @@ _PURPOSE_TO_PROFILE: dict[str, str] = {
     "skill:web-research-brief": "research",
     "mediator": "mediator",
     "skill:mediator-fact-check": "mediator",
+    "receipt_ocr": "research",
     "deep_async": "deep_async",
     "signal_deep": "deep_async",
 }
@@ -682,3 +683,148 @@ class GeminiClient:
             cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw)
             return json.loads(cleaned)
         return raw
+
+    def generate_json_with_image(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        image_b64: str,
+        mime: str = "image/jpeg",
+        purpose: str = "receipt_ocr",
+        data_classes: set[str] | frozenset[str] = frozenset(),
+        model: str | None = None,
+        temperature: float = 0.0,
+        max_output_tokens: int = 2048,
+        response_schema: Mapping[str, Any] | None = None,
+        timeout: int = 25,
+    ) -> tuple[dict[str, Any], str]:
+        """Run a multimodal (image + prompt) JSON extraction on Gemini through EgressGuard + GeminiModelRouter.
+
+        Returns `(parsed_json_dict, used_model_name)` and fails over cleanly across candidate models
+        on HTTP 404/429/5xx or timeouts.
+        """
+        assert self.router is not None
+        candidates = self._resolve_candidates(purpose=purpose, explicit_model=model)
+        if not candidates:
+            raise RuntimeError(f"All Gemini models for purpose={purpose!r} are currently in cooldown/exhausted")
+
+        clean_mime = (mime or "image/jpeg").split(";", 1)[0].strip().lower()
+        clean_b64 = (image_b64 or "").strip()
+        if clean_b64.startswith("data:") and "," in clean_b64:
+            clean_b64 = clean_b64.split(",", 1)[1].strip()
+        if not clean_b64:
+            raise ValueError("Empty image_b64 for Gemini vision call")
+
+        def _build_payload(target_model: str) -> bytes:
+            gen_cfg: dict[str, Any] = {
+                "temperature": float(temperature),
+                "maxOutputTokens": int(max_output_tokens),
+                "responseMimeType": "application/json",
+            }
+            eff_thinking = thinking_level_for_model(target_model, self.thinking_level)
+            if eff_thinking:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": eff_thinking}
+            if response_schema is not None:
+                gen_cfg["responseJsonSchema"] = dict(response_schema)
+            body: dict[str, Any] = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {"text": user_prompt},
+                            {"inlineData": {"mimeType": clean_mime, "data": clean_b64}},
+                        ],
+                    }
+                ],
+                "generationConfig": gen_cfg,
+            }
+            return json.dumps(body).encode("utf-8")
+
+        primary_model = candidates[0]
+        primary_payload = _build_payload(primary_model)
+
+        # Mandatory EgressGuard gate BEFORE key check or opening any network socket
+        self.egress.check_and_log(
+            destination="gemini",
+            model=primary_model,
+            purpose=purpose,
+            payload_bytes=len(primary_payload),
+            data_classes=data_classes,
+        )
+
+        key = (self.api_key or "").strip()
+        if not key:
+            raise RuntimeError("GEMINI_API_KEY is not configured")
+
+        eff_timeout = max(5, int(timeout or self.timeout or 25))
+        last_err = "no Gemini models attempted"
+        for idx, target_model in enumerate(candidates):
+            payload = primary_payload if idx == 0 else _build_payload(target_model)
+            if idx > 0:
+                self.egress.check_and_log(
+                    destination="gemini",
+                    model=target_model,
+                    purpose=f"{purpose}:failover",
+                    payload_bytes=len(payload),
+                    data_classes=data_classes,
+                )
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{target_model}:generateContent"
+            req = urllib.request.Request(
+                endpoint,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": key,
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
+                    resp_obj = json.loads(resp.read().decode("utf-8", errors="replace"))
+                parts_txt: list[str] = []
+                for cand in resp_obj.get("candidates") or []:
+                    for part in (cand.get("content") or {}).get("parts") or []:
+                        if part.get("thought"):
+                            continue
+                        if part.get("text"):
+                            parts_txt.append(str(part["text"]))
+                raw_text = "".join(parts_txt).strip()
+                cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw_text, flags=re.IGNORECASE | re.DOTALL).strip()
+                parsed_obj: dict[str, Any] | None = None
+                try:
+                    p = json.loads(cleaned)
+                    if isinstance(p, dict):
+                        parsed_obj = p
+                except ValueError:
+                    m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+                    if m:
+                        p = json.loads(m.group(0))
+                        if isinstance(p, dict):
+                            parsed_obj = p
+                if not isinstance(parsed_obj, dict):
+                    raise RuntimeError(f"Gemini ({target_model}) did not return JSON object: {raw_text[:160]!r}")
+                self.last_used_model = target_model
+                self.router.record_success(target_model)
+                return parsed_obj, target_model
+            except TimeoutError:
+                cooldown_s, reason = self.router.record_failure(target_model, is_timeout=True)
+                last_err = f"Gemini vision timeout after {eff_timeout}s ({target_model})"
+                log.warning("%s -> cooldown %.0fs (%s)", last_err, cooldown_s, reason)
+                continue
+            except urllib.error.HTTPError as exc:
+                full_detail = exc.read().decode("utf-8", errors="replace").replace(key, "***")
+                detail = full_detail[:400]
+                last_err = f"Gemini HTTP {exc.code} ({target_model}): {detail}"
+                if exc.code in (400, 404, 429, 500, 502, 503, 504):
+                    if exc.code in (404, 429, 500, 502, 503, 504):
+                        cooldown_s, reason = self.router.record_failure(
+                            target_model, status_code=exc.code, detail=full_detail
+                        )
+                        log.warning(
+                            "Gemini vision %s HTTP %d (%s, cooldown %.0fs) -> trying next candidate",
+                            target_model, exc.code, reason, cooldown_s,
+                        )
+                    continue
+                raise RuntimeError(last_err) from None
+        raise RuntimeError(last_err)

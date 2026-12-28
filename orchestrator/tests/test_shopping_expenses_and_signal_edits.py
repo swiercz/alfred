@@ -15,7 +15,13 @@ from unittest.mock import MagicMock
 
 from orchestrator.admin_extensions import AdminExtensions
 from orchestrator.asset_store import LocalAssetStore
-from orchestrator.connectors import SignalConnector
+from orchestrator.connectors import (
+    SignalConnector,
+    load_receipt_ocr_config,
+    save_receipt_ocr_config,
+)
+from orchestrator.egress import EgressBlockedError, EgressGuard
+from orchestrator.streaming import GeminiClient, GeminiModelRouter
 from orchestrator.household_ledger import (
     SIGNAL_MAX_EDITS_PER_ANCHOR,
     ExpenseManager,
@@ -333,6 +339,8 @@ class TestSignalInPlaceEditing(unittest.TestCase):
             "recurring-edit-modal",
             "recurring-log-modal",
             "exp-receipt-dropzone",
+            "exp-receipt-ocr-engine",
+            "exp-receipt-vault-local",
             "exp-add-ben",
             "rec-add-variable",
             "sig-cfg-edit-in-place",
@@ -505,6 +513,132 @@ class TestSignalReceiptAndAdminUpload(unittest.TestCase):
             self.assertEqual(res["suggested"]["category"], "rozrywka i wyjścia")
             self.assertTrue(res["suggested"]["receipt_asset_uri"].startswith("local://receipts/"))
             self.assertEqual(len(res["suggested"]["items"]), 2)
+
+    def test_gemini_vision_receipt_ocr_failover_local_fallback_and_vault_guard(self) -> None:
+        from unittest.mock import patch
+        import io
+        import urllib.error
+
+        # 1. GeminiClient.generate_json_with_image: 429 failover + EgressGuard audit + STRICT_LOCAL block
+        eg = EgressGuard()
+        router = GeminiModelRouter(profiles={"research": ("gemini-3-flash-preview", "gemini-3.1-flash-lite")})
+        gem = GeminiClient(egress=eg, api_key="TEST_KEY_NOT_REAL", router=router)
+        b64_img = base64.b64encode(_TINY_PNG).decode("ascii")
+
+        # STRICT_LOCAL data class must still be blocked BEFORE any network call!
+        with self.assertRaises(EgressBlockedError):
+            gem.generate_json_with_image(
+                system_prompt="sys",
+                user_prompt="usr",
+                image_b64=b64_img,
+                data_classes={"receipt_original"},
+            )
+
+        calls_urls: list[str] = []
+
+        class _FakeResp:
+            def __init__(self, payload: dict[str, Any]) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *_a: Any) -> bool:
+                return False
+
+        def _fake_urlopen(req: Any, timeout: int = 25) -> _FakeResp:
+            calls_urls.append(req.full_url)
+            if "gemini-3-flash-preview" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 429, "Quota", {}, io.BytesIO(b'{"error":"RESOURCE_EXHAUSTED"}'))
+            return _FakeResp(
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {
+                                                "is_receipt": True,
+                                                "merchant": "Lidl",
+                                                "purchased_at": "2026-12-28T11:30",
+                                                "total": 162.40,
+                                                "currency": "PLN",
+                                                "payment_method": "card",
+                                                "category": "spożywcze",
+                                                "items": [{"raw_name": "Masło", "amount": 162.40}],
+                                            }
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            )
+
+        with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            parsed_gem = SignalConnector.parse_receipt_auto(
+                image_b64=b64_img,
+                mime="image/png",
+                gemini_client=gem,
+                local_llm=MagicMock(),
+                engine="gemini_fallback_local",
+                scope="HOUSEHOLD",
+            )
+        self.assertEqual(len(calls_urls), 2)
+        self.assertEqual(parsed_gem["ocr_backend"], "gemini")
+        self.assertEqual(parsed_gem["ocr_model"], "gemini-3.1-flash-lite")
+        self.assertFalse(parsed_gem["ocr_fallback_used"])
+        self.assertEqual(parsed_gem["merchant"], "Lidl")
+        self.assertEqual(parsed_gem["total"], 162.40)
+        self.assertEqual(parsed_gem["category"], "spożywcze")
+        self.assertTrue(any(r.purpose == "receipt_ocr" and not r.blocked for r in eg.records))
+
+        # 2. Gemini fails completely -> seamless fallback to local Gemma-4-12B!
+        bad_gem = MagicMock()
+        bad_gem.api_key = "KEY"
+        bad_gem.generate_json_with_image.side_effect = RuntimeError("Gemini offline")
+        good_local = MagicMock()
+        good_local.run_skill.return_value = {
+            "choices": [{"message": {"content": '{"merchant":"Biedronka","purchased_at":"2026-12-28","total":49.90,"items":[{"raw_name":"Chleb","amount":49.90}]}'}}]
+        }
+        fb = SignalConnector.parse_receipt_auto(
+            image_b64=b64_img,
+            mime="image/png",
+            gemini_client=bad_gem,
+            local_llm=good_local,
+            engine="gemini_fallback_local",
+            scope="HOUSEHOLD",
+        )
+        self.assertEqual(fb["ocr_backend"], "local_gemma")
+        self.assertTrue(fb["ocr_fallback_used"])
+        self.assertEqual(fb["merchant"], "Biedronka")
+        self.assertEqual(fb["total"], 49.90)
+
+        # 3. PRIVATE:* vault receipt stays strictly local on Gemma (vault_local_only=True by default -> 0 Gemini calls!)
+        vault_gem = MagicMock()
+        vault_gem.api_key = "KEY"
+        vault_res = SignalConnector.parse_receipt_auto(
+            image_b64=b64_img,
+            mime="image/png",
+            gemini_client=vault_gem,
+            local_llm=good_local,
+            engine="gemini_fallback_local",
+            scope="PRIVATE:przemek",
+        )
+        vault_gem.generate_json_with_image.assert_not_called()
+        self.assertEqual(vault_res["ocr_backend"], "local_gemma")
+
+        # 4. Redis config persistence for global receipt OCR engine
+        fake_r = _FakeRedis()
+        saved_cfg = save_receipt_ocr_config(fake_r, {"engine": "local_fallback_gemini", "vault_local_only": False})
+        self.assertEqual(saved_cfg["engine"], "local_fallback_gemini")
+        self.assertFalse(saved_cfg["vault_local_only"])
+        self.assertEqual(load_receipt_ocr_config(fake_r)["engine"], "local_fallback_gemini")
 
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL expenses tests")

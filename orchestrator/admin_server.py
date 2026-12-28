@@ -11749,6 +11749,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.update_expense_entry(body))
                 elif path == "/api/expenses/receipt/parse":
                     self._send_json(ctx.ext.parse_uploaded_receipt(body))
+                elif path == "/api/expenses/receipt/ocr-config":
+                    self._send_json(ctx.ext.save_receipt_ocr_settings(body))
                 elif path == "/api/expenses/bulk":
                     self._send_json(ctx.ext.bulk_expenses_action(body))
                 elif path == "/api/expenses/recurring/add":

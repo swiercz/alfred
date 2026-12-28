@@ -851,8 +851,17 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>📷 Dodaj wydatek pojedynczy przez upload paragonu (lokalny OCR Gemma-4-12B)</h2>
-                <div class="muted-note mt-4">Przeciągnij zdjęcie paragonu, wybierz plik z dysku albo wklej ze schowka (<code>Ctrl+V</code>). Zdjęcie zapisze się trwale na hoście (<code>/data/assets/receipts/</code>), a Gemma-4-12B lokalnie odczyta sklep, datę, kwotę i pozycje (<strong>0 chmury</strong>). Paragony wysłane na Signal dodają się tu automatycznie!</div>
+                <h2>📷 Dodaj wydatek pojedynczy przez upload paragonu (Gemini Vision / Gemma OCR)</h2>
+                <div class="muted-note mt-4">Przeciągnij zdjęcie paragonu, wybierz plik z dysku albo wklej ze schowka (<code>Ctrl+V</code>). Oryginał zapisuje się trwale na hoście (<code>/data/assets/receipts/</code>), a OCR odczytuje sklep, datę, kwotę, kategorię i pozycje. Ustawienie silnika obok działa globalnie dla <strong>Panelu Admina i Signala</strong>.</div>
+              </div>
+              <div class="btn-row" style="gap:8px;flex-wrap:wrap">
+                <select id="exp-receipt-ocr-engine" title="Globalny silnik OCR paragonów (Panel Admina + Signal)" style="width:235px">
+                  <option value="gemini_fallback_local">✨ Gemini Vision → fallback Gemma</option>
+                  <option value="local_fallback_gemini">🏠 Gemma lokalnie → fallback Gemini</option>
+                  <option value="gemini_only">☁️ Tylko Gemini Vision</option>
+                  <option value="local_only">🔒 Tylko lokalnie (Gemma-4-12B)</option>
+                </select>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px" title="Paragony prywatne (PRIVATE:*) zawsze przetwarzaj wyłącznie lokalnie na Gemmie"><input type="checkbox" id="exp-receipt-vault-local" checked /> 🔒 Sejfy lokalnie</label>
               </div>
             </div>
             <div id="exp-receipt-dropzone" class="mt-8" style="border:2px dashed var(--border);border-radius:10px;padding:14px 16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:rgba(56,189,248,.04);cursor:pointer">
