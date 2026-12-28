@@ -2583,9 +2583,36 @@ class PostgresStore:
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS beneficiary TEXT NOT NULL DEFAULT 'wspolne';
+                ALTER TABLE expenses ADD COLUMN IF NOT EXISTS external_receipt_key TEXT;
                 CREATE INDEX IF NOT EXISTS idx_expenses_date_scope ON expenses (expense_date DESC, scope);
                 CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category, expense_date DESC);
                 CREATE INDEX IF NOT EXISTS idx_expenses_beneficiary ON expenses (beneficiary, expense_date DESC);
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_expenses_ext_receipt_key
+                    ON expenses (external_receipt_key)
+                    WHERE external_receipt_key IS NOT NULL;
+
+                -- E-Receipts Provider Accounts (Lidl Plus / Moja Biedronka: OAuth2 PKCE, Bearer/Refresh Token, or IMAP Email)
+                CREATE TABLE IF NOT EXISTS receipt_provider_accounts (
+                    account_id SERIAL PRIMARY KEY,
+                    provider TEXT NOT NULL CHECK (provider IN ('lidl', 'biedronka')),
+                    label TEXT NOT NULL,
+                    owner_id TEXT NOT NULL DEFAULT 'przemek' CHECK (owner_id IN ('przemek', 'marta')),
+                    default_scope TEXT NOT NULL DEFAULT 'HOUSEHOLD' CHECK (default_scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+                    default_beneficiary TEXT NOT NULL DEFAULT 'wspolne',
+                    country TEXT NOT NULL DEFAULT 'PL',
+                    language TEXT NOT NULL DEFAULT 'pl',
+                    auth_mode TEXT NOT NULL DEFAULT 'oauth_token' CHECK (auth_mode IN ('oauth_token', 'session_token', 'imap_email')),
+                    credentials_json TEXT NOT NULL DEFAULT '{}',
+                    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                    auto_sync_interval_minutes INTEGER NOT NULL DEFAULT 60,
+                    auto_mark_shopping BOOLEAN NOT NULL DEFAULT FALSE,
+                    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'connected', 'needs_reauth', 'error')),
+                    last_error TEXT NOT NULL DEFAULT '',
+                    last_sync_at TIMESTAMPTZ,
+                    receipts_synced_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
                 UPDATE expenses
                 SET beneficiary = CASE
                     WHEN scope = 'PRIVATE:przemek' THEN 'przemek'
@@ -13744,6 +13771,254 @@ class PostgresStore:
         acc = self.get_calendar_account(int(account_id), include_secrets=False)
         assert acc is not None
         return acc
+
+    # ------------------------------------------------------------------
+    # E-Receipt Provider Accounts (Lidl Plus / Moja Biedronka)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _redact_receipt_credentials(raw_json: str, auth_mode: str) -> dict[str, Any]:
+        try:
+            data = json.loads(raw_json or "{}")
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        return {
+            "auth_mode": auth_mode,
+            "has_refresh_token": bool(str(data.get("refresh_token") or "").strip()),
+            "has_access_token": bool(str(data.get("access_token") or "").strip()),
+            "has_cookie": bool(str(data.get("cookie") or "").strip()),
+            "expires_at": int(data.get("expires_at") or 0) or None,
+            "app_version": str(data.get("app_version") or ""),
+            "api_base_url": str(data.get("api_base_url") or ""),
+            "receipts_endpoint": str(data.get("receipts_endpoint") or ""),
+            "imap_host": str(data.get("imap_host") or ""),
+            "imap_port": int(data.get("imap_port") or 993) if data.get("imap_host") else None,
+            "imap_user": str(data.get("imap_user") or ""),
+            "imap_folder": str(data.get("imap_folder") or "INBOX") if data.get("imap_host") else "",
+            "has_imap_password": bool(str(data.get("imap_password") or "").strip()),
+        }
+
+    def list_receipt_provider_accounts(
+        self,
+        *,
+        enabled_only: bool = False,
+        provider: str = "",
+        include_secrets: bool = False,
+    ) -> list[dict[str, Any]]:
+        conds: list[str] = []
+        params: list[Any] = []
+        if enabled_only:
+            conds.append("enabled = TRUE")
+        if provider and provider.strip().lower() in ("lidl", "biedronka"):
+            conds.append("provider = %s")
+            params.append(provider.strip().lower())
+        where_sql = f"WHERE {' AND '.join(conds)}" if conds else ""
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT account_id, provider, label, owner_id, default_scope, default_beneficiary,
+                       country, language, auth_mode, credentials_json, enabled,
+                       auto_sync_interval_minutes, auto_mark_shopping, status, last_error,
+                       last_sync_at, receipts_synced_count, created_at, updated_at
+                FROM receipt_provider_accounts
+                {where_sql}
+                ORDER BY account_id ASC
+                """,
+                tuple(params),
+            )
+            rows = cur.fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            raw_json = str(r[9] or "{}")
+            amode = str(r[8] or "oauth_token")
+            rec: dict[str, Any] = {
+                "account_id": int(r[0]),
+                "provider": str(r[1] or "lidl"),
+                "label": str(r[2] or ""),
+                "owner_id": str(r[3] or "przemek"),
+                "default_scope": str(r[4] or "HOUSEHOLD"),
+                "default_beneficiary": str(r[5] or "wspolne"),
+                "country": str(r[6] or "PL"),
+                "language": str(r[7] or "pl"),
+                "auth_mode": amode,
+                "enabled": bool(r[10]),
+                "auto_sync_interval_minutes": int(r[11] or 60),
+                "auto_mark_shopping": bool(r[12]),
+                "status": str(r[13] or "pending"),
+                "last_error": str(r[14] or ""),
+                "last_sync_at": r[15].isoformat() if r[15] else None,
+                "receipts_synced_count": int(r[16] or 0),
+                "created_at": r[17].isoformat() if r[17] else None,
+                "updated_at": r[18].isoformat() if r[18] else None,
+                "credentials_meta": self._redact_receipt_credentials(raw_json, amode),
+            }
+            if include_secrets:
+                try:
+                    rec["credentials"] = json.loads(raw_json) if raw_json else {}
+                except Exception:
+                    rec["credentials"] = {}
+            out.append(rec)
+        return out
+
+    def get_receipt_provider_account(self, account_id: int, *, include_secrets: bool = False) -> dict[str, Any] | None:
+        for acc in self.list_receipt_provider_accounts(include_secrets=include_secrets):
+            if acc["account_id"] == int(account_id):
+                return acc
+        return None
+
+    def upsert_receipt_provider_account(
+        self,
+        *,
+        account_id: int | None = None,
+        provider: str,
+        label: str,
+        owner_id: str = "przemek",
+        default_scope: str = "HOUSEHOLD",
+        default_beneficiary: str = "wspolne",
+        country: str = "PL",
+        language: str = "pl",
+        auth_mode: str = "oauth_token",
+        credentials: Mapping[str, Any] | None = None,
+        enabled: bool = True,
+        auto_sync_interval_minutes: int = 60,
+        auto_mark_shopping: bool = False,
+        status: str | None = None,
+        last_error: str | None = None,
+    ) -> dict[str, Any]:
+        prov = str(provider or "").strip().lower()
+        if prov not in ("lidl", "biedronka"):
+            raise ValueError(f"Nieobsługiwany dostawca e-paragonów: {provider!r} (dozwolone: lidl, biedronka)")
+        own = str(owner_id or "przemek").strip().lower()
+        if own not in ("przemek", "marta"):
+            own = "przemek"
+        sc = str(default_scope or "HOUSEHOLD").strip()
+        if sc not in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+            sc = "HOUSEHOLD"
+        ben = str(default_beneficiary or "wspolne").strip().lower() or "wspolne"
+        amode = str(auth_mode or "oauth_token").strip().lower()
+        if amode not in ("oauth_token", "session_token", "imap_email"):
+            amode = "oauth_token"
+        lbl = (label or "").strip() or (f"{'Lidl Plus' if prov == 'lidl' else 'Moja Biedronka'} ({own.capitalize()})")
+        cc = (country or "PL").strip().upper()[:2] or "PL"
+        lang = (language or "pl").strip().lower()[:2] or "pl"
+        iv = max(5, min(1440, int(auto_sync_interval_minutes or 60)))
+
+        with self._tx() as cur:
+            if account_id is not None:
+                cur.execute(
+                    "SELECT credentials_json, status, last_error FROM receipt_provider_accounts WHERE account_id = %s",
+                    (int(account_id),),
+                )
+                prev = cur.fetchone()
+                if prev is None:
+                    raise FileNotFoundError(f"Nie znaleziono konta e-paragonów #{account_id}")
+                try:
+                    merged_creds = json.loads(prev[0] or "{}")
+                    if not isinstance(merged_creds, dict):
+                        merged_creds = {}
+                except Exception:
+                    merged_creds = {}
+                if credentials:
+                    for k, v in dict(credentials).items():
+                        if v is not None and str(v) != "":
+                            merged_creds[k] = v
+                eff_status = status if status in ("pending", "connected", "needs_reauth", "error") else str(prev[1] or "pending")
+                eff_err = last_error if last_error is not None else str(prev[2] or "")
+                cur.execute(
+                    """
+                    UPDATE receipt_provider_accounts
+                    SET provider = %s, label = %s, owner_id = %s, default_scope = %s, default_beneficiary = %s,
+                        country = %s, language = %s, auth_mode = %s, credentials_json = %s, enabled = %s,
+                        auto_sync_interval_minutes = %s, auto_mark_shopping = %s, status = %s, last_error = %s,
+                        updated_at = NOW()
+                    WHERE account_id = %s
+                    RETURNING account_id
+                    """,
+                    (
+                        prov, lbl[:120], own, sc, ben[:32], cc, lang, amode,
+                        json.dumps(merged_creds, ensure_ascii=False), bool(enabled), iv, bool(auto_mark_shopping),
+                        eff_status, eff_err[:400], int(account_id),
+                    ),
+                )
+                aid = int(cur.fetchone()[0])
+            else:
+                creds_dict = {k: v for k, v in dict(credentials or {}).items() if v is not None and str(v) != ""}
+                has_auth = bool(
+                    creds_dict.get("refresh_token")
+                    or creds_dict.get("access_token")
+                    or (creds_dict.get("imap_host") and creds_dict.get("imap_user") and creds_dict.get("imap_password"))
+                )
+                eff_status = status if status in ("pending", "connected", "needs_reauth", "error") else ("connected" if has_auth else "pending")
+                cur.execute(
+                    """
+                    INSERT INTO receipt_provider_accounts (
+                        provider, label, owner_id, default_scope, default_beneficiary,
+                        country, language, auth_mode, credentials_json, enabled,
+                        auto_sync_interval_minutes, auto_mark_shopping, status, last_error
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING account_id
+                    """,
+                    (
+                        prov, lbl[:120], own, sc, ben[:32], cc, lang, amode,
+                        json.dumps(creds_dict, ensure_ascii=False), bool(enabled), iv, bool(auto_mark_shopping),
+                        eff_status, (last_error or "")[:400],
+                    ),
+                )
+                aid = int(cur.fetchone()[0])
+        acc = self.get_receipt_provider_account(aid, include_secrets=False)
+        assert acc is not None
+        return acc
+
+    def update_receipt_provider_account_tokens(self, account_id: int, credentials: Mapping[str, Any]) -> None:
+        with self._tx() as cur:
+            cur.execute("SELECT credentials_json FROM receipt_provider_accounts WHERE account_id = %s", (int(account_id),))
+            row = cur.fetchone()
+            if row is None:
+                return
+            try:
+                merged = json.loads(row[0] or "{}")
+                if not isinstance(merged, dict):
+                    merged = {}
+            except Exception:
+                merged = {}
+            for k, v in dict(credentials or {}).items():
+                if v is not None and str(v) != "":
+                    merged[k] = v
+            cur.execute(
+                "UPDATE receipt_provider_accounts SET credentials_json = %s, updated_at = NOW() WHERE account_id = %s",
+                (json.dumps(merged, ensure_ascii=False), int(account_id)),
+            )
+
+    def update_receipt_provider_account_sync(
+        self,
+        account_id: int,
+        *,
+        status: str = "connected",
+        last_error: str = "",
+        added_count: int = 0,
+    ) -> None:
+        eff_st = status if status in ("pending", "connected", "needs_reauth", "error") else "connected"
+        with self._tx() as cur:
+            cur.execute(
+                """
+                UPDATE receipt_provider_accounts
+                SET status = %s,
+                    last_error = %s,
+                    last_sync_at = NOW(),
+                    receipts_synced_count = receipts_synced_count + %s,
+                    updated_at = NOW()
+                WHERE account_id = %s
+                """,
+                (eff_st, (last_error or "")[:400], max(0, int(added_count or 0)), int(account_id)),
+            )
+
+    def delete_receipt_provider_account(self, account_id: int) -> dict[str, Any]:
+        with self._tx() as cur:
+            cur.execute("DELETE FROM receipt_provider_accounts WHERE account_id = %s RETURNING account_id", (int(account_id),))
+            deleted = cur.fetchone() is not None
+        return {"ok": True, "deleted": deleted, "account_id": int(account_id)}
 
     def delete_calendar_account(self, account_id: int) -> dict[str, Any]:
         with self._tx() as cur:

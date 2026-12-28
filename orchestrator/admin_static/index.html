@@ -792,6 +792,7 @@
           <button type="button" class="subtab-btn active" data-subtab="overview">📊 Podsumowanie i Rozliczenie</button>
           <button type="button" class="subtab-btn" data-subtab="single">🧾 Wydatki pojedyncze i Paragony</button>
           <button type="button" class="subtab-btn" data-subtab="recurring">🔁 Wydatki powtarzalne</button>
+          <button type="button" class="subtab-btn" data-subtab="ereceipts">🏪 E-Paragony (Lidl / Biedronka)</button>
         </div>
 
         <div id="subpanel-expenses-overview" class="subpanel active">
@@ -981,6 +982,8 @@
               </select>
               <select id="exp-filter-source">
                 <option value="all">Wszystkie źródła</option>
+                <option value="eparagon_lidl">🟡 Lidl Plus (e-paragon)</option>
+                <option value="eparagon_biedronka">🐞 Biedronka (e-paragon)</option>
                 <option value="receipt">🧾 Paragon (OCR)</option>
                 <option value="manual">✍️ Ręczny</option>
                 <option value="recurring">🔁 Powtarzalny</option>
@@ -1118,6 +1121,219 @@
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+
+        <div id="subpanel-expenses-ereceipts" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🏪 Automatyczne E-Paragony — Lidl Plus &amp; Moja Biedronka</h2>
+                <div class="muted-note mt-4">Podłącz konta <strong>Lidl Plus (PL)</strong> oraz <strong>Moja Biedronka</strong> dla Przemka i Marty (każdy domownik może mieć własne konto). Alfred automatycznie pobiera nowe e-paragony, zapisuje dokładne pozycje z wagą/sztukami i rabatami, deduplikuje względem paragonów OCR, archiwizuje oryginał w <code>/data/assets/receipts/</code> i aktualizuje pamięć L3 (<code>finance</code>).</div>
+              </div>
+              <div class="btn-row">
+                <button type="button" id="btn-ereceipts-sync-all" class="btn btn-primary btn-sm">🔄 Synchronizuj wszystkie teraz</button>
+                <button type="button" id="btn-ereceipts-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+              </div>
+            </div>
+            <div id="ereceipts-sync-banner" class="mt-8"></div>
+            <div id="ereceipts-accounts-list" class="grid-2 mt-12" style="gap:10px">
+              <div class="muted-note">Ładowanie połączonych kont e-paragonów…</div>
+            </div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2 id="er-form-heading">➕ Podłącz lub edytuj konto Lidl Plus / Moja Biedronka</h2>
+                <div class="muted-note mt-4">Obsługiwane są 3 tryby: <strong>OAuth2 PKCE</strong> (logowanie w Twojej przeglądarce → wklej link zwrotny lub <code>refresh_token</code>), <strong>Token sesyjny / API</strong> (Bearer + opcjonalny niestandardowy endpoint) oraz <strong>Automatyczna skrzynka IMAP</strong> (100% odporne na zmiany API i Cloudflare — automatyczne czytanie e-paragonów z maila).</div>
+              </div>
+              <button type="button" id="btn-er-form-reset" class="btn btn-secondary btn-sm hidden">✖ Anuluj edycję</button>
+            </div>
+
+            <form id="er-account-form" class="mt-12">
+              <input type="hidden" id="er-acc-id" value="" />
+              <input type="hidden" id="er-oauth-state" value="" />
+              <div class="controls-grid">
+                <label>
+                  Sieć sklepów
+                  <select id="er-provider">
+                    <option value="lidl">🟡 Lidl Plus (PL)</option>
+                    <option value="biedronka">🐞 Moja Biedronka</option>
+                  </select>
+                </label>
+                <label>
+                  Tryb połączenia
+                  <select id="er-auth-mode">
+                    <option value="oauth_token">🔐 OAuth2 PKCE / Refresh Token (zalecane dla Lidl Plus)</option>
+                    <option value="imap_email">📧 Automatyczna skrzynka IMAP (niezawodne dla Biedronki i Lidla)</option>
+                    <option value="session_token">🔑 Token sesyjny Bearer / własny endpoint API</option>
+                  </select>
+                </label>
+                <label>
+                  Nazwa konta
+                  <input type="text" id="er-label" placeholder="np. Lidl Plus — Przemek" />
+                </label>
+                <label>
+                  Domyślny płatnik (właściciel konta)
+                  <select id="er-owner">
+                    <option value="przemek">👤 Przemek</option>
+                    <option value="marta">👤 Marta</option>
+                  </select>
+                </label>
+                <label>
+                  Domyślne „Dotyczy”
+                  <select id="er-beneficiary">
+                    <option value="wspolne">👥 Wspólne</option>
+                    <option value="dom">🏠 Dom</option>
+                    <option value="romek">🧒 Romek</option>
+                    <option value="przemek">👤 Przemek</option>
+                    <option value="marta">👤 Marta</option>
+                  </select>
+                </label>
+                <label>
+                  Zakres pamięci / wydatków
+                  <select id="er-scope">
+                    <option value="HOUSEHOLD">🏠 Wspólne (HOUSEHOLD)</option>
+                    <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
+                    <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
+                  </select>
+                </label>
+                <label>
+                  Auto-synchronizacja co (min)
+                  <input type="number" id="er-interval" min="5" max="1440" value="60" />
+                </label>
+              </div>
+
+              <div class="controls-toggles mt-8">
+                <label class="chk"><input type="checkbox" id="er-enabled" checked /> ✅ Aktywna automatyczna synchronizacja w tle</label>
+                <label class="chk" title="Automatycznie oznacza na Liście zakupów produkty znalezione na nowym e-paragonie"><input type="checkbox" id="er-auto-shop" /> 🛒 Odhaczaj kupione pozycje z Listy zakupów</label>
+              </div>
+
+              <!-- Mode A: OAuth2 PKCE / Refresh Token -->
+              <div id="er-mode-oauth" class="subcard mt-12">
+                <div class="dbg-sec-title">🔐 Krok 1: Logowanie OAuth2 PKCE w Twojej przeglądarce (lub wklej gotowy Refresh Token)</div>
+                <div class="muted-note mt-4" id="er-oauth-help">Kliknij przycisk poniżej, aby wygenerować oficjalny link logowania Lidl Plus. Zaloguj się w swojej przeglądarce (przejdź ew. kod SMS), a po przekierowaniu na <code>com.lidlplus.app://callback?code=…</code> skopiuj cały adres z paska (lub DevTools → Network) i wklej poniżej. Alternatywnie wklej gotowy <code>refresh_token</code> (np. z <code>lidl-plus auth</code>).</div>
+                <div class="btn-row mt-8" style="flex-wrap:wrap">
+                  <button type="button" id="btn-er-oauth-init" class="btn btn-secondary btn-sm">🔗 Wygeneruj link logowania OAuth2 PKCE</button>
+                  <a id="er-oauth-link" class="btn btn-primary btn-sm hidden" target="_blank" rel="noopener">🌐 Otwórz stronę logowania →</a>
+                </div>
+                <div class="controls-grid mt-8">
+                  <label>
+                    Link zwrotny (<code>…?code=…</code>) lub kod OAuth
+                    <input type="text" id="er-oauth-code" placeholder="com.lidlplus.app://callback?code=…" />
+                  </label>
+                  <label>
+                    Lub bezpośrednio wklej <code>refresh_token</code>
+                    <input type="password" id="er-refresh-token" placeholder="Opcjonalnie — zapisze bez kroku PKCE" autocomplete="off" />
+                  </label>
+                </div>
+                <div class="btn-row mt-8">
+                  <button type="button" id="btn-er-oauth-complete" class="btn btn-primary btn-sm">🔐 Wymień kod OAuth i połącz konto</button>
+                </div>
+              </div>
+
+              <!-- Mode B: Session / Bearer Token + Custom API Endpoint -->
+              <div id="er-mode-session" class="subcard mt-12 hidden">
+                <div class="dbg-sec-title">🔑 Token sesyjny Bearer / Refresh Token + opcjonalny endpoint API</div>
+                <div class="muted-note mt-4">Przydatne zwłaszcza dla <strong>Moja Biedronka</strong>, gdy token sesyjny pobierasz z aplikacji / przeglądarki lub chcesz wskazać aktualny adres API e-paragonów.</div>
+                <div class="controls-grid mt-8">
+                  <label>
+                    Access Token (Bearer)
+                    <input type="password" id="er-access-token" placeholder="eyJhbGciOi…" autocomplete="off" />
+                  </label>
+                  <label>
+                    Refresh Token (opcjonalnie)
+                    <input type="password" id="er-sess-refresh-token" placeholder="opcjonalny refresh_token" autocomplete="off" />
+                  </label>
+                  <label>
+                    API Base URL (opcjonalnie)
+                    <input type="text" id="er-api-base" placeholder="https://api.prod.biedronka.cloud" />
+                  </label>
+                  <label>
+                    Ścieżka listy paragonów (opcjonalnie)
+                    <input type="text" id="er-receipts-ep" placeholder="/api/v2/receipts" />
+                  </label>
+                  <label>
+                    Nagłówek Cookie (opcjonalnie)
+                    <input type="password" id="er-cookie" placeholder="opcjonalne cookie sesji" autocomplete="off" />
+                  </label>
+                  <label>
+                    Wersja aplikacji (Lidl Plus)
+                    <input type="text" id="er-app-version" placeholder="17.20.1" />
+                  </label>
+                </div>
+              </div>
+
+              <!-- Mode C: Automatic IMAP Email Inbox -->
+              <div id="er-mode-imap" class="subcard mt-12 hidden">
+                <div class="dbg-sec-title">📧 Automatyczne pobieranie e-paragonów ze skrzynki IMAP (SSL/TLS)</div>
+                <div class="muted-note mt-4">Najbardziej niezawodna metoda dla <strong>Moja Biedronka</strong> (i Lidla): włącz wysyłkę e-paragonów na e-mail lub regułę przekierowania do osobnego folderu (np. <code>E-paragony</code>) i podaj dane IMAP (dla Gmaila użyj <em>Hasła aplikacji</em>). Alfred automatycznie parsuje załączniki <code>.json</code>, <code>.html</code> i obrazy paragonów.</div>
+                <div class="controls-grid mt-8">
+                  <label>
+                    Serwer IMAP
+                    <input type="text" id="er-imap-host" placeholder="imap.gmail.com" />
+                  </label>
+                  <label>
+                    Port TLS
+                    <input type="number" id="er-imap-port" value="993" min="1" max="65535" />
+                  </label>
+                  <label>
+                    Adres e-mail / login
+                    <input type="email" id="er-imap-user" placeholder="twoj.email@gmail.com" autocomplete="off" />
+                  </label>
+                  <label>
+                    Hasło aplikacji (App Password)
+                    <input type="password" id="er-imap-pass" placeholder="•••• •••• •••• ••••" autocomplete="new-password" />
+                  </label>
+                  <label>
+                    Folder IMAP
+                    <input type="text" id="er-imap-folder" value="INBOX" placeholder="INBOX lub E-paragony" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="btn-row mt-12">
+                <button type="submit" id="btn-er-save" class="btn btn-primary btn-sm">💾 Zapisz konto e-paragonów</button>
+              </div>
+              <div id="er-form-status" class="mt-8"></div>
+            </form>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2>📥 Szybki import plików e-paragonów (JSON / HTML z Biedronki, Lidla lub e-Paragony MF)</h2>
+                <div class="muted-note mt-4">Aplikacja <strong>Moja Biedronka</strong> i <strong>Lidl Plus</strong> pozwalają udostępnić lub pobrać e-paragon jako plik <code>.json</code> albo <code>.html</code>. Przeciągnij tu jeden lub wiele plików naraz — Alfred odczyta wszystkie pozycje z wagą/sztukami i uniknie duplikatów.</div>
+              </div>
+            </div>
+            <div class="btn-row mt-8" style="flex-wrap:wrap;align-items:center">
+              <select id="er-imp-provider" style="width:180px">
+                <option value="">🔍 Auto-wykryj sieć</option>
+                <option value="biedronka">🐞 Moja Biedronka</option>
+                <option value="lidl">🟡 Lidl Plus</option>
+              </select>
+              <select id="er-imp-payer" style="width:130px">
+                <option value="przemek">Płatnik: Przemek</option>
+                <option value="marta">Płatnik: Marta</option>
+              </select>
+              <select id="er-imp-ben" style="width:140px">
+                <option value="wspolne">👥 Wspólne</option>
+                <option value="dom">🏠 Dom</option>
+                <option value="romek">🧒 Romek</option>
+                <option value="przemek">👤 Przemek</option>
+                <option value="marta">👤 Marta</option>
+              </select>
+              <select id="er-imp-scope" style="width:135px">
+                <option value="HOUSEHOLD">🏠 HOUSEHOLD</option>
+                <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Przemek</option>
+                <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Marta</option>
+              </select>
+              <label class="chk"><input type="checkbox" id="er-imp-autoshop" /> 🛒 Odhacz z zakupów</label>
+              <input type="file" id="er-imp-files" accept=".json,.html,.htm,.txt,application/json,text/html" multiple style="display:none" />
+              <button type="button" id="btn-er-imp-browse" class="btn btn-primary btn-sm">📂 Wybierz pliki JSON / HTML…</button>
+            </div>
+            <div id="er-imp-status" class="mt-8"></div>
           </div>
         </div>
       </section>

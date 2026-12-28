@@ -1097,6 +1097,7 @@ class ExpenseManager:
         expense_date: Any = None,
         source: str = "manual",
         receipt_asset_uri: str | None = None,
+        external_receipt_key: str | None = None,
         recurring_id: int | None = None,
         recurring_period_key: str | None = None,
         items: Sequence[Any] | None = None,
@@ -1117,6 +1118,7 @@ class ExpenseManager:
         eff_date = parse_date_safe(expense_date)
         eff_items = self._normalize_expense_items(items)
         eff_notes = str(notes or "").strip()[:500]
+        eff_ext_key = str(external_receipt_key or "").strip()[:160] or None
 
         with self.pg._tx() as cur:
             if recurring_period_key:
@@ -1133,21 +1135,35 @@ class ExpenseManager:
                 if ex is not None:
                     return {**self._expense_row(ex), "duplicate": True}
 
+            if eff_ext_key:
+                cur.execute(
+                    """
+                    SELECT expense_id, title, amount, currency, category, merchant, scope, paid_by,
+                           expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
+                           items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
+                    FROM expenses WHERE external_receipt_key = %s
+                    """,
+                    (eff_ext_key,),
+                )
+                ex_r = cur.fetchone()
+                if ex_r is not None:
+                    return {**self._expense_row(ex_r), "duplicate": True}
+
             cur.execute(
                 """
                 INSERT INTO expenses (
                     title, amount, currency, category, merchant, scope, paid_by, beneficiary,
-                    expense_date, source, receipt_asset_uri, recurring_id,
+                    expense_date, source, receipt_asset_uri, external_receipt_key, recurring_id,
                     recurring_period_key, items_json, notes
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
                 RETURNING expense_id, title, amount, currency, category, merchant, scope, paid_by,
                           expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
                           items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
                 """,
                 (
                     clean_title, dec_amount, eff_cur, eff_cat, clean_merch, eff_scope, eff_payer, eff_ben,
-                    eff_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
+                    eff_date, source, receipt_asset_uri, eff_ext_key, recurring_id, recurring_period_key,
                     json.dumps(eff_items, ensure_ascii=False), eff_notes,
                 ),
             )

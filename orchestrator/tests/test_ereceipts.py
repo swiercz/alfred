@@ -1,0 +1,764 @@
+"""Unit tests for Lidl Plus & Moja Biedronka automatic e-receipts integration."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import datetime as dt
+import email.message
+import hashlib
+import io
+import json
+import types
+import unittest
+import urllib.error
+import urllib.parse
+from decimal import Decimal
+from unittest.mock import patch
+
+from orchestrator.admin_extensions import AdminExtensions
+from orchestrator.backup_manager import BACKUP_COMPONENTS
+from orchestrator.ereceipts import (
+    BIEDRONKA_REDIRECT_URI,
+    ERECEIPTS_SYNC_LOCK_KEY,
+    LIDL_REDIRECT_URI,
+    BiedronkaClient,
+    EReceiptAuthError,
+    EReceiptSyncService,
+    ImapEReceiptClient,
+    LidlPlusClient,
+    build_biedronka_pkce_auth,
+    build_lidl_pkce_auth,
+    clear_stale_ereceipts_lock,
+    exchange_biedronka_code,
+    exchange_lidl_code,
+    extract_oauth_code,
+    parse_biedronka_receipt,
+    parse_eparagon_file,
+    parse_lidl_ticket,
+    refresh_biedronka_token,
+    refresh_lidl_token,
+    release_ereceipts_lock,
+    try_acquire_ereceipts_lock,
+)
+from orchestrator.storage import PostgresStore
+
+
+class _FakeHttpResponse:
+    def __init__(self, body: dict | list | str, status: int = 200) -> None:
+        self.status = status
+        raw_str = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
+        self._raw = raw_str.encode("utf-8")
+
+    def read(self, _n: int = -1) -> bytes:
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self._data: dict[str, bytes] = {}
+
+    def set(self, key: str, value: str | bytes, nx: bool = False, ex: int | None = None) -> bool:
+        if nx and key in self._data:
+            return False
+        self._data[key] = value.encode("utf-8") if isinstance(value, str) else bytes(value)
+        return True
+
+    def get(self, key: str) -> bytes | None:
+        return self._data.get(key)
+
+    def delete(self, key: str) -> int:
+        return 1 if self._data.pop(key, None) is not None else 0
+
+
+class _FakeAssetStore:
+    def __init__(self) -> None:
+        self.saved: list[dict] = []
+
+    def save_bytes(
+        self,
+        data: bytes,
+        *,
+        category: str = "receipts",
+        mime: str = "application/json",
+        source_ref: str = "",
+        metadata: dict | None = None,
+        occurred_at: dt.datetime | None = None,
+    ):
+        ext = "html" if "html" in mime else "json"
+        h = hashlib.sha256(data).hexdigest()[:12]
+        uri = f"local://{category}/2026/12/{h}.{ext}"
+        rec = types.SimpleNamespace(local_uri=uri, category=category, mime=mime, source_ref=source_ref, metadata=metadata or {})
+        self.saved.append(rec)
+        return rec
+
+
+class _FakeCursor:
+    def __init__(self, pg: "_FakePg") -> None:
+        self.pg = pg
+        self._rows: list[tuple] = []
+
+    @staticmethod
+    def _exp_tuple(ex: dict) -> tuple:
+        now = dt.datetime.now(dt.timezone.utc)
+        return (
+            ex["expense_id"],
+            ex["title"],
+            ex["amount"],
+            ex.get("currency", "PLN"),
+            ex.get("category", "zakupy spożywcze"),
+            ex.get("merchant", ""),
+            ex.get("scope", "HOUSEHOLD"),
+            ex.get("paid_by", "przemek"),
+            ex["expense_date"],
+            ex.get("source", "manual"),
+            ex.get("receipt_asset_uri"),
+            ex.get("recurring_id"),
+            ex.get("recurring_period_key"),
+            ex.get("items") or [],
+            ex.get("l3_fact_id"),
+            ex.get("notes", ""),
+            now,
+            now,
+            ex.get("beneficiary", "wspolne"),
+        )
+
+    @staticmethod
+    def _shop_tuple(it: dict) -> tuple:
+        now = dt.datetime.now(dt.timezone.utc)
+        return (
+            it["item_id"],
+            it["name"],
+            it["name"].lower(),
+            it.get("quantity", ""),
+            it.get("unit", ""),
+            it.get("category", "inne"),
+            it.get("store", ""),
+            it.get("scope", "HOUSEHOLD"),
+            it["status"],
+            it.get("priority", "normal"),
+            None,
+            "PLN",
+            it.get("added_by", "przemek"),
+            "manual",
+            it.get("note", ""),
+            None,
+            now,
+            now if it["status"] == "bought" else None,
+            now,
+        )
+
+    def execute(self, sql: str, params=()) -> None:
+        q = " ".join(sql.split()).lower()
+        self._rows = []
+        if "from expenses where external_receipt_key" in q:
+            key = params[0]
+            for ex in self.pg.expenses:
+                if ex.get("external_receipt_key") == key:
+                    if q.startswith("select 1 ") or q.startswith("select expense_id from"):
+                        self._rows = [(ex["expense_id"],)]
+                    else:
+                        self._rows = [self._exp_tuple(ex)]
+                    return
+        elif "select expense_id from expenses where expense_date = %s" in q:
+            p_date, tot, kw1, kw2 = params
+            kw = kw1.strip("%")
+            for ex in self.pg.expenses:
+                if ex["expense_date"] == p_date and abs(Decimal(str(ex["amount"])) - Decimal(str(tot))) <= Decimal("0.01"):
+                    hay = f"{ex.get('merchant', '')} {ex.get('title', '')}".lower()
+                    if kw in hay:
+                        self._rows = [(ex["expense_id"],)]
+                        return
+        elif "insert into expenses" in q:
+            eid = len(self.pg.expenses) + 1
+            row = {
+                "expense_id": eid,
+                "title": params[0],
+                "amount": Decimal(str(params[1])),
+                "currency": params[2],
+                "category": params[3],
+                "merchant": params[4],
+                "scope": params[5],
+                "paid_by": params[6],
+                "beneficiary": params[7],
+                "expense_date": params[8],
+                "source": params[9],
+                "receipt_asset_uri": params[10],
+                "external_receipt_key": params[11],
+                "recurring_id": params[12],
+                "recurring_period_key": params[13],
+                "items": json.loads(params[14]) if isinstance(params[14], str) else params[14],
+                "notes": params[15],
+                "l3_fact_id": None,
+            }
+            self.pg.expenses.append(row)
+            self._rows = [self._exp_tuple(row)]
+        elif "from shopping_items where item_id = %s" in q:
+            iid = int(params[0])
+            for it in self.pg.shopping_items:
+                if it["item_id"] == iid:
+                    self._rows = [self._shop_tuple(it)]
+                    return
+        elif "from shopping_items" in q and q.startswith("select item_id"):
+            for it in self.pg.shopping_items:
+                if it["status"] == "open":
+                    self._rows.append(self._shop_tuple(it))
+        elif "update shopping_items" in q:
+            iid = int(params[-1])
+            new_status = str(params[7])
+            for it in self.pg.shopping_items:
+                if it["item_id"] == iid:
+                    it["status"] = new_status
+                    self._rows = [self._shop_tuple(it)]
+                    return
+        elif "select count(*)" in q and "from shopping_items" in q:
+            open_cnt = len([i for i in self.pg.shopping_items if i["status"] == "open"])
+            self._rows = [(open_cnt, 0, 0, Decimal("0.00"))]
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class _FakePg:
+    def __init__(self) -> None:
+        self.expenses: list[dict] = []
+        self.shopping_items: list[dict] = []
+        self.accounts: dict[int, dict] = {}
+        self._next_acc_id = 1
+        self.l3_facts: list[dict] = []
+
+    @contextlib.contextmanager
+    def _tx(self):
+        yield _FakeCursor(self)
+
+    def add_l3_fact(self, **kwargs):
+        fid = len(self.l3_facts) + 1
+        self.l3_facts.append({"fact_id": fid, **kwargs})
+        return fid
+
+    def list_receipt_provider_accounts(self, *, enabled_only: bool = False, include_secrets: bool = False) -> list[dict]:
+        out = []
+        for acc in self.accounts.values():
+            if enabled_only and not acc.get("enabled", True):
+                continue
+            row = dict(acc)
+            if not include_secrets:
+                row["credentials"] = PostgresStore._redact_receipt_credentials(
+                    json.dumps(row.get("credentials") or {}), str(row.get("auth_mode") or "oauth_token")
+                )
+            out.append(row)
+        return out
+
+    def get_receipt_provider_account(self, account_id: int, *, include_secrets: bool = False) -> dict | None:
+        acc = self.accounts.get(int(account_id))
+        if not acc:
+            return None
+        row = dict(acc)
+        if not include_secrets:
+            row["credentials"] = PostgresStore._redact_receipt_credentials(
+                json.dumps(row.get("credentials") or {}), str(row.get("auth_mode") or "oauth_token")
+            )
+        return row
+
+    def upsert_receipt_provider_account(self, **kwargs) -> dict:
+        aid = kwargs.get("account_id")
+        if aid and int(aid) in self.accounts:
+            cur = dict(self.accounts[int(aid)])
+            merged_creds = dict(cur.get("credentials") or {})
+            if kwargs.get("credentials"):
+                merged_creds.update(kwargs["credentials"])
+            cur.update({k: v for k, v in kwargs.items() if k != "credentials" and v is not None})
+            cur["credentials"] = merged_creds
+            self.accounts[int(aid)] = cur
+            return self.get_receipt_provider_account(int(aid), include_secrets=False)  # type: ignore[return-value]
+        new_id = self._next_acc_id
+        self._next_acc_id += 1
+        rec = {
+            "account_id": new_id,
+            "provider": str(kwargs.get("provider") or "lidl").lower(),
+            "label": kwargs.get("label") or f"{kwargs.get('provider')} ({kwargs.get('owner_id', 'przemek')})",
+            "owner_id": str(kwargs.get("owner_id") or "przemek").lower(),
+            "default_scope": str(kwargs.get("default_scope") or "HOUSEHOLD"),
+            "default_beneficiary": str(kwargs.get("default_beneficiary") or "wspolne"),
+            "country": str(kwargs.get("country") or "PL"),
+            "language": str(kwargs.get("language") or "pl"),
+            "auth_mode": str(kwargs.get("auth_mode") or "oauth_token"),
+            "credentials": dict(kwargs.get("credentials") or {}),
+            "enabled": bool(kwargs.get("enabled", True)),
+            "auto_sync_interval_minutes": int(kwargs.get("auto_sync_interval_minutes") or 60),
+            "auto_mark_shopping": bool(kwargs.get("auto_mark_shopping", False)),
+            "status": str(kwargs.get("status") or "configured"),
+            "last_sync_at": None,
+            "last_error": str(kwargs.get("last_error") or ""),
+            "receipts_imported_total": 0,
+        }
+        self.accounts[new_id] = rec
+        return self.get_receipt_provider_account(new_id, include_secrets=False)  # type: ignore[return-value]
+
+    def update_receipt_provider_account_tokens(self, account_id: int, new_creds: dict) -> None:
+        if int(account_id) in self.accounts:
+            self.accounts[int(account_id)]["credentials"].update(new_creds)
+
+    def update_receipt_provider_account_sync(
+        self,
+        account_id: int,
+        *,
+        status: str,
+        last_error: str = "",
+        added_count: int = 0,
+    ) -> None:
+        if int(account_id) in self.accounts:
+            acc = self.accounts[int(account_id)]
+            acc["status"] = status
+            acc["last_error"] = last_error
+            acc["last_sync_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+            acc["receipts_imported_total"] = int(acc.get("receipts_imported_total") or 0) + int(added_count or 0)
+
+    def delete_receipt_provider_account(self, account_id: int) -> dict:
+        existed = self.accounts.pop(int(account_id), None) is not None
+        return {"ok": True, "deleted": existed, "account_id": int(account_id)}
+
+
+class TestEReceiptsOAuthAndParsers(unittest.TestCase):
+    def test_lidl_and_biedronka_pkce_auth_urls(self) -> None:
+        lidl = build_lidl_pkce_auth(country="PL", language="pl")
+        self.assertEqual(lidl["provider"], "lidl")
+        self.assertEqual(lidl["redirect_uri"], LIDL_REDIRECT_URI)
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(lidl["auth_url"]).query)
+        self.assertEqual(qs["code_challenge_method"], ["S256"])
+        expected_challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(lidl["code_verifier"].encode("ascii")).digest()
+        ).rstrip(b"=").decode("ascii")
+        self.assertEqual(qs["code_challenge"], [expected_challenge])
+        self.assertEqual(qs["country_code"], ["PL"])
+
+        bied = build_biedronka_pkce_auth()
+        self.assertEqual(bied["provider"], "biedronka")
+        self.assertEqual(bied["redirect_uri"], BIEDRONKA_REDIRECT_URI)
+        self.assertIn("konto.biedronka.pl/realms/loyalty", bied["auth_url"])
+
+    def test_extract_oauth_code_variants(self) -> None:
+        self.assertEqual(extract_oauth_code("com.lidlplus.app://callback?code=ABC123&state=xyz"), "ABC123")
+        self.assertEqual(extract_oauth_code("app://cma20.biedronka.pl#state=1&code=BIED_999"), "BIED_999")
+        self.assertEqual(extract_oauth_code("RAW_CODE_TOKEN"), "RAW_CODE_TOKEN")
+        with self.assertRaises(ValueError):
+            extract_oauth_code("   ")
+
+    def test_exchange_and_refresh_tokens_mocked(self) -> None:
+        resp_body = {"access_token": "acc_123", "refresh_token": "ref_456", "expires_in": 3600}
+        with patch("urllib.request.urlopen", return_value=_FakeHttpResponse(resp_body)):
+            t1 = exchange_lidl_code("com.lidlplus.app://callback?code=xyz", code_verifier="verif")
+            self.assertEqual(t1["access_token"], "acc_123")
+            self.assertEqual(t1["refresh_token"], "ref_456")
+
+            t2 = refresh_lidl_token("ref_456")
+            self.assertEqual(t2["access_token"], "acc_123")
+
+            b1 = exchange_biedronka_code("app://cma20.biedronka.pl?code=bcode", code_verifier="verif")
+            self.assertEqual(b1["access_token"], "acc_123")
+
+            b2 = refresh_biedronka_token("ref_456")
+            self.assertEqual(b2["refresh_token"], "ref_456")
+
+    def test_parse_lidl_ticket_structured_items_weight_and_discounts(self) -> None:
+        ticket = {
+            "id": "LIDL-2026-0001",
+            "date": "2026-12-27T14:22:10+01:00",
+            "currency": {"code": "PLN"},
+            "totalAmount": "18.85",
+            "store": {"address": "ul. Puławska 120", "locality": "Warszawa"},
+            "itemsLine": [
+                {
+                    "description": "Mleko Pilos 3,2% 1L",
+                    "quantity": "2",
+                    "isWeight": False,
+                    "currentUnitPrice": "3.49",
+                    "originalAmount": "6.98",
+                    "discounts": [{"amount": "1.00"}],
+                },
+                {
+                    "description": "Banany luz",
+                    "quantity": "0.842",
+                    "isWeight": True,
+                    "currentUnitPrice": "6.99",
+                    "originalAmount": "5.89",
+                },
+                {
+                    "description": "Chleb żytni",
+                    "quantity": "1",
+                    "isWeight": False,
+                    "currentUnitPrice": "6.98",
+                    "originalAmount": "6.98",
+                },
+            ],
+        }
+        rec = parse_lidl_ticket(ticket, country="PL")
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(rec.provider, "lidl")
+        self.assertEqual(rec.external_key, "lidl:PL:LIDL-2026-0001")
+        self.assertEqual(rec.purchase_date, dt.date(2026, 12, 27))
+        self.assertEqual(rec.total_amount, Decimal("18.85"))
+        self.assertEqual(rec.discount_total, Decimal("1.00"))
+        self.assertIn("Puławska 120, Warszawa", rec.merchant)
+        self.assertEqual(len(rec.items), 3)
+        # Milk: 2 szt., net price = 6.98 - 1.00 = 5.98
+        self.assertEqual(rec.items[0]["quantity"], 2)
+        self.assertEqual(rec.items[0]["unit"], "szt.")
+        self.assertAlmostEqual(rec.items[0]["price"], 5.98, places=2)
+        # Bananas: weighted item in kg
+        self.assertAlmostEqual(rec.items[1]["quantity"], 0.842, places=3)
+        self.assertEqual(rec.items[1]["unit"], "kg")
+
+    def test_parse_lidl_ticket_html_fallback(self) -> None:
+        ticket = {
+            "id": "LIDL-HTML-77",
+            "date": "2026-12-26T10:15:00Z",
+            "htmlPrintedReceipt": (
+                "<div>LIDL POLSKA</div>"
+                "<div>Jogurt naturalny 2 x 2,50 5,00 A</div>"
+                "<div>Jabłka polskie 1,250 kg x 4,00 5,00 A</div>"
+                "<div>SUMA PLN 10,00</div>"
+            ),
+        }
+        rec = parse_lidl_ticket(ticket)
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(rec.total_amount, Decimal("10.00"))
+        self.assertEqual(len(rec.items), 2)
+        self.assertEqual(rec.items[0]["quantity"], 2)
+        self.assertEqual(rec.items[1]["unit"], "kg")
+        self.assertAlmostEqual(rec.items[1]["quantity"], 1.25, places=3)
+
+    def test_parse_biedronka_json_with_dict_sklep_and_polish_keys(self) -> None:
+        payload = {
+            "receiptId": "BIED-9911",
+            "dataZakupu": "27.12.2026 16:40:00",
+            "sklep": {"adres": "ul. Mokotowska 15", "miasto": "Warszawa"},
+            "waluta": "zł",
+            "suma": "21,45",
+            "pozycje": [
+                {"nazwa": "Masło Mleczna Dolina 200g", "ilosc": 2, "jednostka": "szt", "cena": 6.99, "wartosc": 13.98, "rabat": 2.00},
+                {"nazwa": "Pomidory malinowe", "ilosc": "0,750", "jednostka": "kg", "cena": 12.63, "wartosc": 9.47},
+            ],
+        }
+        rec = parse_biedronka_receipt(payload)
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(rec.provider, "biedronka")
+        self.assertEqual(rec.external_key, "biedronka:PL:BIED-9911")
+        self.assertEqual(rec.purchase_date, dt.date(2026, 12, 27))
+        self.assertEqual(rec.currency, "PLN")
+        self.assertEqual(rec.total_amount, Decimal("21.45"))
+        # Regression check for operator-precedence fix when `sklep` is a dict!
+        self.assertIn("Mokotowska 15", rec.merchant)
+        self.assertIn("Warszawa", rec.merchant)
+        self.assertEqual(len(rec.items), 2)
+        self.assertAlmostEqual(rec.items[0]["price"], 11.98, places=2)
+        self.assertEqual(rec.items[1]["unit"], "kg")
+
+    def test_parse_mf_eparagon_hub_json_and_multifile(self) -> None:
+        mf_obj = {
+            "header": [
+                {
+                    "headerData": {
+                        "companyName": "Jeronimo Martins Polska S.A. Biedronka",
+                        "address": "ul. Jana Pawła II 40, Kraków",
+                        "date": "2026-12-25T11:30:00",
+                        "receiptNumber": "MF-HUB-555",
+                    }
+                }
+            ],
+            "body": [
+                {"sellLine": {"name": "Ser żółty Gouda 300g", "quantity": 1, "unit": "szt", "price": 9.99, "total": 9.99}},
+                {"sellLine": {"name": "Woda Polaris 1,5L", "quantity": 6, "unit": "szt", "price": 1.49, "total": 8.94}},
+                {"discountLine": {"value": "1.50"}},
+                {"sumInCurrency": {"fiscalTotal": "17.43", "currency": "PLN"}},
+            ],
+        }
+        raw = json.dumps([mf_obj], ensure_ascii=False).encode("utf-8")
+        recs = parse_eparagon_file(raw, filename="eparagon_biedronka.json")
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0].provider, "biedronka")
+        self.assertEqual(recs[0].external_key, "biedronka:PL:MF-HUB-555")
+        self.assertEqual(recs[0].total_amount, Decimal("17.43"))
+        self.assertEqual(len(recs[0].items), 2)
+        self.assertEqual(recs[0].items[1]["quantity"], 6)
+
+    def test_biedronka_client_403_cloudflare_raises_clean_auth_error(self) -> None:
+        http_403 = urllib.error.HTTPError(
+            url="https://api.prod.biedronka.cloud/api/v2/receipts",
+            code=403,
+            msg="Forbidden",
+            hdrs={},  # type: ignore[arg-type]
+            fp=io.BytesIO(b"<html>Just a moment... Cloudflare</html>"),
+        )
+        cli = BiedronkaClient()
+        with patch("urllib.request.urlopen", side_effect=http_403):
+            with self.assertRaises(EReceiptAuthError) as ctx:
+                cli.list_receipts("tok_expired")
+            self.assertIn("Cloudflare", str(ctx.exception))
+
+
+class TestEReceiptsImapAndSyncService(unittest.TestCase):
+    def test_imap_client_extracts_json_attachment_and_skips_unrelated(self) -> None:
+        # Build 2 RFC822 emails: one Biedronka e-paragon with JSON attachment, one unrelated newsletter
+        m1 = email.message.EmailMessage()
+        m1["From"] = "eparagon@biedronka.pl"
+        m1["Subject"] = "Twój e-paragon Biedronka z dnia 27.12.2026"
+        m1["Date"] = "Sun, 27 Dec 2026 15:00:00 +0100"
+        m1["Message-ID"] = "<bied-1@biedronka.pl>"
+        m1.set_content("Dziękujemy za zakupy w Biedronce.")
+        receipt_json = json.dumps(
+            {
+                "receiptId": "IMAP-BIED-01",
+                "date": "2026-12-27",
+                "storeName": "Biedronka Gdańsk",
+                "totalAmount": 32.50,
+                "items": [{"name": "Kawa mielona 500g", "quantity": 1, "unit": "szt", "totalPrice": 32.50}],
+            }
+        ).encode("utf-8")
+        m1.add_attachment(receipt_json, maintype="application", subtype="json", filename="eparagon.json")
+
+        m2 = email.message.EmailMessage()
+        m2["From"] = "newsletter@example.com"
+        m2["Subject"] = "Promocje tygodnia"
+        m2["Message-ID"] = "<spam-2@example.com>"
+        m2.set_content("Nic ciekawego")
+
+        raw_map = {b"1": m1.as_bytes(), b"2": m2.as_bytes()}
+
+        class _FakeImap:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def login(self, user, pwd):
+                return "OK", [b"Logged in"]
+
+            def select(self, folder, readonly=True):
+                return "OK", [b"2"]
+
+            def search(self, charset, *criteria):
+                return "OK", [b"1 2"]
+
+            def fetch(self, mid, spec):
+                return "OK", [(b"1 (RFC822)", raw_map[mid])]
+
+            def logout(self):
+                return "BYE", [b""]
+
+        with patch("imaplib.IMAP4_SSL", _FakeImap):
+            cli = ImapEReceiptClient(host="imap.gmail.com", username="user@gmail.com", password="app-password")
+            recs = cli.fetch_receipts(provider="biedronka", days=30)
+
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0].external_key, "biedronka:PL:IMAP-BIED-01")
+        self.assertEqual(recs[0].total_amount, Decimal("32.50"))
+
+    def test_sync_service_dedup_assets_shopping_checkoff_and_token_rotation(self) -> None:
+        pg = _FakePg()
+        assets = _FakeAssetStore()
+        redis_cli = _FakeRedis()
+
+        # Pre-seed an open shopping list item + an existing OCR receipt (for soft-dedup check)
+        pg.shopping_items.append({"item_id": 10, "name": "Mleko", "status": "open", "scope": "HOUSEHOLD"})
+        pg.shopping_items.append({"item_id": 11, "name": "Ręcznik papierowy", "status": "open", "scope": "HOUSEHOLD"})
+        pg.expenses.append(
+            {
+                "expense_id": 99,
+                "title": "Paragon: Lidl",
+                "amount": Decimal("44.00"),
+                "merchant": "Lidl Warszawa",
+                "expense_date": dt.date(2026, 12, 20),
+                "external_receipt_key": None,
+            }
+        )
+
+        acc = pg.upsert_receipt_provider_account(
+            provider="lidl",
+            label="Lidl Plus Przemek",
+            owner_id="przemek",
+            default_scope="HOUSEHOLD",
+            default_beneficiary="wspolne",
+            auth_mode="oauth_token",
+            credentials={
+                "access_token": "expired_tok",
+                "refresh_token": "ref_old",
+                "expires_at": int(dt.datetime(2020, 1, 1).timestamp()),
+            },
+            auto_mark_shopping=True,
+        )
+
+        # Mock Lidl HTTP calls: token refresh -> list tickets (2 tickets: 1 new + 1 matching existing OCR receipt) -> details
+        ticket_new = {
+            "id": "T-NEW-1",
+            "date": "2026-12-27T12:00:00+01:00",
+            "totalAmount": "15.50",
+            "store": {"address": "ul. Mokotowska 1"},
+            "itemsLine": [
+                {"description": "Mleko Pilos 3,2%", "quantity": 2, "isWeight": False, "currentUnitPrice": "3.50", "originalAmount": "7.00"},
+                {"description": "Chleb wiejski", "quantity": 1, "isWeight": False, "currentUnitPrice": "8.50", "originalAmount": "8.50"},
+            ],
+        }
+        ticket_ocr_dup = {
+            "id": "T-OCR-DUP",
+            "date": "2026-12-20T18:00:00+01:00",
+            "totalAmount": "44.00",
+            "store": {"address": "ul. Mokotowska 1"},
+            "itemsLine": [{"description": "Zakupy", "quantity": 1, "originalAmount": "44.00"}],
+        }
+
+        def _fake_urlopen(req, timeout=18):
+            url = req.full_url
+            if "accounts.lidl.com/connect/token" in url:
+                return _FakeHttpResponse({"access_token": "fresh_tok", "refresh_token": "ref_new", "expires_in": 3600})
+            if "/tickets?pageNumber=1" in url:
+                return _FakeHttpResponse({"tickets": [{"id": "T-NEW-1", "date": "2026-12-27"}, {"id": "T-OCR-DUP", "date": "2026-12-20"}]})
+            if "/tickets?pageNumber=2" in url:
+                return _FakeHttpResponse({"tickets": []})
+            if "/tickets/T-NEW-1" in url:
+                return _FakeHttpResponse(ticket_new)
+            if "/tickets/T-OCR-DUP" in url:
+                return _FakeHttpResponse(ticket_ocr_dup)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        svc = EReceiptSyncService(pg=pg, redis_client=redis_cli, asset_store=assets)
+        with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            r1 = svc.sync_account(acc["account_id"], max_pages=2, days=60)
+            self.assertTrue(r1["ok"])
+            self.assertEqual(r1["saved_new"], 1)
+            self.assertEqual(r1["skipped_soft_ocr_match"], 1)
+            self.assertEqual(r1["shopping_checked_off"], 1)
+            # Only the newly persisted receipt should have been archived to AssetStore!
+            self.assertEqual(len(assets.saved), 1)
+            self.assertTrue(str(pg.expenses[-1]["receipt_asset_uri"]).startswith("local://receipts/"))
+            self.assertEqual(pg.shopping_items[0]["status"], "bought")  # Mleko auto-checked
+            self.assertEqual(pg.shopping_items[1]["status"], "open")  # Ręcznik untouched
+            # Rotated refresh_token persisted
+            stored = pg.get_receipt_provider_account(acc["account_id"], include_secrets=True)
+            assert stored is not None
+            self.assertEqual(stored["credentials"]["refresh_token"], "ref_new")
+            self.assertEqual(stored["status"], "connected")
+
+            # Second sync: T-NEW-1 skipped in preflight (exact key), T-OCR-DUP skipped as soft match -> 0 new
+            r2 = svc.sync_account(acc["account_id"], max_pages=2, days=60)
+            self.assertEqual(r2["saved_new"], 0)
+            self.assertEqual(r2["skipped_exact"], 1)
+            self.assertEqual(r2["skipped_soft_ocr_match"], 1)
+            self.assertEqual(len(assets.saved), 1)
+
+    def test_single_flight_lock_and_stale_cleanup(self) -> None:
+        r = _FakeRedis()
+        self.assertTrue(try_acquire_ereceipts_lock(r, "orchestrator:1", ttl_s=120))
+        self.assertFalse(try_acquire_ereceipts_lock(r, "admin-ui:2", ttl_s=120))
+        release_ereceipts_lock(r, "orchestrator:1")
+        self.assertIsNone(r.get(ERECEIPTS_SYNC_LOCK_KEY))
+
+        # Stale lock cleanup only clears matching source prefix
+        r.set(ERECEIPTS_SYNC_LOCK_KEY, "orchestrator:crashed-99")
+        self.assertFalse(clear_stale_ereceipts_lock(r, "admin-ui"))
+        self.assertTrue(clear_stale_ereceipts_lock(r, "orchestrator"))
+        self.assertIsNone(r.get(ERECEIPTS_SYNC_LOCK_KEY))
+
+
+class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
+    def test_redaction_hides_secrets_and_backup_includes_table(self) -> None:
+        red = PostgresStore._redact_receipt_credentials(
+            json.dumps(
+                {
+                    "access_token": "secret_acc",
+                    "refresh_token": "secret_ref",
+                    "imap_password": "secret_imap_pwd",
+                    "cookie": "sid=topsecret",
+                    "imap_host": "imap.gmail.com",
+                    "imap_user": "przemek@example.com",
+                    "api_base_url": "https://api.prod.biedronka.cloud",
+                }
+            ),
+            "imap_email",
+        )
+        self.assertTrue(red["has_access_token"])
+        self.assertTrue(red["has_refresh_token"])
+        self.assertTrue(red["has_imap_password"])
+        self.assertTrue(red["has_cookie"])
+        self.assertNotIn("access_token", red)
+        self.assertNotIn("refresh_token", red)
+        self.assertNotIn("imap_password", red)
+        self.assertNotIn("cookie", red)
+        self.assertEqual(red["imap_host"], "imap.gmail.com")
+        self.assertEqual(red["imap_user"], "przemek@example.com")
+        integ_spec = next(c for c in BACKUP_COMPONENTS if c.id == "integrations")
+        self.assertIn("receipt_provider_accounts", integ_spec.pg_tables)
+
+    def test_admin_extensions_oauth_and_file_import(self) -> None:
+        pg = _FakePg()
+        assets = _FakeAssetStore()
+        ctx = types.SimpleNamespace(
+            pg=pg,
+            debug_mode=True,
+            asset_store=assets,
+            privacy_store=types.SimpleNamespace(_r=_FakeRedis()),
+            hot_cache=None,
+            _job_tracker=None,
+            signal_connector=None,
+        )
+        ext = AdminExtensions(ctx)  # type: ignore[arg-type]
+
+        # 1. List accounts & providers
+        listed = ext.list_ereceipt_accounts()
+        self.assertTrue(listed["ok"])
+        self.assertEqual([p["id"] for p in listed["providers"]], ["lidl", "biedronka"])
+
+        # 2. OAuth init + complete (with sync_now=False)
+        init_res = ext.start_ereceipt_oauth({"provider": "lidl", "owner_id": "marta", "label": "Lidl Marta"})
+        self.assertTrue(init_res["ok"])
+        self.assertIn("accounts.lidl.com", init_res["auth_url"])
+
+        with patch("urllib.request.urlopen", return_value=_FakeHttpResponse({"access_token": "m_acc", "refresh_token": "m_ref", "expires_in": 3600})):
+            comp = ext.complete_ereceipt_oauth(
+                {"state": init_res["state"], "code": "com.lidlplus.app://callback?code=MARTA_CODE", "sync_now": False}
+            )
+        self.assertTrue(comp["ok"])
+        self.assertEqual(comp["account"]["owner_id"], "marta")
+        self.assertEqual(comp["account"]["status"], "connected")
+        self.assertTrue(comp["account"]["credentials"]["has_refresh_token"])
+        self.assertNotIn("refresh_token", comp["account"]["credentials"])
+
+        # 3. Multi-file JSON import via AdminExtensions
+        sample_b = json.dumps(
+            {
+                "receiptId": "UPLOAD-1",
+                "date": "2026-12-28",
+                "sklep": "Biedronka Mokotów",
+                "suma": 54.20,
+                "pozycje": [{"nazwa": "Pierś z kurczaka", "ilosc": 1.15, "jednostka": "kg", "cena": 24.99, "wartosc": 28.74}],
+            }
+        ).encode("utf-8")
+        imp = ext.import_ereceipt_files(
+            {
+                "provider": "biedronka",
+                "paid_by": "marta",
+                "beneficiary": "wspolne",
+                "scope": "HOUSEHOLD",
+                "files": [{"filename": "biedronka_28.json", "content_b64": base64.b64encode(sample_b).decode("ascii")}],
+            }
+        )
+        self.assertTrue(imp["ok"])
+        self.assertEqual(imp["saved_new"], 1)
+        self.assertEqual(len(pg.expenses), 1)
+        self.assertEqual(pg.expenses[0]["paid_by"], "marta")
+        self.assertEqual(pg.expenses[0]["source"], "eparagon_biedronka")
+        self.assertEqual(pg.expenses[0]["items"][0]["unit"], "kg")
+
+
+if __name__ == "__main__":
+    unittest.main()

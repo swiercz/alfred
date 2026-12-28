@@ -11025,6 +11025,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             date_to=(qs.get("date_to") or [""])[0],
                         )
                     )
+                elif path == "/api/expenses/ereceipts/accounts":
+                    self._send_json(ctx.ext.list_ereceipt_accounts())
                 elif path == "/api/expenses/export.csv":
                     raw_csv, fname = ctx.ext.export_expenses_csv(
                         month=(qs.get("month") or [""])[0],
@@ -12616,6 +12618,34 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             force_new=bool(body.get("force_new", False)),
                         )
                     )
+                elif path == "/api/expenses/ereceipts/oauth/init":
+                    self._send_json(ctx.ext.start_ereceipt_oauth(body))
+                elif path == "/api/expenses/ereceipts/oauth/complete":
+                    self._send_json(ctx.ext.complete_ereceipt_oauth(body))
+                elif path == "/api/expenses/ereceipts/accounts/save":
+                    self._send_json(ctx.ext.save_ereceipt_account(body))
+                elif path == "/api/expenses/ereceipts/accounts/delete":
+                    self._send_json(ctx.ext.delete_ereceipt_account(int(body.get("account_id") or 0)))
+                elif path == "/api/expenses/ereceipts/sync":
+                    aid_raw = body.get("account_id")
+                    if aid_raw not in (None, "", 0, "0"):
+                        self._send_json(
+                            ctx.ext.sync_ereceipt_account(
+                                int(aid_raw),
+                                max_pages=int(body.get("max_pages") or 3),
+                                days=int(body.get("days") or 90),
+                            )
+                        )
+                    else:
+                        self._send_json(
+                            ctx.ext.sync_all_ereceipt_accounts(
+                                force=bool(body.get("force", True)),
+                                max_pages=int(body.get("max_pages") or 2),
+                                days=int(body.get("days") or 60),
+                            )
+                        )
+                elif path == "/api/expenses/ereceipts/import":
+                    self._send_json(ctx.ext.import_ereceipt_files(body))
                 elif path == "/api/backup/archive/create":
                     self._send_json(ctx.ext.create_selective_backup_archive(body))
                 elif path == "/api/backup/archive/inspect":

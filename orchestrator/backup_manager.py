@@ -113,9 +113,9 @@ BACKUP_COMPONENTS: tuple[BackupComponentSpec, ...] = (
     BackupComponentSpec(
         id="integrations",
         label="Integracje (sparowane konta i kalendarze)",
-        description="Kalendarze Google/ICS (z tokenami OAuth), zakresy czatów, ignorowane czaty oraz sesje mostków WhatsApp, Messenger i Signal.",
+        description="Kalendarze Google/ICS (z tokenami OAuth), konta e-paragonów (Lidl Plus / Moja Biedronka), zakresy czatów, ignorowane czaty oraz sesje mostków WhatsApp, Messenger i Signal.",
         group="integrations",
-        pg_tables=("calendar_accounts", "calendar_sources", "bridge_health", "chat_scope_overrides", "ignored_chats"),
+        pg_tables=("calendar_accounts", "calendar_sources", "receipt_provider_accounts", "bridge_health", "chat_scope_overrides", "ignored_chats"),
         includes_bridges=True,
         contains_secrets=True,
         default_selected=True,

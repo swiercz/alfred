@@ -1,0 +1,1807 @@
+"""Automatic E-Receipt (E-Paragony) integrations for Lidl Plus & Moja Biedronka (Poland).
+
+Design & security guarantees:
+- 100% Python standard library (zero extra container packages required).
+- Supports multiple household accounts (e.g. separate Przemek & Marta Lidl Plus / Biedronka accounts).
+- Strictly sanctioned user authentication (ZERO CAPTCHA/Cloudflare/anti-bot bypass):
+  1. Lidl Plus: Official OAuth2 PKCE login link opened in the user's own browser + automatic
+     refresh_token rotation (`accounts.lidl.com/connect/token`) + `tickets.lidlplus.com` v2/v3/v1 API.
+  2. Moja Biedronka: Official Keycloak OAuth2 PKCE link (`konto.biedronka.pl/realms/loyalty`),
+     direct refresh/bearer token paste + customizable API endpoint path, OR zero-breakage
+     automatic IMAP e-mail e-paragon ingestion (works for both Biedronka & Lidl!).
+  3. Instant multi-file import for official `.json` / `.html` e-paragon exports (Moja Biedronka,
+     Lidl Plus, Polish MF e-Paragony HUB format).
+- Preserves exact line-item quantities, weights (`kg`/`g`/`l`/`szt`), unit prices, and discounts.
+- Strict idempotency: deduplicates by unique `external_receipt_key` AND soft-deduplicates against
+  already-logged OCR/manual receipts (same date + store chain + identical total ±0.01 PLN).
+- Archives raw e-receipt payloads permanently in local `AssetStore` (`/data/assets/receipts/`).
+- Optional automatic check-off of matching open items on Alfred's Shopping List.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import email
+import email.header
+import hashlib
+import html
+import imaplib
+import json
+import logging
+import os
+import re
+import secrets
+import ssl
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from typing import Any, Callable, Mapping, Sequence
+
+from .egress import sanitize_untrusted
+from .household_ledger import (
+    ExpenseManager,
+    ShoppingListManager,
+    guess_expense_category,
+    normalize_beneficiary,
+    normalize_payer,
+    normalize_scope,
+    parse_date_safe,
+)
+
+log = logging.getLogger("alfred.ereceipts")
+
+VALID_ERECEIPT_PROVIDERS: tuple[str, ...] = ("lidl", "biedronka")
+VALID_ERECEIPT_AUTH_MODES: tuple[str, ...] = ("oauth_token", "session_token", "imap_email")
+
+ERECEIPTS_SYNC_LOCK_KEY = "alfred:ereceipts:sync_lock"
+ERECEIPTS_LAST_SYNC_KEY = "alfred:ereceipts:last_sync"
+_LOCAL_ERECEIPT_LOCK = threading.Lock()
+_LOCAL_ERECEIPT_OWNER: str | None = None
+
+# Lidl Plus official identity & tickets endpoints
+LIDL_AUTH_URL = "https://accounts.lidl.com/connect/authorize"
+LIDL_TOKEN_URL = "https://accounts.lidl.com/connect/token"
+LIDL_CLIENT_ID = "LidlPlusNativeClient"
+LIDL_BASIC_AUTH = "Basic TGlkbFBsdXNOYXRpdmVDbGllbnQ6c2VjcmV0"
+LIDL_REDIRECT_URI = "com.lidlplus.app://callback"
+LIDL_TICKETS_BASE = "https://tickets.lidlplus.com"
+LIDL_DEFAULT_APP_VERSION = "17.20.1"
+
+# Moja Biedronka Keycloak OIDC & cloud API defaults
+BIEDRONKA_AUTH_URL = "https://konto.biedronka.pl/realms/loyalty/protocol/openid-connect/auth"
+BIEDRONKA_TOKEN_URL = "https://konto.biedronka.pl/realms/loyalty/protocol/openid-connect/token"
+BIEDRONKA_CLIENT_ID = "cma20"
+BIEDRONKA_REDIRECT_URI = "app://cma20.biedronka.pl"
+BIEDRONKA_API_BASE = "https://api.prod.biedronka.cloud"
+
+PROVIDER_DISPLAY: dict[str, dict[str, str]] = {
+    "lidl": {
+        "name": "Lidl Plus",
+        "merchant_prefix": "Lidl",
+        "source_key": "eparagon_lidl",
+        "icon": "🟡",
+    },
+    "biedronka": {
+        "name": "Moja Biedronka",
+        "merchant_prefix": "Biedronka",
+        "source_key": "eparagon_biedronka",
+        "icon": "🐞",
+    },
+}
+
+
+class EReceiptError(RuntimeError):
+    """Base error for e-receipt provider operations."""
+
+
+class EReceiptAuthError(EReceiptError):
+    """Raised when an account token/session is expired, rejected (401/403), or requires re-authentication."""
+
+
+@dataclass
+class NormalizedEReceipt:
+    provider: str  # 'lidl' | 'biedronka'
+    external_id: str
+    external_key: str
+    merchant: str
+    purchase_date: dt.date
+    total_amount: Decimal
+    currency: str = "PLN"
+    purchase_datetime: str = ""
+    items: list[dict[str, Any]] = field(default_factory=list)
+    discount_total: Decimal = Decimal("0.00")
+    raw_payload: bytes | None = None
+    raw_mime: str = "application/json"
+    notes: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Cross-container single-flight sync lock
+# ---------------------------------------------------------------------------
+
+
+def try_acquire_ereceipts_lock(redis_client: Any, owner: str, *, ttl_s: int = 600) -> bool:
+    global _LOCAL_ERECEIPT_OWNER
+    owner_s = str(owner or f"ereceipts-{time.time_ns()}").strip()
+    if not _LOCAL_ERECEIPT_LOCK.acquire(blocking=False):
+        return False
+    if redis_client is not None:
+        try:
+            ok = bool(redis_client.set(ERECEIPTS_SYNC_LOCK_KEY, owner_s, nx=True, ex=max(60, int(ttl_s))))
+            if not ok:
+                _LOCAL_ERECEIPT_LOCK.release()
+                return False
+        except Exception:
+            pass
+    _LOCAL_ERECEIPT_OWNER = owner_s
+    return True
+
+
+def release_ereceipts_lock(redis_client: Any, owner: str) -> None:
+    global _LOCAL_ERECEIPT_OWNER
+    owner_s = str(owner or "").strip()
+    if redis_client is not None and owner_s:
+        try:
+            cur = redis_client.get(ERECEIPTS_SYNC_LOCK_KEY)
+            cur_s = cur.decode("utf-8") if isinstance(cur, (bytes, bytearray)) else (str(cur) if cur is not None else "")
+            if cur_s == owner_s:
+                redis_client.delete(ERECEIPTS_SYNC_LOCK_KEY)
+        except Exception:
+            pass
+    if _LOCAL_ERECEIPT_OWNER == owner_s:
+        _LOCAL_ERECEIPT_OWNER = None
+        try:
+            _LOCAL_ERECEIPT_LOCK.release()
+        except RuntimeError:
+            pass
+
+
+def clear_stale_ereceipts_lock(redis_client: Any, source_prefix: str) -> bool:
+    if redis_client is None or not source_prefix:
+        return False
+    pfx = f"{str(source_prefix).strip()}:"
+    try:
+        cur = redis_client.get(ERECEIPTS_SYNC_LOCK_KEY)
+        if not cur:
+            return False
+        cur_s = cur.decode("utf-8") if isinstance(cur, (bytes, bytearray)) else str(cur)
+        if cur_s.startswith(pfx):
+            redis_client.delete(ERECEIPTS_SYNC_LOCK_KEY)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Helpers: PKCE, decimal/date parsing, item normalization
+# ---------------------------------------------------------------------------
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _generate_pkce_pair() -> tuple[str, str]:
+    verifier = _b64url(secrets.token_bytes(32))
+    challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+    return verifier, challenge
+
+
+def extract_oauth_code(code_or_url: str) -> str:
+    """Extract OAuth2 `code` from a pasted callback URL (`com.lidlplus.app://callback?code=...`) or raw code."""
+    s = (code_or_url or "").strip()
+    if not s:
+        raise ValueError("Wklej kod autoryzacji lub pełny link przekierowania po zalogowaniu")
+    if "code=" in s:
+        parsed = urllib.parse.urlparse(s)
+        qs = urllib.parse.parse_qs(parsed.query)
+        if qs.get("code"):
+            return str(qs["code"][0]).strip()
+        # Handle fragment `#code=...`
+        frag = urllib.parse.parse_qs(parsed.fragment)
+        if frag.get("code"):
+            return str(frag["code"][0]).strip()
+        m = re.search(r"[?&#]code=([^&\s#]+)", s)
+        if m:
+            return urllib.parse.unquote(m.group(1)).strip()
+    return s
+
+
+def _to_decimal(val: Any, default: Decimal = Decimal("0.00")) -> Decimal:
+    if val is None or val == "":
+        return default
+    if isinstance(val, Decimal):
+        return val
+    s = str(val).strip().replace("\xa0", "").replace(" ", "")
+    s = re.sub(r"(?i)(pln|zł|zl|eur|€|\$)$", "", s).strip()
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return Decimal(s)
+    except (InvalidOperation, ValueError):
+        return default
+
+
+def _to_float_opt(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    d = _to_decimal(val, default=Decimal("NaN"))
+    if d.is_nan():
+        return None
+    return float(d)
+
+
+def _parse_receipt_date(raw: Any) -> tuple[dt.date, str]:
+    if isinstance(raw, dt.datetime):
+        return raw.date(), raw.isoformat()
+    if isinstance(raw, dt.date):
+        return raw, raw.isoformat()
+    s = str(raw or "").strip()
+    if not s:
+        today = dt.date.today()
+        return today, ""
+    norm = s[:-1] + "+00:00" if s.endswith("Z") else s
+    try:
+        parsed = dt.datetime.fromisoformat(norm.replace(" ", "T") if len(norm) > 10 and "T" not in norm else norm)
+        return parsed.date(), parsed.isoformat()
+    except ValueError:
+        pass
+    for fmt in ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%d-%m-%Y"):
+        try:
+            parsed = dt.datetime.strptime(s[:19], fmt)
+            return parsed.date(), parsed.isoformat()
+        except ValueError:
+            continue
+    return parse_date_safe(s), s
+
+
+def _normalize_line_item(
+    *,
+    name: str,
+    quantity: Any = None,
+    unit: str = "",
+    unit_price: Any = None,
+    price: Any = None,
+) -> dict[str, Any] | None:
+    clean_name = re.sub(r"\s+", " ", sanitize_untrusted(str(name or ""))).strip()[:120]
+    if not clean_name:
+        return None
+    raw_obj: dict[str, Any] = {"name": clean_name}
+    qf = _to_float_opt(quantity)
+    if qf is not None and qf > 0:
+        raw_obj["quantity"] = round(qf, 3)
+    if unit:
+        raw_obj["unit"] = str(unit).strip().lower()[:16]
+    upf = _to_float_opt(unit_price)
+    if upf is not None and upf >= 0:
+        raw_obj["unit_price"] = round(upf, 2)
+    pf = _to_float_opt(price)
+    if pf is not None:
+        raw_obj["price"] = round(pf, 2)
+    try:
+        from .connectors import SignalConnector  # noqa: PLC0415
+
+        return SignalConnector.normalize_receipt_item(raw_obj)
+    except Exception:
+        return raw_obj
+
+
+def _http_request_json(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: Mapping[str, str] | None = None,
+    body: bytes | None = None,
+    timeout: int = 18,
+) -> tuple[int, Any, bytes]:
+    req = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(6 * 1024 * 1024)
+            txt = raw.decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(txt) if txt.strip() else {}
+            except json.JSONDecodeError:
+                parsed = {"_raw_text": txt}
+            return int(resp.status), parsed, raw
+    except urllib.error.HTTPError as exc:
+        err_raw = b""
+        try:
+            err_raw = exc.read(65536)
+        except Exception:
+            pass
+        err_txt = err_raw.decode("utf-8", errors="replace").strip()
+        if exc.code in (401, 403):
+            cf_hint = " (ochrona Cloudflare / WAF — odśwież token sesji lub użyj synchronizacji IMAP / importu JSON)" if ("cloudflare" in err_txt.lower() or "just a moment" in err_txt.lower() or exc.code == 403) else ""
+            raise EReceiptAuthError(f"HTTP {exc.code}: brak autoryzacji lub sesja wygasła{cf_hint}") from exc
+        raise EReceiptError(f"HTTP {exc.code} dla {url}: {err_txt[:220]}") from exc
+    except Exception as exc:
+        raise EReceiptError(f"Błąd połączenia z {url}: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# 1. Lidl Plus OAuth2 PKCE + Tickets API Client & Parser
+# ---------------------------------------------------------------------------
+
+
+def build_lidl_pkce_auth(*, country: str = "PL", language: str = "pl") -> dict[str, str]:
+    """Build official Lidl Plus OAuth2 PKCE authorization URL (user completes login in their browser)."""
+    cc = (country or "PL").strip().upper()[:2] or "PL"
+    lang = (language or "pl").strip().lower()[:2] or "pl"
+    verifier, challenge = _generate_pkce_pair()
+    state = secrets.token_urlsafe(16)
+    nonce = secrets.token_urlsafe(16)
+    qs = urllib.parse.urlencode(
+        {
+            "client_id": LIDL_CLIENT_ID,
+            "redirect_uri": LIDL_REDIRECT_URI,
+            "response_type": "code",
+            "scope": "openid profile offline_access lpprofile lpapis",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": state,
+            "nonce": nonce,
+            "country_code": cc,
+            "language": f"{lang}-{cc}",
+        }
+    )
+    return {
+        "provider": "lidl",
+        "auth_url": f"{LIDL_AUTH_URL}?{qs}",
+        "state": state,
+        "code_verifier": verifier,
+        "redirect_uri": LIDL_REDIRECT_URI,
+        "country": cc,
+        "language": lang,
+    }
+
+
+def exchange_lidl_code(code_or_url: str, *, code_verifier: str) -> dict[str, Any]:
+    """Exchange Lidl Plus authorization code + PKCE verifier for access & refresh tokens."""
+    code = extract_oauth_code(code_or_url)
+    form = urllib.parse.urlencode(
+        {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": LIDL_REDIRECT_URI,
+            "code_verifier": code_verifier,
+        }
+    ).encode("utf-8")
+    _, data, _ = _http_request_json(
+        LIDL_TOKEN_URL,
+        method="POST",
+        headers={
+            "Authorization": LIDL_BASIC_AUTH,
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+        },
+        body=form,
+    )
+    if not isinstance(data, dict) or not data.get("access_token"):
+        raise EReceiptAuthError(f"Lidl Plus nie zwrócił tokenu dostępu: {str(data)[:180]}")
+    expires_in = int(data.get("expires_in") or 3600)
+    return {
+        "access_token": str(data["access_token"]),
+        "refresh_token": str(data.get("refresh_token") or ""),
+        "expires_at": int(time.time()) + max(60, expires_in - 60),
+    }
+
+
+def refresh_lidl_token(refresh_token: str) -> dict[str, Any]:
+    """Refresh Lidl Plus access token via official `/connect/token` refresh_token grant."""
+    rt = (refresh_token or "").strip()
+    if not rt:
+        raise EReceiptAuthError("Brak refresh_token dla konta Lidl Plus — połącz konto ponownie")
+    form = urllib.parse.urlencode(
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": rt,
+        }
+    ).encode("utf-8")
+    _, data, _ = _http_request_json(
+        LIDL_TOKEN_URL,
+        method="POST",
+        headers={
+            "Authorization": LIDL_BASIC_AUTH,
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+        },
+        body=form,
+    )
+    if not isinstance(data, dict) or not data.get("access_token"):
+        raise EReceiptAuthError("Odświeżenie tokenu Lidl Plus nie powiodło się — zaloguj się ponownie")
+    expires_in = int(data.get("expires_in") or 3600)
+    return {
+        "access_token": str(data["access_token"]),
+        "refresh_token": str(data.get("refresh_token") or rt),
+        "expires_at": int(time.time()) + max(60, expires_in - 60),
+    }
+
+
+class LidlPlusClient:
+    """Pure-stdlib client for Lidl Plus digital receipts (`tickets.lidlplus.com`)."""
+
+    def __init__(
+        self,
+        *,
+        country: str = "PL",
+        language: str = "pl",
+        app_version: str = LIDL_DEFAULT_APP_VERSION,
+        tickets_base: str = LIDL_TICKETS_BASE,
+        timeout: int = 18,
+    ) -> None:
+        self.country = (country or "PL").strip().upper()[:2] or "PL"
+        self.language = (language or "pl").strip().lower()[:2] or "pl"
+        self.app_version = (app_version or LIDL_DEFAULT_APP_VERSION).strip()
+        self.tickets_base = (tickets_base or LIDL_TICKETS_BASE).rstrip("/")
+        self.timeout = int(timeout)
+
+    def _headers(self, access_token: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {access_token}",
+            "App-Version": self.app_version,
+            "Operating-System": "Android",
+            "App": "com.lidl.eci.lidl.plus",
+            "Accept-Language": f"{self.language}-{self.country}",
+            "Accept": "application/json",
+            "User-Agent": f"LidlPlus/{self.app_version} (Android)",
+        }
+
+    def list_tickets(self, access_token: str, *, max_pages: int = 3) -> list[dict[str, Any]]:
+        """List recent ticket summaries across pages (tries v2 then v1 fallback)."""
+        hdrs = self._headers(access_token)
+        out: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        pages = max(1, min(10, int(max_pages or 3)))
+
+        for page in range(1, pages + 1):
+            candidates = (
+                f"{self.tickets_base}/api/v2/{self.country}/tickets?pageNumber={page}&onlyFavorite=false",
+                f"{self.tickets_base}/api/v1/{self.country}/list/{page}",
+            )
+            page_data: Any = None
+            last_err: Exception | None = None
+            for url in candidates:
+                try:
+                    _, data, _ = _http_request_json(url, headers=hdrs, timeout=self.timeout)
+                    page_data = data
+                    break
+                except EReceiptAuthError:
+                    raise
+                except Exception as exc:
+                    last_err = exc
+                    continue
+            if page_data is None:
+                if page == 1 and last_err is not None:
+                    raise last_err
+                break
+            rows = (
+                page_data.get("tickets")
+                or page_data.get("records")
+                or page_data.get("items")
+                or (page_data if isinstance(page_data, list) else [])
+            )
+            if not isinstance(rows, list) or not rows:
+                break
+            added_here = 0
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                tid = str(r.get("id") or r.get("ticketId") or "").strip()
+                if tid and tid not in seen_ids:
+                    seen_ids.add(tid)
+                    out.append(r)
+                    added_here += 1
+            if added_here == 0:
+                break
+        return out
+
+    def get_ticket_detail(self, access_token: str, ticket_id: str) -> tuple[dict[str, Any], bytes]:
+        hdrs = self._headers(access_token)
+        tid_enc = urllib.parse.quote(str(ticket_id).strip(), safe="")
+        candidates = (
+            f"{self.tickets_base}/api/v3/{self.country}/tickets/{tid_enc}",
+            f"{self.tickets_base}/api/v1/{self.country}/tickets/{tid_enc}",
+            f"{self.tickets_base}/api/v2/{self.country}/tickets/{tid_enc}",
+        )
+        last_err: Exception | None = None
+        for url in candidates:
+            try:
+                _, data, raw = _http_request_json(url, headers=hdrs, timeout=self.timeout)
+                if isinstance(data, dict) and data:
+                    return data, raw
+            except EReceiptAuthError:
+                raise
+            except Exception as exc:
+                last_err = exc
+                continue
+        raise last_err or EReceiptError(f"Nie udało się pobrać szczegółów paragonu Lidl #{ticket_id}")
+
+
+def _parse_lidl_html_lines(html_text: str) -> tuple[list[dict[str, Any]], Decimal | None]:
+    """Fallback parser for Lidl Plus `htmlPrintedReceipt` when structured `itemsLine` is missing."""
+    if not html_text:
+        return [], None
+    txt = html.unescape(re.sub(r"<br\s*/?>", "\n", html_text, flags=re.IGNORECASE))
+    txt = re.sub(r"</(?:div|tr|p|li|span)>", "\n", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    items: list[dict[str, Any]] = []
+    total: Decimal | None = None
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in txt.splitlines() if ln.strip()]
+    for idx, ln in enumerate(lines):
+        m_tot = re.search(r"(?i)(?:SUMA\s*PLN|RAZEM|DO\s+ZAP[ŁL]ATY)\s*[:\-]?\s*(\d+[.,]\d{2})", ln)
+        if m_tot:
+            total = _to_decimal(m_tot.group(1))
+            continue
+        # Typical Polish Lidl receipt line: "Mleko 3,2% 1L  2 x 3,49  6,98 A" or "Banany luz  0,842 kg x 6,99  5,89 A"
+        m_full = re.match(
+            r"^(.{2,65}?)\s+(\d+(?:[.,]\d{1,3})?)\s*(kg|g|l|ml|szt\.?)?\s*[xX\*]\s*(\d+[.,]\d{2})\s+(\d+[.,]\d{2})\s*[A-G]?$",
+            ln,
+        )
+        if m_full:
+            it = _normalize_line_item(
+                name=m_full.group(1),
+                quantity=m_full.group(2),
+                unit=(m_full.group(3) or "szt").rstrip("."),
+                unit_price=m_full.group(4),
+                price=m_full.group(5),
+            )
+            if it:
+                items.append(it)
+            continue
+        m_simple = re.match(r"^([A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż0-9][^\t]{2,60}?)\s+(\d+[.,]\d{2})\s*[A-G]$", ln)
+        if m_simple and not re.search(r"(?i)(suma|razem|vat|ptu|rabat|karta|got[oó]wka|reszta|sprzeda[żz])", m_simple.group(1)):
+            it = _normalize_line_item(name=m_simple.group(1), quantity=1, unit="szt", price=m_simple.group(2))
+            if it:
+                items.append(it)
+    return items, total
+
+
+def parse_lidl_ticket(
+    raw_ticket: Mapping[str, Any],
+    *,
+    country: str = "PL",
+    raw_bytes: bytes | None = None,
+) -> NormalizedEReceipt | None:
+    """Parse one Lidl Plus JSON ticket (v1/v2/v3 or summary+detail) into `NormalizedEReceipt`."""
+    if not isinstance(raw_ticket, Mapping):
+        return None
+    ticket_obj = raw_ticket.get("ticket") if isinstance(raw_ticket.get("ticket"), Mapping) else raw_ticket
+    tid = str(ticket_obj.get("id") or ticket_obj.get("ticketId") or ticket_obj.get("barCode") or "").strip()
+    raw_date = ticket_obj.get("date") or ticket_obj.get("purchaseDate") or ticket_obj.get("createdAt")
+    p_date, p_iso = _parse_receipt_date(raw_date)
+
+    cur_node = ticket_obj.get("currency")
+    currency = (
+        str(cur_node.get("code") or cur_node.get("symbol") or "PLN").strip().upper()
+        if isinstance(cur_node, Mapping)
+        else str(cur_node or "PLN").strip().upper()
+    )
+    if currency in ("ZŁ", "ZL"):
+        currency = "PLN"
+
+    store_node = ticket_obj.get("store") if isinstance(ticket_obj.get("store"), Mapping) else {}
+    store_addr = str(
+        store_node.get("address")
+        or store_node.get("locality")
+        or store_node.get("name")
+        or ticket_obj.get("storeName")
+        or ""
+    ).strip()
+    store_city = str(store_node.get("locality") or "").strip()
+    if store_addr and store_city and store_city.lower() not in store_addr.lower():
+        store_addr = f"{store_addr}, {store_city}"
+    merchant = f"Lidl — {store_addr[:80]}" if store_addr else "Lidl"
+
+    items: list[dict[str, Any]] = []
+    discount_sum = Decimal("0.00")
+    raw_lines = ticket_obj.get("itemsLine") or ticket_obj.get("items") or ticket_obj.get("lines") or []
+    if isinstance(raw_lines, list):
+        for ln in raw_lines:
+            if not isinstance(ln, Mapping):
+                continue
+            nm = str(ln.get("description") or ln.get("name") or ln.get("productName") or "").strip()
+            if not nm:
+                continue
+            qty_raw = ln.get("quantity")
+            is_weight = bool(ln.get("isWeight", False))
+            unit = "kg" if is_weight else str(ln.get("unit") or "szt").strip().lower()
+            unit_p = ln.get("currentUnitPrice") if ln.get("currentUnitPrice") is not None else ln.get("unitPrice")
+            orig_amt = _to_decimal(ln.get("originalAmount") if ln.get("originalAmount") is not None else ln.get("amount"), Decimal("0.00"))
+            # Subtract per-line Lidl Plus discounts so line total reflects real net spend
+            line_disc = Decimal("0.00")
+            if isinstance(ln.get("discounts"), list):
+                for disc in ln["discounts"]:
+                    if isinstance(disc, Mapping):
+                        line_disc += abs(_to_decimal(disc.get("amount"), Decimal("0.00")))
+            elif ln.get("discount") is not None:
+                line_disc = abs(_to_decimal(ln.get("discount"), Decimal("0.00")))
+            discount_sum += line_disc
+            net_amt = max(Decimal("0.00"), orig_amt - line_disc) if orig_amt > 0 else orig_amt
+            norm_it = _normalize_line_item(
+                name=nm,
+                quantity=qty_raw if qty_raw is not None else 1,
+                unit=unit,
+                unit_price=unit_p,
+                price=net_amt,
+            )
+            if norm_it:
+                items.append(norm_it)
+
+    html_body = str(ticket_obj.get("htmlPrintedReceipt") or ticket_obj.get("html") or "")
+    html_total: Decimal | None = None
+    if not items and html_body:
+        items, html_total = _parse_lidl_html_lines(html_body)
+
+    # Top-level totalAmount (after all Lidl Plus coupons/discounts)
+    total_raw = (
+        ticket_obj.get("totalAmount")
+        if ticket_obj.get("totalAmount") is not None
+        else (ticket_obj.get("total") if ticket_obj.get("total") is not None else html_total)
+    )
+    total_dec = _to_decimal(total_raw, Decimal("0.00"))
+    if total_dec <= 0 and items:
+        total_dec = sum((_to_decimal(it.get("price"), Decimal("0.00")) for it in items), Decimal("0.00"))
+    if total_dec <= 0:
+        return None
+
+    if not tid:
+        sig = f"lidl|{p_iso or p_date.isoformat()}|{total_dec:.2f}|{len(items)}|{merchant}"
+        tid = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:24]
+
+    total_disc_field = _to_decimal(ticket_obj.get("totalDiscount"), Decimal("0.00"))
+    eff_disc = max(discount_sum, abs(total_disc_field))
+    note_parts = [f"Lidl Plus #{tid[:18]}"]
+    if eff_disc > 0:
+        note_parts.append(f"rabat Lidl Plus: -{eff_disc:.2f} {currency}")
+
+    payload_bytes = raw_bytes if raw_bytes is not None else json.dumps(raw_ticket, ensure_ascii=False).encode("utf-8")
+    return NormalizedEReceipt(
+        provider="lidl",
+        external_id=tid,
+        external_key=f"lidl:{country.upper()}:{tid}",
+        merchant=merchant,
+        purchase_date=p_date,
+        purchase_datetime=p_iso,
+        total_amount=total_dec.quantize(Decimal("0.01")),
+        currency=currency[:8] or "PLN",
+        items=items,
+        discount_total=eff_disc.quantize(Decimal("0.01")),
+        raw_payload=payload_bytes,
+        raw_mime="application/json",
+        notes=" • ".join(note_parts),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2. Moja Biedronka OAuth2/Keycloak + API Client & Official JSON/MF E-Paragon Parser
+# ---------------------------------------------------------------------------
+
+
+def build_biedronka_pkce_auth(*, client_id: str = BIEDRONKA_CLIENT_ID) -> dict[str, str]:
+    """Build Moja Biedronka Keycloak OIDC PKCE authorization URL."""
+    cid = (client_id or BIEDRONKA_CLIENT_ID).strip()
+    verifier, challenge = _generate_pkce_pair()
+    state = secrets.token_urlsafe(16)
+    qs = urllib.parse.urlencode(
+        {
+            "client_id": cid,
+            "redirect_uri": BIEDRONKA_REDIRECT_URI,
+            "response_type": "code",
+            "scope": "openid offline_access",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": state,
+        }
+    )
+    return {
+        "provider": "biedronka",
+        "auth_url": f"{BIEDRONKA_AUTH_URL}?{qs}",
+        "state": state,
+        "code_verifier": verifier,
+        "redirect_uri": BIEDRONKA_REDIRECT_URI,
+        "client_id": cid,
+    }
+
+
+def exchange_biedronka_code(
+    code_or_url: str,
+    *,
+    code_verifier: str,
+    client_id: str = BIEDRONKA_CLIENT_ID,
+) -> dict[str, Any]:
+    code = extract_oauth_code(code_or_url)
+    form = urllib.parse.urlencode(
+        {
+            "grant_type": "authorization_code",
+            "client_id": (client_id or BIEDRONKA_CLIENT_ID).strip(),
+            "code": code,
+            "redirect_uri": BIEDRONKA_REDIRECT_URI,
+            "code_verifier": code_verifier,
+        }
+    ).encode("utf-8")
+    _, data, _ = _http_request_json(
+        BIEDRONKA_TOKEN_URL,
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+        body=form,
+    )
+    if not isinstance(data, dict) or not data.get("access_token"):
+        raise EReceiptAuthError(f"Moja Biedronka nie zwróciła tokenu dostępu: {str(data)[:180]}")
+    expires_in = int(data.get("expires_in") or 900)
+    return {
+        "access_token": str(data["access_token"]),
+        "refresh_token": str(data.get("refresh_token") or ""),
+        "expires_at": int(time.time()) + max(60, expires_in - 60),
+    }
+
+
+def refresh_biedronka_token(refresh_token: str, *, client_id: str = BIEDRONKA_CLIENT_ID) -> dict[str, Any]:
+    rt = (refresh_token or "").strip()
+    if not rt:
+        raise EReceiptAuthError("Brak refresh_token dla konta Moja Biedronka — odnów sesję w panelu")
+    form = urllib.parse.urlencode(
+        {
+            "grant_type": "refresh_token",
+            "client_id": (client_id or BIEDRONKA_CLIENT_ID).strip(),
+            "refresh_token": rt,
+        }
+    ).encode("utf-8")
+    _, data, _ = _http_request_json(
+        BIEDRONKA_TOKEN_URL,
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+        body=form,
+    )
+    if not isinstance(data, dict) or not data.get("access_token"):
+        raise EReceiptAuthError("Odświeżenie tokenu Moja Biedronka nie powiodło się — zaloguj się ponownie")
+    expires_in = int(data.get("expires_in") or 900)
+    return {
+        "access_token": str(data["access_token"]),
+        "refresh_token": str(data.get("refresh_token") or rt),
+        "expires_at": int(time.time()) + max(60, expires_in - 60),
+    }
+
+
+class BiedronkaClient:
+    """Pure-stdlib client for Moja Biedronka e-receipts (configurable API base & path)."""
+
+    DEFAULT_LIST_PATHS: tuple[str, ...] = (
+        "/api/v2/receipts",
+        "/api/v1/receipts",
+        "/api/v2/transactions",
+        "/api/v1/transactions",
+    )
+
+    def __init__(
+        self,
+        *,
+        api_base: str = BIEDRONKA_API_BASE,
+        receipts_path: str = "",
+        cookie: str = "",
+        timeout: int = 18,
+    ) -> None:
+        self.api_base = (api_base or BIEDRONKA_API_BASE).rstrip("/")
+        self.receipts_path = (receipts_path or "").strip()
+        self.cookie = (cookie or "").strip()
+        self.timeout = int(timeout)
+
+    def _headers(self, access_token: str) -> dict[str, str]:
+        hdrs = {
+            "Accept": "application/json",
+            "Accept-Language": "pl-PL,pl;q=0.9",
+            "User-Agent": "MojaBiedronka/2.25.0 (Android)",
+        }
+        if access_token:
+            hdrs["Authorization"] = f"Bearer {access_token}"
+        if self.cookie:
+            hdrs["Cookie"] = self.cookie
+        return hdrs
+
+    def list_receipts(self, access_token: str, *, max_pages: int = 2) -> list[dict[str, Any]]:
+        hdrs = self._headers(access_token)
+        paths = (self.receipts_path,) if self.receipts_path else self.DEFAULT_LIST_PATHS
+        last_err: Exception | None = None
+        for pth in paths:
+            base_url = pth if pth.startswith(("http://", "https://")) else f"{self.api_base}/{pth.lstrip('/')}"
+            try:
+                out: list[dict[str, Any]] = []
+                for page in range(1, max(1, min(5, int(max_pages or 2))) + 1):
+                    sep = "&" if "?" in base_url else "?"
+                    url = base_url if page == 1 else f"{base_url}{sep}page={page}"
+                    _, data, _ = _http_request_json(url, headers=hdrs, timeout=self.timeout)
+                    rows = (
+                        data
+                        if isinstance(data, list)
+                        else (
+                            data.get("receipts")
+                            or data.get("transactions")
+                            or data.get("content")
+                            or data.get("items")
+                            or data.get("data")
+                            or []
+                        )
+                    )
+                    if not isinstance(rows, list):
+                        if isinstance(data, dict) and any(k in data for k in ("pozycje", "sellLine", "totalAmount", "header")):
+                            out.append(data)
+                        break
+                    if not rows:
+                        break
+                    out.extend(r for r in rows if isinstance(r, dict))
+                    if len(rows) < 10:
+                        break
+                return out
+            except EReceiptAuthError:
+                raise
+            except Exception as exc:
+                last_err = exc
+                continue
+        raise last_err or EReceiptError(
+            "Nie udało się pobrać listy e-paragonów z API Moja Biedronka — sprawdź ścieżkę API lub użyj synchronizacji IMAP / importu JSON."
+        )
+
+    def get_receipt_detail(self, access_token: str, receipt_id: str, *, base_path: str = "") -> tuple[dict[str, Any], bytes] | None:
+        hdrs = self._headers(access_token)
+        pth = (base_path or self.receipts_path or "/api/v2/receipts").rstrip("/")
+        url = f"{pth if pth.startswith(('http://', 'https://')) else self.api_base + '/' + pth.lstrip('/')}/{urllib.parse.quote(str(receipt_id), safe='')}"
+        try:
+            _, data, raw = _http_request_json(url, headers=hdrs, timeout=self.timeout)
+            if isinstance(data, dict) and data:
+                return data, raw
+        except EReceiptAuthError:
+            raise
+        except Exception:
+            return None
+        return None
+
+
+def _parse_mf_eparagon_json(raw_obj: Mapping[str, Any], *, provider_hint: str = "biedronka", raw_bytes: bytes | None = None) -> NormalizedEReceipt | None:
+    """Parse Polish Ministry of Finance (HUB e-Paragony) JSON structure (`header` / `body` / `sellLine` / `summary`)."""
+    header = raw_obj.get("header") if isinstance(raw_obj.get("header"), Mapping) else {}
+    body = raw_obj.get("body") if isinstance(raw_obj.get("body"), list) else []
+    if not header and not body:
+        return None
+
+    # Extract header metadata (seller name, address, fiscal date, receipt number)
+    seller_name = ""
+    seller_addr = ""
+    raw_date: Any = None
+    ext_id = ""
+    total_dec = Decimal("0.00")
+    currency = "PLN"
+    items: list[dict[str, Any]] = []
+    discount_sum = Decimal("0.00")
+
+    # Header can be a dict or list of tagged blocks in MF schema
+    header_blocks = [header] if isinstance(header, Mapping) else []
+    if isinstance(raw_obj.get("header"), list):
+        header_blocks = [b for b in raw_obj["header"] if isinstance(b, Mapping)]
+    for hb in header_blocks:
+        hd = hb.get("headerData") if isinstance(hb.get("headerData"), Mapping) else hb
+        seller_name = seller_name or str(hd.get("companyName") or hd.get("sellerName") or hd.get("nazwa") or "").strip()
+        seller_addr = seller_addr or str(hd.get("address") or hd.get("city") or hd.get("adres") or "").strip()
+        raw_date = raw_date or hd.get("date") or hd.get("issueDate") or hd.get("timestamp")
+        ext_id = ext_id or str(hd.get("receiptNumber") or hd.get("fiscalNumber") or hd.get("documentId") or "").strip()
+
+    for entry in body:
+        if not isinstance(entry, Mapping):
+            continue
+        if isinstance(entry.get("sellLine"), Mapping):
+            sl = entry["sellLine"]
+            nm = str(sl.get("name") or sl.get("description") or "").strip()
+            qty = sl.get("quantity")
+            unit = str(sl.get("unit") or sl.get("measure") or "szt").strip().lower()
+            up = sl.get("price") or sl.get("unitPrice")
+            tot = sl.get("total") or sl.get("grossAmount") or sl.get("value")
+            # MF e-Paragon stores amounts in grosze (integers) sometimes when `isInteger` / >10000 or standard decimals
+            it = _normalize_line_item(name=nm, quantity=qty, unit=unit, unit_price=up, price=tot)
+            if it:
+                items.append(it)
+        elif isinstance(entry.get("discountLine"), Mapping):
+            discount_sum += abs(_to_decimal(entry["discountLine"].get("value") or entry["discountLine"].get("amount"), Decimal("0.00")))
+        elif isinstance(entry.get("sumInCurrency"), Mapping):
+            sc = entry["sumInCurrency"]
+            total_dec = _to_decimal(sc.get("fiscalTotal") or sc.get("total") or sc.get("grossTotal"), total_dec)
+            currency = str(sc.get("currency") or currency).upper()[:8]
+        elif isinstance(entry.get("fiscalFooter"), Mapping):
+            ff = entry["fiscalFooter"]
+            raw_date = raw_date or ff.get("date") or ff.get("timestamp")
+            ext_id = ext_id or str(ff.get("receiptNumber") or ff.get("uniqueNumber") or "").strip()
+
+    if total_dec <= 0 and items:
+        total_dec = sum((_to_decimal(it.get("price"), Decimal("0.00")) for it in items), Decimal("0.00"))
+    if total_dec <= 0:
+        return None
+
+    low_seller = f"{seller_name} {seller_addr}".lower()
+    provider = "lidl" if "lidl" in low_seller else ("biedronka" if ("biedronk" in low_seller or "jeronimo" in low_seller) else (provider_hint or "biedronka"))
+    if provider not in VALID_ERECEIPT_PROVIDERS:
+        provider = "biedronka"
+    base_name = PROVIDER_DISPLAY[provider]["merchant_prefix"]
+    merchant = f"{base_name} — {seller_addr[:80]}" if seller_addr else (seller_name[:100] or base_name)
+    p_date, p_iso = _parse_receipt_date(raw_date)
+    if not ext_id:
+        ext_id = hashlib.sha256(f"{provider}|{p_iso or p_date.isoformat()}|{total_dec:.2f}|{len(items)}".encode("utf-8")).hexdigest()[:24]
+
+    return NormalizedEReceipt(
+        provider=provider,
+        external_id=ext_id,
+        external_key=f"{provider}:PL:{ext_id}",
+        merchant=merchant,
+        purchase_date=p_date,
+        purchase_datetime=p_iso,
+        total_amount=total_dec.quantize(Decimal("0.01")),
+        currency=currency or "PLN",
+        items=items,
+        discount_total=discount_sum.quantize(Decimal("0.01")),
+        raw_payload=raw_bytes or json.dumps(raw_obj, ensure_ascii=False).encode("utf-8"),
+        raw_mime="application/json",
+        notes=f"E-paragon MF #{ext_id[:18]}",
+    )
+
+
+def parse_biedronka_receipt(
+    raw_obj: Mapping[str, Any],
+    *,
+    provider_hint: str = "biedronka",
+    raw_bytes: bytes | None = None,
+) -> NormalizedEReceipt | None:
+    """Parse Moja Biedronka JSON e-paragon, MF e-Paragon HUB JSON, or generic Polish store receipt JSON."""
+    if not isinstance(raw_obj, Mapping):
+        return None
+
+    # 1. Detect MF e-Paragon HUB schema (`header` + `body`)
+    if "body" in raw_obj and isinstance(raw_obj.get("body"), list) and ("header" in raw_obj or any(isinstance(x, Mapping) and "sellLine" in x for x in raw_obj["body"])):
+        mf = _parse_mf_eparagon_json(raw_obj, provider_hint=provider_hint, raw_bytes=raw_bytes)
+        if mf is not None:
+            return mf
+
+    # 2. Detect Lidl Plus schema passed via file upload
+    if "itemsLine" in raw_obj or (isinstance(raw_obj.get("ticket"), Mapping) and "itemsLine" in raw_obj["ticket"]):
+        return parse_lidl_ticket(raw_obj, raw_bytes=raw_bytes)
+
+    # 3. Standard Moja Biedronka / generic Polish e-paragon JSON
+    node = raw_obj.get("receipt") if isinstance(raw_obj.get("receipt"), Mapping) else raw_obj
+    ext_id = str(
+        node.get("id")
+        or node.get("receiptId")
+        or node.get("receiptNumber")
+        or node.get("fiscalNumber")
+        or node.get("transactionId")
+        or node.get("numer")
+        or ""
+    ).strip()
+
+    raw_date = (
+        node.get("purchaseDate")
+        or node.get("transactionDate")
+        or node.get("date")
+        or node.get("issueDate")
+        or node.get("createdAt")
+        or node.get("data")
+        or node.get("dataZakupu")
+    )
+    p_date, p_iso = _parse_receipt_date(raw_date)
+
+    store_node = node.get("store") if isinstance(node.get("store"), Mapping) else (node.get("sklep") if isinstance(node.get("sklep"), Mapping) else {})
+    store_addr = str(
+        store_node.get("address")
+        or store_node.get("adres")
+        or store_node.get("name")
+        or node.get("storeAddress")
+        or node.get("storeName")
+        or node.get("shopAddress")
+        or node.get("merchant")
+        or (node.get("sklep") if not isinstance(node.get("sklep"), Mapping) else "")
+    ).strip()
+    store_city = str(store_node.get("city") or store_node.get("miasto") or "").strip()
+    if store_addr and store_city and store_city.lower() not in store_addr.lower():
+        store_addr = f"{store_addr}, {store_city}"
+
+    hay_merch = f"{store_addr} {node.get('merchant') or ''} {node.get('seller') or ''}".lower()
+    provider = "lidl" if "lidl" in hay_merch else ("biedronka" if ("biedronk" in hay_merch or "jeronimo" in hay_merch) else (provider_hint or "biedronka"))
+    if provider not in VALID_ERECEIPT_PROVIDERS:
+        provider = "biedronka"
+    base_name = PROVIDER_DISPLAY[provider]["merchant_prefix"]
+    if store_addr and base_name.lower() not in store_addr.lower():
+        merchant = f"{base_name} — {store_addr[:80]}"
+    else:
+        merchant = store_addr[:100] or base_name
+
+    currency = str(node.get("currency") or node.get("waluta") or "PLN").strip().upper()[:8] or "PLN"
+    if currency in ("ZŁ", "ZL"):
+        currency = "PLN"
+
+    items: list[dict[str, Any]] = []
+    discount_sum = Decimal("0.00")
+    raw_items = (
+        node.get("items")
+        or node.get("pozycje")
+        or node.get("products")
+        or node.get("positions")
+        or node.get("lines")
+        or node.get("basket")
+        or []
+    )
+    if isinstance(raw_items, list):
+        for it in raw_items:
+            if not isinstance(it, Mapping):
+                continue
+            nm = str(
+                it.get("name")
+                or it.get("nazwa")
+                or it.get("productName")
+                or it.get("description")
+                or it.get("title")
+                or ""
+            ).strip()
+            if not nm:
+                continue
+            qty = it.get("quantity") if it.get("quantity") is not None else (it.get("ilosc") if it.get("ilosc") is not None else it.get("qty"))
+            unit = str(it.get("unit") or it.get("jednostka") or it.get("measure") or "szt").strip().lower()
+            up = (
+                it.get("unitPrice")
+                if it.get("unitPrice") is not None
+                else (it.get("unit_price") if it.get("unit_price") is not None else (it.get("cena") if it.get("cena") is not None else it.get("pricePerUnit")))
+            )
+            gross = (
+                it.get("totalPrice")
+                if it.get("totalPrice") is not None
+                else (
+                    it.get("total")
+                    if it.get("total") is not None
+                    else (
+                        it.get("wartosc")
+                        if it.get("wartosc") is not None
+                        else (it.get("grossAmount") if it.get("grossAmount") is not None else it.get("price"))
+                    )
+                )
+            )
+            disc = abs(_to_decimal(it.get("discount") if it.get("discount") is not None else it.get("rabat"), Decimal("0.00")))
+            discount_sum += disc
+            net_gross = _to_decimal(gross, Decimal("0.00"))
+            # Only subtract discount when finalPrice/netAmount wasn't already provided
+            if disc > 0 and it.get("finalPrice") is not None:
+                net_gross = _to_decimal(it.get("finalPrice"), net_gross)
+            elif disc > 0 and net_gross > disc and it.get("netPrice") is None:
+                # If gross looks like pre-discount (`qty * up ≈ gross`), subtract discount
+                qf_chk = _to_decimal(qty, Decimal("1"))
+                up_chk = _to_decimal(up, Decimal("0"))
+                if up_chk > 0 and abs((qf_chk * up_chk) - net_gross) <= Decimal("0.03"):
+                    net_gross = max(Decimal("0.00"), net_gross - disc)
+            norm_it = _normalize_line_item(name=nm, quantity=qty if qty is not None else 1, unit=unit, unit_price=up, price=net_gross)
+            if norm_it:
+                items.append(norm_it)
+
+    tot_raw = (
+        node.get("totalAmount")
+        if node.get("totalAmount") is not None
+        else (
+            node.get("grossTotal")
+            if node.get("grossTotal") is not None
+            else (
+                node.get("total")
+                if node.get("total") is not None
+                else (node.get("suma") if node.get("suma") is not None else (node.get("kwota") if node.get("kwota") is not None else node.get("amount")))
+            )
+        )
+    )
+    total_dec = _to_decimal(tot_raw, Decimal("0.00"))
+    if total_dec <= 0 and items:
+        total_dec = sum((_to_decimal(it.get("price"), Decimal("0.00")) for it in items), Decimal("0.00"))
+    if total_dec <= 0:
+        return None
+
+    if not ext_id:
+        ext_id = hashlib.sha256(f"{provider}|{p_iso or p_date.isoformat()}|{total_dec:.2f}|{len(items)}|{merchant}".encode("utf-8")).hexdigest()[:24]
+
+    top_disc = abs(_to_decimal(node.get("totalDiscount") if node.get("totalDiscount") is not None else node.get("rabat"), Decimal("0.00")))
+    eff_disc = max(discount_sum, top_disc)
+    note_parts = [f"{PROVIDER_DISPLAY[provider]['name']} #{ext_id[:18]}"]
+    if eff_disc > 0:
+        note_parts.append(f"rabat: -{eff_disc:.2f} {currency}")
+
+    return NormalizedEReceipt(
+        provider=provider,
+        external_id=ext_id,
+        external_key=f"{provider}:PL:{ext_id}",
+        merchant=merchant,
+        purchase_date=p_date,
+        purchase_datetime=p_iso,
+        total_amount=total_dec.quantize(Decimal("0.01")),
+        currency=currency,
+        items=items,
+        discount_total=eff_disc.quantize(Decimal("0.01")),
+        raw_payload=raw_bytes or json.dumps(raw_obj, ensure_ascii=False).encode("utf-8"),
+        raw_mime="application/json",
+        notes=" • ".join(note_parts),
+    )
+
+
+def parse_eparagon_file(
+    raw_bytes: bytes,
+    *,
+    filename: str = "",
+    provider_hint: str = "",
+) -> list[NormalizedEReceipt]:
+    """Parse an uploaded or email-attached e-receipt file (JSON single/array, Lidl/Biedronka HTML, or plain text)."""
+    if not raw_bytes:
+        return []
+    fname_low = (filename or "").strip().lower()
+    hint = provider_hint.strip().lower()
+    if not hint:
+        if "lidl" in fname_low:
+            hint = "lidl"
+        elif "biedronk" in fname_low:
+            hint = "biedronka"
+
+    txt = raw_bytes.decode("utf-8", errors="replace").strip()
+    if not txt:
+        return []
+
+    # 1. JSON payload (single receipt OR array of receipts)
+    if txt.startswith("{") or txt.startswith("[") or fname_low.endswith(".json"):
+        try:
+            parsed = json.loads(txt)
+        except json.JSONDecodeError:
+            parsed = None
+        if parsed is not None:
+            objs = parsed if isinstance(parsed, list) else [parsed]
+            if isinstance(parsed, dict):
+                for list_k in ("tickets", "receipts", "transactions", "paragony"):
+                    if isinstance(parsed.get(list_k), list):
+                        objs = parsed[list_k]
+                        break
+            out: list[NormalizedEReceipt] = []
+            for obj in objs:
+                if not isinstance(obj, Mapping):
+                    continue
+                rec = (
+                    parse_lidl_ticket(obj, raw_bytes=raw_bytes if len(objs) == 1 else None)
+                    if (hint == "lidl" or "itemsLine" in obj or (isinstance(obj.get("ticket"), Mapping) and "itemsLine" in obj["ticket"]))
+                    else parse_biedronka_receipt(obj, provider_hint=hint or "biedronka", raw_bytes=raw_bytes if len(objs) == 1 else None)
+                )
+                if rec is not None:
+                    out.append(rec)
+            return out
+
+    # 2. HTML or plain text fiscal e-receipt (Lidl Plus HTML / Biedronka email HTML)
+    items, html_total = _parse_lidl_html_lines(txt)
+    if html_total is None and items:
+        html_total = sum((_to_decimal(it.get("price"), Decimal("0.00")) for it in items), Decimal("0.00"))
+    if html_total is None or html_total <= 0:
+        return []
+
+    low = txt.lower()
+    eff_prov = hint or ("lidl" if "lidl" in low else ("biedronka" if ("biedronk" in low or "jeronimo" in low) else "biedronka"))
+    if eff_prov not in VALID_ERECEIPT_PROVIDERS:
+        eff_prov = "biedronka"
+    m_date = re.search(r"(\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})", txt)
+    p_date, p_iso = _parse_receipt_date(m_date.group(1) if m_date else None)
+    sha_id = hashlib.sha256(raw_bytes).hexdigest()[:24]
+    return [
+        NormalizedEReceipt(
+            provider=eff_prov,
+            external_id=sha_id,
+            external_key=f"{eff_prov}:HTML:{sha_id}",
+            merchant=PROVIDER_DISPLAY[eff_prov]["merchant_prefix"],
+            purchase_date=p_date,
+            purchase_datetime=p_iso,
+            total_amount=html_total.quantize(Decimal("0.01")),
+            currency="PLN",
+            items=items,
+            raw_payload=raw_bytes,
+            raw_mime="text/html" if "<html" in low or "<div" in low else "text/plain",
+            notes=f"Import e-paragonu ({filename or 'HTML'})",
+        )
+    ]
+
+
+# ---------------------------------------------------------------------------
+# 3. IMAP Automatic E-Paragon Email Fetcher (zero-breakage for Biedronka & Lidl!)
+# ---------------------------------------------------------------------------
+
+
+def _decode_mime_header(raw_val: str | None) -> str:
+    if not raw_val:
+        return ""
+    parts: list[str] = []
+    for chunk, enc in email.header.decode_header(raw_val):
+        if isinstance(chunk, bytes):
+            parts.append(chunk.decode(enc or "utf-8", errors="replace"))
+        else:
+            parts.append(str(chunk))
+    return "".join(parts)
+
+
+class ImapEReceiptClient:
+    """Pure-stdlib IMAP4_SSL client scanning user mailbox for Biedronka / Lidl e-receipts."""
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int = 993,
+        username: str,
+        password: str,
+        folder: str = "INBOX",
+        timeout: int = 20,
+    ) -> None:
+        self.host = (host or "").strip()
+        self.port = int(port or 993)
+        self.username = (username or "").strip()
+        self.password = str(password or "")
+        self.folder = (folder or "INBOX").strip() or "INBOX"
+        self.timeout = int(timeout)
+
+    def fetch_receipts(
+        self,
+        *,
+        provider: str,
+        days: int = 30,
+        max_emails: int = 40,
+        image_ocr_fn: Callable[[bytes, str], dict[str, Any] | None] | None = None,
+    ) -> list[NormalizedEReceipt]:
+        if not self.host or not self.username or not self.password:
+            raise EReceiptAuthError("Uzupełnij dane serwera IMAP (host, login, hasło aplikacji)")
+        prov = provider.strip().lower()
+        keywords = ("lidl", "lidlplus") if prov == "lidl" else ("biedronka", "eparagon", "e-paragon", "jeronimo")
+        since_str = (dt.date.today() - dt.timedelta(days=max(1, min(365, int(days or 30))))).strftime("%d-%b-%Y")
+
+        ctx = ssl.create_default_context()
+        out: list[NormalizedEReceipt] = []
+        conn: imaplib.IMAP4_SSL | None = None
+        try:
+            conn = imaplib.IMAP4_SSL(self.host, self.port, ssl_context=ctx, timeout=self.timeout)
+            conn.login(self.username, self.password)
+            st_sel, _ = conn.select(self.folder, readonly=True)
+            if st_sel != "OK":
+                raise EReceiptError(f"Nie znaleziono folderu IMAP: {self.folder}")
+            st_s, data_s = conn.search(None, "SINCE", since_str)
+            if st_s != "OK" or not data_s or not data_s[0]:
+                return []
+            msg_ids = data_s[0].split()[-max(1, min(120, int(max_emails or 40))) :]
+            for mid in reversed(msg_ids):
+                st_h, hdr_data = conn.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])")
+                if st_h != "OK" or not hdr_data or not isinstance(hdr_data[0], tuple):
+                    continue
+                hdr_msg = email.message_from_bytes(hdr_data[0][1])
+                frm = _decode_mime_header(hdr_msg.get("From")).lower()
+                subj = _decode_mime_header(hdr_msg.get("Subject")).lower()
+                if not any(k in frm or k in subj for k in keywords):
+                    continue
+                if "paragon" not in subj and "receipt" not in subj and "rachunek" not in subj and "zakup" not in subj and prov not in frm:
+                    continue
+
+                st_f, full_data = conn.fetch(mid, "(RFC822)")
+                if st_f != "OK" or not full_data or not isinstance(full_data[0], tuple):
+                    continue
+                msg = email.message_from_bytes(full_data[0][1])
+                msg_uid = hashlib.sha256((msg.get("Message-ID") or f"{frm}:{subj}:{msg.get('Date')}").encode("utf-8")).hexdigest()[:20]
+
+                parsed_here: list[NormalizedEReceipt] = []
+                html_parts: list[bytes] = []
+                for part in msg.walk():
+                    ctype = (part.get_content_type() or "").lower()
+                    fname = _decode_mime_header(part.get_filename())
+                    payload = part.get_payload(decode=True)
+                    if not payload:
+                        continue
+                    if ctype == "application/json" or fname.lower().endswith(".json"):
+                        parsed_here.extend(parse_eparagon_file(payload, filename=fname, provider_hint=prov))
+                    elif ctype in ("text/html", "text/plain") and (fname or ctype == "text/html"):
+                        html_parts.append(payload)
+                    elif image_ocr_fn is not None and ctype.startswith("image/") and len(payload) > 4096:
+                        try:
+                            ocr = image_ocr_fn(payload, ctype)
+                            if isinstance(ocr, dict) and ocr.get("amount"):
+                                p_d, p_iso = _parse_receipt_date(ocr.get("expense_date") or msg.get("Date"))
+                                parsed_here.append(
+                                    NormalizedEReceipt(
+                                        provider=prov,
+                                        external_id=f"imap-{msg_uid}",
+                                        external_key=f"{prov}:IMAP:{msg_uid}",
+                                        merchant=str(ocr.get("merchant") or PROVIDER_DISPLAY[prov]["merchant_prefix"]),
+                                        purchase_date=p_d,
+                                        purchase_datetime=p_iso,
+                                        total_amount=_to_decimal(ocr["amount"]).quantize(Decimal("0.01")),
+                                        currency=str(ocr.get("currency") or "PLN"),
+                                        items=list(ocr.get("items") or []),
+                                        raw_payload=payload,
+                                        raw_mime=ctype,
+                                        notes=f"E-paragon IMAP (OCR) • {subj[:60]}",
+                                    )
+                                )
+                        except Exception:
+                            pass
+
+                if not parsed_here:
+                    for hb in html_parts:
+                        parsed_here.extend(parse_eparagon_file(hb, filename=f"imap-{msg_uid}.html", provider_hint=prov))
+                        if parsed_here:
+                            break
+                out.extend(parsed_here)
+        except imaplib.IMAP4.error as exc:
+            raise EReceiptAuthError(f"Błąd logowania IMAP ({self.host}): {exc}") from exc
+        finally:
+            if conn is not None:
+                try:
+                    conn.logout()
+                except Exception:
+                    pass
+        return out
+
+
+# ---------------------------------------------------------------------------
+# 4. Unified Sync & Ledger Persistence Service
+# ---------------------------------------------------------------------------
+
+
+def _fold_norm(text: str) -> str:
+    s = (text or "").strip().lower().replace("ł", "l")
+    return "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+
+
+class EReceiptSyncService:
+    """Coordinates Lidl Plus, Moja Biedronka, IMAP, and file imports into Alfred's ExpenseManager + L3 + Assets."""
+
+    def __init__(
+        self,
+        *,
+        pg: Any,
+        redis_client: Any = None,
+        asset_store: Any = None,
+        on_changed: Callable[[], None] | None = None,
+        image_ocr_fn: Callable[[bytes, str], dict[str, Any] | None] | None = None,
+    ) -> None:
+        self.pg = pg
+        self.redis_client = redis_client
+        self.asset_store = asset_store
+        self.on_changed = on_changed
+        self.image_ocr_fn = image_ocr_fn
+
+    def _expense_mgr(self) -> ExpenseManager:
+        return ExpenseManager(self.pg, on_changed=self.on_changed)
+
+    def _shopping_mgr(self) -> ShoppingListManager:
+        return ShoppingListManager(self.pg, on_changed=self.on_changed)
+
+    def _find_soft_duplicate_expense(
+        self,
+        *,
+        purchase_date: dt.date,
+        provider: str,
+        total_amount: Decimal,
+    ) -> int | None:
+        """Detect an already-recorded OCR/manual receipt for the same store chain, date, and amount (±0.01 PLN)."""
+        if self.pg is None or not hasattr(self.pg, "_tx"):
+            return None
+        chain_kw = "%lidl%" if provider == "lidl" else "%biedronk%"
+        try:
+            with self.pg._tx() as cur:
+                cur.execute(
+                    """
+                    SELECT expense_id
+                    FROM expenses
+                    WHERE expense_date = %s
+                      AND ABS(amount - %s) <= 0.01
+                      AND (LOWER(merchant) LIKE %s OR LOWER(title) LIKE %s)
+                    ORDER BY expense_id ASC
+                    LIMIT 1
+                    """,
+                    (purchase_date, total_amount, chain_kw, chain_kw),
+                )
+                row = cur.fetchone()
+                return int(row[0]) if row else None
+        except Exception:
+            return None
+
+    def _persist_raw_receipt_asset(self, rec: NormalizedEReceipt) -> str | None:
+        if self.asset_store is None or not rec.raw_payload:
+            return None
+        try:
+            saved = self.asset_store.save_bytes(
+                rec.raw_payload,
+                category="receipts",
+                mime=rec.raw_mime or "application/json",
+                source_ref=rec.external_key,
+                occurred_at=dt.datetime.combine(rec.purchase_date, dt.time(12, 0), tzinfo=dt.timezone.utc),
+                metadata={
+                    "provider": rec.provider,
+                    "external_id": rec.external_id,
+                    "merchant": rec.merchant,
+                    "date": rec.purchase_date.isoformat(),
+                    "total": float(rec.total_amount),
+                },
+            )
+            uri = getattr(saved, "local_uri", None)
+            if not uri and isinstance(saved, Mapping):
+                uri = saved.get("local_uri") or saved.get("uri")
+            return str(uri or "") or None
+        except Exception as exc:
+            log.debug("Could not persist e-receipt asset %s: %s", rec.external_key, exc)
+            return None
+
+    def _mark_matching_shopping_items(self, items: Sequence[Mapping[str, Any]], *, scope: str) -> int:
+        if not items or self.pg is None:
+            return 0
+        try:
+            smgr = self._shopping_mgr()
+            open_res = smgr.list_items(status="open", include_vaults=scope.startswith("PRIVATE:"), limit=120)
+            open_items = open_res.get("items") or []
+            if not open_items:
+                return 0
+            rec_names = [_fold_norm(str(it.get("name") or "")) for it in items if it.get("name")]
+            matched_ids: list[int] = []
+            for oi in open_items:
+                oname = _fold_norm(str(oi.get("name") or ""))
+                if len(oname) < 3:
+                    continue
+                if any(oname in rn or rn in oname for rn in rec_names if len(rn) >= 3):
+                    matched_ids.append(int(oi["item_id"]))
+            checked = 0
+            for iid in matched_ids:
+                try:
+                    smgr.update_item(iid, status="bought", include_vaults=True)
+                    checked += 1
+                except Exception:
+                    pass
+            return checked
+        except Exception as exc:
+            log.debug("Shopping auto-checkoff skipped: %s", exc)
+        return 0
+
+    def persist_receipts(
+        self,
+        receipts: Sequence[NormalizedEReceipt],
+        *,
+        paid_by: str = "przemek",
+        beneficiary: str = "wspolne",
+        scope: str = "HOUSEHOLD",
+        auto_mark_shopping: bool = False,
+    ) -> dict[str, Any]:
+        emgr = self._expense_mgr()
+        eff_payer = normalize_payer(paid_by, fallback="przemek")
+        eff_scope = normalize_scope(scope, requester_id=eff_payer)
+        eff_ben = normalize_beneficiary(beneficiary, scope=eff_scope)
+
+        saved_ids: list[int] = []
+        skipped_exact = 0
+        skipped_soft = 0
+        shopping_checked = 0
+
+        for rec in receipts:
+            # 1. Exact external_receipt_key fast-check (avoids unnecessary disk writes on re-import)
+            if self.pg is not None and hasattr(self.pg, "_tx"):
+                try:
+                    with self.pg._tx() as cur:
+                        cur.execute(
+                            "SELECT expense_id FROM expenses WHERE external_receipt_key = %s LIMIT 1",
+                            (rec.external_key,),
+                        )
+                        if cur.fetchone() is not None:
+                            skipped_exact += 1
+                            continue
+                except Exception:
+                    pass
+
+            # 2. Soft duplicate guard against existing OCR/manual receipt from the same day/store/amount
+            existing_soft = self._find_soft_duplicate_expense(
+                purchase_date=rec.purchase_date,
+                provider=rec.provider,
+                total_amount=rec.total_amount,
+            )
+            if existing_soft is not None:
+                skipped_soft += 1
+                continue
+
+            asset_uri = self._persist_raw_receipt_asset(rec)
+            src_key = PROVIDER_DISPLAY.get(rec.provider, {}).get("source_key", f"eparagon_{rec.provider}")
+
+            item_preview = ", ".join(str(it.get("name") or "") for it in rec.items[:3] if it.get("name"))
+            cat_guess = guess_expense_category(f"{rec.merchant} {item_preview}", rec.merchant)
+            title = f"E-paragon: {rec.merchant}"
+
+            res = emgr.add_expense(
+                title=title,
+                amount=rec.total_amount,
+                currency=rec.currency,
+                category=cat_guess,
+                merchant=rec.merchant,
+                scope=eff_scope,
+                paid_by=eff_payer,
+                beneficiary=eff_ben,
+                expense_date=rec.purchase_date,
+                source=src_key,
+                receipt_asset_uri=asset_uri,
+                external_receipt_key=rec.external_key,
+                items=rec.items,
+                notes=rec.notes,
+            )
+            if res.get("duplicate"):
+                skipped_exact += 1
+                continue
+            saved_ids.append(int(res["expense_id"]))
+            if auto_mark_shopping and rec.items:
+                shopping_checked += self._mark_matching_shopping_items(rec.items, scope=eff_scope)
+
+        return {
+            "fetched": len(receipts),
+            "saved_new": len(saved_ids),
+            "saved_expense_ids": saved_ids,
+            "skipped_duplicate": skipped_exact + skipped_soft,
+            "skipped_exact": skipped_exact,
+            "skipped_soft_ocr_match": skipped_soft,
+            "shopping_checked_off": shopping_checked,
+        }
+
+    def _ensure_account_access_token(self, account: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+        creds = dict(account.get("credentials") or {})
+        provider = str(account.get("provider") or "").lower()
+        now_ts = int(time.time())
+        access_token = str(creds.get("access_token") or "").strip()
+        refresh_token = str(creds.get("refresh_token") or "").strip()
+        expires_at = int(creds.get("expires_at") or 0)
+
+        if access_token and (expires_at == 0 or expires_at > now_ts + 120):
+            return access_token, creds
+
+        if not refresh_token:
+            if access_token:
+                return access_token, creds
+            raise EReceiptAuthError("Brak aktywnego tokenu dostępu ani refresh_token — odnów połączenie konta")
+
+        refreshed = (
+            refresh_lidl_token(refresh_token)
+            if provider == "lidl"
+            else refresh_biedronka_token(refresh_token, client_id=str(creds.get("client_id") or BIEDRONKA_CLIENT_ID))
+        )
+        new_creds = {**creds, **refreshed}
+        if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+            try:
+                self.pg.update_receipt_provider_account_tokens(int(account["account_id"]), new_creds)
+            except Exception as exc:
+                log.debug("Could not persist rotated token for receipt account #%s: %s", account.get("account_id"), exc)
+        return str(new_creds["access_token"]), new_creds
+
+    def sync_account(
+        self,
+        account_id: int,
+        *,
+        max_pages: int = 3,
+        days: int = 90,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        acc = self.pg.get_receipt_provider_account(int(account_id), include_secrets=True)
+        if acc is None:
+            raise FileNotFoundError(f"Nie znaleziono konta e-paragonów #{account_id}")
+        provider = str(acc["provider"]).lower()
+        auth_mode = str(acc.get("auth_mode") or "oauth_token").lower()
+        creds = dict(acc.get("credentials") or {})
+        cutoff_date = dt.date.today() - dt.timedelta(days=max(1, min(3650, int(days or 90))))
+
+        try:
+            receipts: list[NormalizedEReceipt] = []
+            preflight_skipped = 0
+            if auth_mode == "imap_email":
+                if progress_cb:
+                    progress_cb({"stage": "Skanowanie IMAP", "done": 0, "total": 1, "unit": "skrzynek", "detail": f"Łączenie z {creds.get('imap_host')}…"})
+                imap_cli = ImapEReceiptClient(
+                    host=str(creds.get("imap_host") or ""),
+                    port=int(creds.get("imap_port") or 993),
+                    username=str(creds.get("imap_user") or ""),
+                    password=str(creds.get("imap_password") or ""),
+                    folder=str(creds.get("imap_folder") or "INBOX"),
+                )
+                receipts = imap_cli.fetch_receipts(
+                    provider=provider,
+                    days=min(365, int(days or 60)),
+                    image_ocr_fn=self.image_ocr_fn,
+                )
+            elif provider == "lidl":
+                token, creds = self._ensure_account_access_token(acc)
+                lidl = LidlPlusClient(
+                    country=str(acc.get("country") or "PL"),
+                    language=str(acc.get("language") or "pl"),
+                    app_version=str(creds.get("app_version") or LIDL_DEFAULT_APP_VERSION),
+                )
+                summaries = lidl.list_tickets(token, max_pages=max_pages)
+                tot_s = len(summaries)
+                if progress_cb:
+                    progress_cb({"stage": "Pobieranie paragonów Lidl", "done": 0, "total": tot_s, "unit": "paragonów", "detail": f"Znaleziono {tot_s} paragonów Lidl Plus…"})
+                for idx, sm in enumerate(summaries, start=1):
+                    tid = str(sm.get("id") or sm.get("ticketId") or "").strip()
+                    p_d, _ = _parse_receipt_date(sm.get("date"))
+                    if p_d < cutoff_date:
+                        continue
+                    ext_key_probe = f"lidl:{lidl.country}:{tid}"
+                    # Fast skip detail HTTP call when ticket is already archived in DB!
+                    already = False
+                    if tid and hasattr(self.pg, "_tx"):
+                        try:
+                            with self.pg._tx() as cur:
+                                cur.execute("SELECT 1 FROM expenses WHERE external_receipt_key = %s LIMIT 1", (ext_key_probe,))
+                                already = cur.fetchone() is not None
+                        except Exception:
+                            already = False
+                    if already:
+                        preflight_skipped += 1
+                        if progress_cb:
+                            progress_cb({"stage": "Pobieranie paragonów Lidl", "done": idx, "total": tot_s, "unit": "paragonów", "detail": f"Paragon {idx}/{tot_s} już w bazie"})
+                        continue
+                    if tid:
+                        det_obj, det_raw = lidl.get_ticket_detail(token, tid)
+                        rec = parse_lidl_ticket(det_obj, country=lidl.country, raw_bytes=det_raw)
+                    else:
+                        rec = parse_lidl_ticket(sm, country=lidl.country)
+                    if rec is not None:
+                        receipts.append(rec)
+                    if progress_cb:
+                        progress_cb({"stage": "Pobieranie paragonów Lidl", "done": idx, "total": tot_s, "unit": "paragonów", "detail": f"Pobrano {idx}/{tot_s} paragonów Lidl Plus"})
+            else:  # biedronka API
+                token, creds = self._ensure_account_access_token(acc)
+                bied = BiedronkaClient(
+                    api_base=str(creds.get("api_base_url") or BIEDRONKA_API_BASE),
+                    receipts_path=str(creds.get("receipts_endpoint") or ""),
+                    cookie=str(creds.get("cookie") or ""),
+                )
+                raw_list = bied.list_receipts(token, max_pages=max_pages)
+                tot_b = len(raw_list)
+                if progress_cb:
+                    progress_cb({"stage": "Pobieranie paragonów Biedronka", "done": 0, "total": tot_b, "unit": "paragonów", "detail": f"Znaleziono {tot_b} wpisów Moja Biedronka…"})
+                for idx, item in enumerate(raw_list, start=1):
+                    rec = parse_biedronka_receipt(item, provider_hint="biedronka")
+                    if rec is None:
+                        rid = str(item.get("id") or item.get("receiptId") or item.get("transactionId") or "").strip()
+                        if rid:
+                            det = bied.get_receipt_detail(token, rid)
+                            if det is not None:
+                                rec = parse_biedronka_receipt(det[0], provider_hint="biedronka", raw_bytes=det[1])
+                    if rec is not None and rec.purchase_date >= cutoff_date:
+                        receipts.append(rec)
+                    if progress_cb:
+                        progress_cb({"stage": "Pobieranie paragonów Biedronka", "done": idx, "total": tot_b, "unit": "paragonów", "detail": f"Przetworzono {idx}/{tot_b} paragonów Biedronka"})
+
+            res = self.persist_receipts(
+                receipts,
+                paid_by=str(acc.get("owner_id") or "przemek"),
+                beneficiary=str(acc.get("default_beneficiary") or "wspolne"),
+                scope=str(acc.get("default_scope") or "HOUSEHOLD"),
+                auto_mark_shopping=bool(acc.get("auto_mark_shopping", False)),
+            )
+            if preflight_skipped:
+                res["fetched"] = int(res.get("fetched", 0)) + preflight_skipped
+                res["skipped_duplicate"] = int(res.get("skipped_duplicate", 0)) + preflight_skipped
+                res["skipped_exact"] = int(res.get("skipped_exact", 0)) + preflight_skipped
+            if hasattr(self.pg, "update_receipt_provider_account_sync"):
+                self.pg.update_receipt_provider_account_sync(
+                    int(account_id),
+                    status="connected",
+                    last_error="",
+                    added_count=int(res["saved_new"]),
+                )
+            return {"ok": True, "account_id": int(account_id), "provider": provider, "label": acc["label"], **res}
+        except EReceiptAuthError as exc:
+            if hasattr(self.pg, "update_receipt_provider_account_sync"):
+                self.pg.update_receipt_provider_account_sync(
+                    int(account_id),
+                    status="needs_reauth",
+                    last_error=str(exc)[:300],
+                    added_count=0,
+                )
+            raise
+        except Exception as exc:
+            if hasattr(self.pg, "update_receipt_provider_account_sync"):
+                self.pg.update_receipt_provider_account_sync(
+                    int(account_id),
+                    status="error",
+                    last_error=str(exc)[:300],
+                    added_count=0,
+                )
+            raise
+
+    def import_files(
+        self,
+        files: Sequence[tuple[str, bytes]],
+        *,
+        provider_hint: str = "",
+        paid_by: str = "przemek",
+        beneficiary: str = "wspolne",
+        scope: str = "HOUSEHOLD",
+        auto_mark_shopping: bool = False,
+    ) -> dict[str, Any]:
+        parsed_all: list[NormalizedEReceipt] = []
+        failed_files: list[str] = []
+        for fname, raw_b in files:
+            recs = parse_eparagon_file(raw_b, filename=fname, provider_hint=provider_hint)
+            if recs:
+                parsed_all.extend(recs)
+            else:
+                failed_files.append(fname or "(bez nazwy)")
+        res = self.persist_receipts(
+            parsed_all,
+            paid_by=paid_by,
+            beneficiary=beneficiary,
+            scope=scope,
+            auto_mark_shopping=auto_mark_shopping,
+        )
+        return {"ok": True, "files_total": len(files), "files_unparsed": failed_files, **res}
+
+    def sync_all_due(
+        self,
+        *,
+        force: bool = False,
+        max_pages: int = 2,
+        days: int = 30,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        if not hasattr(self.pg, "list_receipt_provider_accounts"):
+            return {"ok": True, "synced_accounts": 0, "saved_new": 0, "results": []}
+        accounts = self.pg.list_receipt_provider_accounts(enabled_only=True, include_secrets=False)
+        now_utc = dt.datetime.now(dt.timezone.utc)
+        due: list[dict[str, Any]] = []
+        for acc in accounts:
+            if str(acc.get("status") or "") == "needs_reauth" and not force:
+                continue
+            if force or not acc.get("last_sync_at"):
+                due.append(acc)
+                continue
+            try:
+                last_dt = dt.datetime.fromisoformat(str(acc["last_sync_at"]))
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=dt.timezone.utc)
+                iv_min = max(5, int(acc.get("auto_sync_interval_minutes") or 60))
+                if (now_utc - last_dt).total_seconds() >= iv_min * 60:
+                    due.append(acc)
+            except Exception:
+                due.append(acc)
+
+        results: list[dict[str, Any]] = []
+        total_new = 0
+        for idx, acc in enumerate(due, start=1):
+            try:
+                r = self.sync_account(int(acc["account_id"]), max_pages=max_pages, days=days, progress_cb=progress_cb)
+                total_new += int(r.get("saved_new") or 0)
+                results.append(r)
+            except Exception as exc:
+                log.warning("E-receipt sync failed for account #%s (%s): %s", acc.get("account_id"), acc.get("label"), exc)
+                results.append(
+                    {
+                        "ok": False,
+                        "account_id": int(acc["account_id"]),
+                        "provider": acc.get("provider"),
+                        "label": acc.get("label"),
+                        "error": str(exc)[:220],
+                    }
+                )
+        if self.redis_client is not None and due:
+            try:
+                self.redis_client.set(
+                    ERECEIPTS_LAST_SYNC_KEY,
+                    json.dumps(
+                        {
+                            "status": "ok" if all(r.get("ok") for r in results) else "partial",
+                            "synced_accounts": len(due),
+                            "saved_new": total_new,
+                            "finished_ts": time.time(),
+                            "finished_at": dt.datetime.now().astimezone().isoformat(),
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+            except Exception:
+                pass
+        return {"ok": True, "synced_accounts": len(due), "saved_new": total_new, "results": results}

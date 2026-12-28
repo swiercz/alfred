@@ -5484,6 +5484,20 @@ class AdminExtensions:
                 "last_run": None,
                 "trigger_id": None,
             },
+            {
+                "id": "ereceipts_sync",
+                "name": "Synchronizacja e-paragonów (Lidl Plus / Moja Biedronka)",
+                "cron": "Wg kont (domyślnie co 60 min, bez nakładania)",
+                "priority": "P2 — Integracje",
+                "model": "E-Paragony API / IMAP → Wydatki + L3",
+                "enabled": bool(
+                    hasattr(self.ctx.pg, "list_receipt_provider_accounts")
+                    and self.ctx.pg.list_receipt_provider_accounts(enabled_only=True, include_secrets=False)
+                ),
+                "next_run": None,
+                "last_run": None,
+                "trigger_id": "ereceipts_sync",
+            },
         ]
 
         cached_hdr = getattr(self.ctx, "_header_status_cache", None)
@@ -5582,6 +5596,9 @@ class AdminExtensions:
                 release_sentiment_run_lock(r_client, lock_owner)
         if tid == "proactive_once":
             res = self.ctx.proactive_monitor.run_once(force_refresh_calendar=True)
+            return {"ok": True, "trigger": tid, "result": res}
+        if tid == "ereceipts_sync":
+            res = self.sync_all_ereceipt_accounts(force=True)
             return {"ok": True, "trigger": tid, "result": res}
         raise ValueError(f"Nieznany identyfikator zadania harmonogramu: {trigger_id!r}")
 
@@ -5964,3 +5981,325 @@ class AdminExtensions:
         self._sidebar_badges_cache = None
         self._invalidate_caches("l3", "kg")
         return {"ok": True, "snapshot_id": sid, "kind": kind, "label": rec.get("label"), "restored": restored}
+
+    # ------------------------------------------------------------------
+    # 21. E-Paragony Integrations (Lidl Plus & Moja Biedronka)
+    # ------------------------------------------------------------------
+
+    def _ereceipt_sync_service(self):
+        from orchestrator.ereceipts import EReceiptSyncService  # noqa: PLC0415
+
+        r_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+
+        def _ocr_adapter(img_bytes: bytes, mime: str) -> dict[str, Any] | None:
+            try:
+                b64 = base64.b64encode(img_bytes).decode("ascii")
+                parsed = self.parse_uploaded_receipt({"image_b64": b64, "mime": mime, "auto_save": False})
+                return parsed.get("parsed") if isinstance(parsed, dict) else None
+            except Exception:
+                return None
+
+        return EReceiptSyncService(
+            pg=self.ctx.pg,
+            redis_client=r_cli,
+            asset_store=getattr(self.ctx, "asset_store", None),
+            on_changed=lambda: self._invalidate_caches("l3"),
+            image_ocr_fn=_ocr_adapter,
+        )
+
+    def list_ereceipt_accounts(self) -> dict[str, Any]:
+        accounts = (
+            self.ctx.pg.list_receipt_provider_accounts(enabled_only=False, include_secrets=False)
+            if hasattr(self.ctx.pg, "list_receipt_provider_accounts")
+            else []
+        )
+        return {
+            "ok": True,
+            "debug_mode": bool(self.ctx.debug_mode),
+            "accounts": accounts,
+            "providers": [
+                {
+                    "id": "lidl",
+                    "name": "Lidl Plus (PL)",
+                    "icon": "🟡",
+                    "supports_oauth_pkce": True,
+                    "supports_imap": True,
+                    "supports_file_import": True,
+                    "redirect_uri": "com.lidlplus.app://callback",
+                },
+                {
+                    "id": "biedronka",
+                    "name": "Moja Biedronka",
+                    "icon": "🐞",
+                    "supports_oauth_pkce": True,
+                    "supports_imap": True,
+                    "supports_file_import": True,
+                    "redirect_uri": "app://cma20.biedronka.pl",
+                },
+            ],
+        }
+
+    def start_ereceipt_oauth(self, body: dict[str, Any]) -> dict[str, Any]:
+        from orchestrator.ereceipts import build_biedronka_pkce_auth, build_lidl_pkce_auth  # noqa: PLC0415
+
+        prov = str(body.get("provider") or "lidl").strip().lower()
+        if prov == "lidl":
+            flow = build_lidl_pkce_auth(
+                country=str(body.get("country") or "PL"),
+                language=str(body.get("language") or "pl"),
+            )
+        elif prov == "biedronka":
+            flow = build_biedronka_pkce_auth(client_id=str(body.get("client_id") or ""))
+        else:
+            raise ValueError(f"Nieobsługiwany dostawca e-paragonów: {prov!r}")
+
+        if not hasattr(self, "_ereceipt_oauth_states"):
+            self._ereceipt_oauth_states: dict[str, dict[str, Any]] = {}
+        now_ts = time.time()
+        self._ereceipt_oauth_states = {
+            k: v for k, v in self._ereceipt_oauth_states.items() if (now_ts - float(v.get("created_ts") or 0)) < 1800
+        }
+        self._ereceipt_oauth_states[flow["state"]] = {
+            **flow,
+            "account_id": body.get("account_id"),
+            "label": str(body.get("label") or "").strip(),
+            "owner_id": str(body.get("owner_id") or "przemek").strip().lower(),
+            "default_scope": str(body.get("default_scope") or "HOUSEHOLD").strip(),
+            "default_beneficiary": str(body.get("default_beneficiary") or "wspolne").strip().lower(),
+            "auto_sync_interval_minutes": int(body.get("auto_sync_interval_minutes") or 60),
+            "auto_mark_shopping": bool(body.get("auto_mark_shopping", False)),
+            "created_ts": now_ts,
+        }
+        return {
+            "ok": True,
+            "provider": prov,
+            "state": flow["state"],
+            "auth_url": flow["auth_url"],
+            "redirect_uri": flow["redirect_uri"],
+        }
+
+    def complete_ereceipt_oauth(self, body: dict[str, Any]) -> dict[str, Any]:
+        from orchestrator.ereceipts import exchange_biedronka_code, exchange_lidl_code  # noqa: PLC0415
+
+        state = str(body.get("state") or "").strip()
+        code_or_url = str(body.get("code") or body.get("callback_url") or "").strip()
+        store_map = getattr(self, "_ereceipt_oauth_states", {})
+        st_rec = store_map.get(state)
+        if not st_rec:
+            raise ValueError("Sesja logowania OAuth wygasła — wygeneruj nowy link logowania")
+        prov = str(st_rec["provider"])
+        verifier = str(st_rec["code_verifier"])
+
+        tokens = (
+            exchange_lidl_code(code_or_url, code_verifier=verifier)
+            if prov == "lidl"
+            else exchange_biedronka_code(code_or_url, code_verifier=verifier, client_id=str(st_rec.get("client_id") or ""))
+        )
+        aid_raw = body.get("account_id") if body.get("account_id") not in (None, "", 0, "0") else st_rec.get("account_id")
+        acc = self.ctx.pg.upsert_receipt_provider_account(
+            account_id=int(aid_raw) if aid_raw not in (None, "", 0, "0") else None,
+            provider=prov,
+            label=str(body.get("label") or st_rec.get("label") or ""),
+            owner_id=str(body.get("owner_id") or st_rec.get("owner_id") or "przemek"),
+            default_scope=str(body.get("default_scope") or st_rec.get("default_scope") or "HOUSEHOLD"),
+            default_beneficiary=str(body.get("default_beneficiary") or st_rec.get("default_beneficiary") or "wspolne"),
+            country=str(st_rec.get("country") or "PL"),
+            language=str(st_rec.get("language") or "pl"),
+            auth_mode="oauth_token",
+            credentials=tokens,
+            enabled=True,
+            auto_sync_interval_minutes=int(body.get("auto_sync_interval_minutes") or st_rec.get("auto_sync_interval_minutes") or 60),
+            auto_mark_shopping=bool(body.get("auto_mark_shopping", st_rec.get("auto_mark_shopping", False))),
+            status="connected",
+            last_error="",
+        )
+        store_map.pop(state, None)
+        sync_res = None
+        if bool(body.get("sync_now", True)):
+            try:
+                sync_res = self.sync_ereceipt_account(int(acc["account_id"]), max_pages=2, days=60)
+            except Exception as exc:
+                sync_res = {"ok": False, "error": str(exc)[:220]}
+        return {"ok": True, "account": self.ctx.pg.get_receipt_provider_account(int(acc["account_id"])), "sync": sync_res}
+
+    def save_ereceipt_account(self, body: dict[str, Any]) -> dict[str, Any]:
+        aid_raw = body.get("account_id")
+        aid = int(aid_raw) if aid_raw not in (None, "", 0, "0") else None
+        creds: dict[str, Any] = {}
+        for k in (
+            "refresh_token",
+            "access_token",
+            "cookie",
+            "app_version",
+            "api_base_url",
+            "receipts_endpoint",
+            "client_id",
+            "imap_host",
+            "imap_port",
+            "imap_user",
+            "imap_password",
+            "imap_folder",
+        ):
+            if k in body and body[k] is not None and str(body[k]).strip() != "":
+                creds[k] = body[k]
+        acc = self.ctx.pg.upsert_receipt_provider_account(
+            account_id=aid,
+            provider=str(body.get("provider") or "lidl"),
+            label=str(body.get("label") or ""),
+            owner_id=str(body.get("owner_id") or "przemek"),
+            default_scope=str(body.get("default_scope") or "HOUSEHOLD"),
+            default_beneficiary=str(body.get("default_beneficiary") or "wspolne"),
+            country=str(body.get("country") or "PL"),
+            language=str(body.get("language") or "pl"),
+            auth_mode=str(body.get("auth_mode") or "oauth_token"),
+            credentials=creds or None,
+            enabled=bool(body.get("enabled", True)),
+            auto_sync_interval_minutes=int(body.get("auto_sync_interval_minutes") or 60),
+            auto_mark_shopping=bool(body.get("auto_mark_shopping", False)),
+        )
+        return {"ok": True, "account": acc}
+
+    def delete_ereceipt_account(self, account_id: int) -> dict[str, Any]:
+        return self.ctx.pg.delete_receipt_provider_account(int(account_id))
+
+    def sync_ereceipt_account(self, account_id: int, *, max_pages: int = 3, days: int = 90) -> dict[str, Any]:
+        from orchestrator.ereceipts import release_ereceipts_lock, try_acquire_ereceipts_lock  # noqa: PLC0415
+
+        r_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+        owner = f"admin-ui:ereceipts:{account_id}:{time.time_ns()}"
+        if not try_acquire_ereceipts_lock(r_cli, owner, ttl_s=600):
+            return {"ok": False, "skipped": True, "reason": "already_running", "error": "Synchronizacja e-paragonów już trwa — poczekaj na zakończenie."}
+        svc = self._ereceipt_sync_service()
+        acc = self.ctx.pg.get_receipt_provider_account(int(account_id), include_secrets=False)
+        lbl = (acc or {}).get("label") or f"konto #{account_id}"
+        trk = getattr(self.ctx, "_job_tracker", None)
+        try:
+            if callable(trk):
+                with trk().track(
+                    kind="ereceipts_sync",
+                    label=f"E-Paragony: {lbl}",
+                    detail="Łączenie z kontem…",
+                    tab="expenses",
+                    subtab="ereceipts",
+                    severity="blue",
+                    model="E-Paragony API",
+                    model_key="cpu",
+                    unit="paragonów",
+                    stage="Sync e-paragonów",
+                ) as jh:
+                    res = svc.sync_account(
+                        int(account_id),
+                        max_pages=max_pages,
+                        days=days,
+                        progress_cb=lambda p: jh.update(
+                            detail=p.get("detail"),
+                            done=p.get("done"),
+                            total=p.get("total"),
+                            unit=p.get("unit"),
+                            stage=p.get("stage"),
+                        ),
+                    )
+                    jh.finish_done = int(res.get("saved_new") or 0)
+                    jh.finish_unit = "paragonów"
+                    jh.finish_detail = f"Nowe: {res.get('saved_new', 0)}, duplikaty pominięte: {res.get('skipped_duplicate', 0)}"
+                    return res
+            return svc.sync_account(int(account_id), max_pages=max_pages, days=days)
+        finally:
+            release_ereceipts_lock(r_cli, owner)
+
+    def sync_all_ereceipt_accounts(self, *, force: bool = True, max_pages: int = 2, days: int = 60) -> dict[str, Any]:
+        from orchestrator.ereceipts import release_ereceipts_lock, try_acquire_ereceipts_lock  # noqa: PLC0415
+
+        r_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+        owner = f"admin-ui:ereceipts-all:{time.time_ns()}"
+        if not try_acquire_ereceipts_lock(r_cli, owner, ttl_s=600):
+            return {"ok": False, "skipped": True, "reason": "already_running", "message": "Synchronizacja e-paragonów już działa."}
+        svc = self._ereceipt_sync_service()
+        trk = getattr(self.ctx, "_job_tracker", None)
+        try:
+            if callable(trk):
+                with trk().track(
+                    kind="ereceipts_sync",
+                    label="Synchronizacja wszystkich kont e-paragonów",
+                    detail="Lidl Plus / Moja Biedronka…",
+                    tab="expenses",
+                    subtab="ereceipts",
+                    severity="blue",
+                    model="E-Paragony API",
+                    model_key="cpu",
+                    unit="paragonów",
+                    stage="Sync wszystkich kont",
+                ) as jh:
+                    res = svc.sync_all_due(
+                        force=force,
+                        max_pages=max_pages,
+                        days=days,
+                        progress_cb=lambda p: jh.update(
+                            detail=p.get("detail"),
+                            done=p.get("done"),
+                            total=p.get("total"),
+                            unit=p.get("unit"),
+                            stage=p.get("stage"),
+                        ),
+                    )
+                    jh.finish_done = int(res.get("saved_new") or 0)
+                    jh.finish_unit = "paragonów"
+                    jh.finish_detail = f"Konta: {res.get('synced_accounts', 0)}, nowe e-paragony: {res.get('saved_new', 0)}"
+                    return res
+            return svc.sync_all_due(force=force, max_pages=max_pages, days=days)
+        finally:
+            release_ereceipts_lock(r_cli, owner)
+
+    def import_ereceipt_files(self, body: dict[str, Any]) -> dict[str, Any]:
+        raw_files = body.get("files") if isinstance(body.get("files"), list) else []
+        if not raw_files and body.get("content_b64"):
+            raw_files = [{"filename": body.get("filename") or "eparagon.json", "content_b64": body.get("content_b64")}]
+        if not raw_files and body.get("text"):
+            raw_files = [{"filename": body.get("filename") or "eparagon.json", "text": body.get("text")}]
+        if not raw_files:
+            raise ValueError("Wybierz co najmniej jeden plik e-paragonu (.json / .html)")
+        decoded: list[tuple[str, bytes]] = []
+        for f in raw_files[:50]:
+            if not isinstance(f, dict):
+                continue
+            fn = str(f.get("filename") or "eparagon.json").strip()
+            if f.get("content_b64"):
+                decoded.append((fn, base64.b64decode(str(f["content_b64"]))))
+            elif f.get("text"):
+                decoded.append((fn, str(f["text"]).encode("utf-8")))
+        svc = self._ereceipt_sync_service()
+        trk = getattr(self.ctx, "_job_tracker", None)
+        if callable(trk):
+            with trk().track(
+                kind="ereceipts_import",
+                label=f"Import e-paragonów ({len(decoded)} plik.)",
+                detail="Parsowanie JSON/HTML i zapis do wydatków…",
+                tab="expenses",
+                subtab="ereceipts",
+                severity="blue",
+                model="Parser E-Paragonów",
+                model_key="cpu",
+                done=0,
+                total=len(decoded),
+                unit="plików",
+            ) as jh:
+                res = svc.import_files(
+                    decoded,
+                    provider_hint=str(body.get("provider") or ""),
+                    paid_by=str(body.get("paid_by") or "przemek"),
+                    beneficiary=str(body.get("beneficiary") or "wspolne"),
+                    scope=str(body.get("scope") or "HOUSEHOLD"),
+                    auto_mark_shopping=bool(body.get("auto_mark_shopping", False)),
+                )
+                jh.finish_done = int(res.get("saved_new") or 0)
+                jh.finish_unit = "paragonów"
+                jh.finish_detail = f"Zapisano: {res.get('saved_new', 0)}, duplikaty: {res.get('skipped_duplicate', 0)}"
+                return res
+        return svc.import_files(
+            decoded,
+            provider_hint=str(body.get("provider") or ""),
+            paid_by=str(body.get("paid_by") or "przemek"),
+            beneficiary=str(body.get("beneficiary") or "wspolne"),
+            scope=str(body.get("scope") or "HOUSEHOLD"),
+            auto_mark_shopping=bool(body.get("auto_mark_shopping", False)),
+        )

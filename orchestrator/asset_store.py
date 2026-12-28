@@ -52,6 +52,9 @@ _MIME_TO_EXT: dict[str, str] = {
     "audio/x-wav": ".wav",
     "audio/webm": ".webm",
     "application/pdf": ".pdf",
+    "application/json": ".json",
+    "text/html": ".html",
+    "text/plain": ".txt",
 }
 
 _EXT_TO_MIME: dict[str, str] = {
@@ -69,6 +72,9 @@ _EXT_TO_MIME: dict[str, str] = {
     ".wav": "audio/wav",
     ".webm": "audio/webm",
     ".pdf": "application/pdf",
+    ".json": "application/json",
+    ".html": "text/html",
+    ".txt": "text/plain",
 }
 
 _SAFE_CATS = frozenset({"chats", "thumbs", "receipts", "voice", "media"})

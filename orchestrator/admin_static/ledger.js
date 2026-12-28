@@ -46,6 +46,8 @@
   };
 
   const SOURCE_LABELS = {
+    eparagon_lidl: "🟡 Lidl Plus (e-paragon)",
+    eparagon_biedronka: "🐞 Biedronka (e-paragon)",
     receipt: "🧾 Paragon",
     manual: "✍️ Ręczny",
     recurring: "🔁 Powtarzalny",
@@ -235,6 +237,9 @@
     const dateInp = $("#exp-add-date");
     if (dateInp && !dateInp.value) dateInp.value = todayIso();
 
+    if (subtab === "ereceipts") {
+      loadEReceiptsPanel().catch(() => {});
+    }
     const qs = buildExpensesFilterQuery();
     try {
       const data = await apiJson(`/api/expenses/overview?${qs.toString()}`);
@@ -901,11 +906,14 @@
     if (!box || !expensesCache) return;
     const ex = (expensesCache.expenses || []).find((x) => x.expense_id === Number(expenseId));
     if (!ex) return;
-    const hasImg = !!ex.receipt_asset_uri;
-    const imgUrl = hasImg ? `/api/assets/local?uri=${encodeURIComponent(ex.receipt_asset_uri)}` : "";
-    const imgHtml = hasImg
-      ? `<a href="${imgUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:160px;max-height:220px;border-radius:8px;border:1px solid var(--border)" /></a>`
-      : "";
+    const hasAsset = !!ex.receipt_asset_uri;
+    const assetUrl = hasAsset ? `/api/assets/local?uri=${encodeURIComponent(ex.receipt_asset_uri)}` : "";
+    const isImageAsset = hasAsset && /\.(jpe?g|png|webp|gif|bmp|avif|heic)(\?.*)?$/i.test(String(ex.receipt_asset_uri));
+    const imgHtml = isImageAsset
+      ? `<a href="${assetUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${assetUrl}&thumb=1" alt="Paragon" style="max-width:160px;max-height:220px;border-radius:8px;border:1px solid var(--border)" /></a>`
+      : (hasAsset
+        ? `<a href="${assetUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="align-self:flex-start;white-space:nowrap" title="Otwórz zarchiwizowany oryginał e-paragonu">📄 Oryginał e-paragonu</a>`
+        : "");
     const itemsHtml = renderReceiptItemsTableHtml(ex.items || [], ex.currency || "PLN");
     box.innerHTML = `<div class="alert alert-info" style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">
       ${imgHtml}
@@ -917,7 +925,7 @@
             <button type="button" class="btn btn-secondary btn-sm" id="btn-exp-receipt-close">✕ Zamknij</button>
           </div>
         </div>
-        <div class="muted-note mt-4">Płatnik: <strong>${esc(payerLbl(ex.paid_by))}</strong> • Dotyczy: <strong>${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</strong>${hasImg ? ` • Plik: <code>${esc(ex.receipt_asset_uri)}</code>` : ""}</div>
+        <div class="muted-note mt-4">Płatnik: <strong>${esc(payerLbl(ex.paid_by))}</strong> • Dotyczy: <strong>${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</strong>${hasAsset ? ` • Plik: <code>${esc(ex.receipt_asset_uri)}</code>` : ""}</div>
         ${itemsHtml || '<div class="muted-note mt-4">Brak rozpoznanych pozycji paragonu.</div>'}
       </div>
     </div>`;
@@ -1520,12 +1528,371 @@
         } catch (err) {
           showToast(err.message, true);
         }
+        return;
+      }
+
+      // E-Paragony account card actions
+      const erSync = t.closest("[data-er-sync]");
+      if (erSync) {
+        const aid = Number(erSync.dataset.erSync);
+        erSync.disabled = true;
+        try {
+          const r = await apiJson("/api/expenses/ereceipts/sync", {
+            method: "POST",
+            body: JSON.stringify({ account_id: aid, max_pages: 3, days: 90 }),
+          });
+          if (r.skipped) {
+            showToast(`⏳ ${r.error || "Synchronizacja już trwa"}`, true);
+          } else {
+            showToast(`✅ Zsynchronizowano: nowych ${r.saved_new || 0}, duplikatów ${r.skipped_duplicate || 0}`);
+          }
+          await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
+        } catch (err) {
+          showToast(err.message, true);
+          await loadEReceiptsPanel();
+        } finally {
+          erSync.disabled = false;
+        }
+        return;
+      }
+
+      const erEdit = t.closest("[data-er-edit]");
+      if (erEdit) {
+        populateEReceiptFormForEdit(Number(erEdit.dataset.erEdit));
+        return;
+      }
+
+      const erDel = t.closest("[data-er-del]");
+      if (erDel) {
+        if (!window.confirm("Usunąć to konto e-paragonów? Dotychczas pobrane wydatki zostaną zachowane.")) return;
+        try {
+          await apiJson("/api/expenses/ereceipts/accounts/delete", {
+            method: "POST",
+            body: JSON.stringify({ account_id: Number(erDel.dataset.erDel) }),
+          });
+          showToast("🗑️ Usunięto konto e-paragonów");
+          await loadEReceiptsPanel();
+        } catch (err) {
+          showToast(err.message, true);
+        }
       }
     });
+
+    // E-Paragony UI form bindings
+    $("#er-auth-mode")?.addEventListener("change", syncEReceiptModeVisibility);
+    $("#er-provider")?.addEventListener("change", syncEReceiptModeVisibility);
+    $("#btn-ereceipts-refresh")?.addEventListener("click", () => loadEReceiptsPanel());
+    $("#btn-er-form-reset")?.addEventListener("click", () => resetEReceiptForm());
+
+    $("#btn-ereceipts-sync-all")?.addEventListener("click", async () => {
+      const btn = $("#btn-ereceipts-sync-all");
+      const box = $("#ereceipts-sync-banner");
+      if (btn) btn.disabled = true;
+      if (box) box.innerHTML = '<div class="muted-note">⏳ Synchronizuję wszystkie aktywne konta Lidl Plus i Moja Biedronka…</div>';
+      try {
+        const r = await apiJson("/api/expenses/ereceipts/sync", {
+          method: "POST",
+          body: JSON.stringify({ force: true, max_pages: 2, days: 60 }),
+        });
+        if (r.skipped) {
+          if (box) box.innerHTML = `<div class="alert alert-warn">⏳ ${esc(r.message || "Synchronizacja już trwa.")}</div>`;
+        } else {
+          if (box) box.innerHTML = `<div class="alert alert-ok">✅ Zsynchronizowano kont: <strong>${r.synced_accounts || 0}</strong> • nowych e-paragonów: <strong>${r.saved_new || 0}</strong>.</div>`;
+          showToast(`✅ Pobrano ${r.saved_new || 0} nowych e-paragonów`);
+        }
+        await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
+      } catch (err) {
+        if (box) box.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    $("#btn-er-oauth-init")?.addEventListener("click", async () => {
+      const st = $("#er-form-status");
+      try {
+        const r = await apiJson("/api/expenses/ereceipts/oauth/init", {
+          method: "POST",
+          body: JSON.stringify({
+            account_id: $("#er-acc-id")?.value ? Number($("#er-acc-id").value) : null,
+            provider: $("#er-provider")?.value || "lidl",
+            label: ($("#er-label")?.value || "").trim(),
+            owner_id: $("#er-owner")?.value || "przemek",
+            default_scope: $("#er-scope")?.value || "HOUSEHOLD",
+            default_beneficiary: $("#er-beneficiary")?.value || "wspolne",
+            auto_sync_interval_minutes: Number($("#er-interval")?.value || 60),
+            auto_mark_shopping: !!$("#er-auto-shop")?.checked,
+          }),
+        });
+        if ($("#er-oauth-state")) $("#er-oauth-state").value = r.state || "";
+        const lnk = $("#er-oauth-link");
+        if (lnk && r.auth_url) {
+          lnk.href = r.auth_url;
+          lnk.classList.remove("hidden");
+        }
+        if (st) st.innerHTML = `<div class="alert alert-info">🔗 Wygenerowano link PKCE. Kliknij <strong>„Otwórz stronę logowania →”</strong>, zaloguj się i wklej końcowy link <code>${esc(r.redirect_uri)}?code=…</code> powyżej.</div>`;
+      } catch (err) {
+        if (st) st.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      }
+    });
+
+    $("#btn-er-oauth-complete")?.addEventListener("click", async () => {
+      const st = $("#er-form-status");
+      const btn = $("#btn-er-oauth-complete");
+      if (btn) btn.disabled = true;
+      try {
+        const r = await apiJson("/api/expenses/ereceipts/oauth/complete", {
+          method: "POST",
+          body: JSON.stringify({
+            state: ($("#er-oauth-state")?.value || "").trim(),
+            callback_url: ($("#er-oauth-code")?.value || "").trim(),
+            account_id: $("#er-acc-id")?.value ? Number($("#er-acc-id").value) : null,
+            label: ($("#er-label")?.value || "").trim(),
+            owner_id: $("#er-owner")?.value || "przemek",
+            default_scope: $("#er-scope")?.value || "HOUSEHOLD",
+            default_beneficiary: $("#er-beneficiary")?.value || "wspolne",
+            auto_sync_interval_minutes: Number($("#er-interval")?.value || 60),
+            auto_mark_shopping: !!$("#er-auto-shop")?.checked,
+            sync_now: true,
+          }),
+        });
+        const syncNote = r.sync?.ok
+          ? ` Pobrano ${r.sync.saved_new || 0} nowych e-paragonów.`
+          : (r.sync?.error ? ` Uwaga przy pierwszym syncu: ${r.sync.error}` : "");
+        if (st) st.innerHTML = `<div class="alert alert-ok">✅ Połączono konto <strong>${esc(r.account?.label || "")}</strong>!${esc(syncNote)}</div>`;
+        showToast("✅ Konto e-paragonów połączone!");
+        resetEReceiptForm();
+        await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
+      } catch (err) {
+        if (st) st.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    $("#er-account-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const st = $("#er-form-status");
+      const mode = $("#er-auth-mode")?.value || "oauth_token";
+      const payload = {
+        account_id: $("#er-acc-id")?.value ? Number($("#er-acc-id").value) : null,
+        provider: $("#er-provider")?.value || "lidl",
+        auth_mode: mode,
+        label: ($("#er-label")?.value || "").trim(),
+        owner_id: $("#er-owner")?.value || "przemek",
+        default_scope: $("#er-scope")?.value || "HOUSEHOLD",
+        default_beneficiary: $("#er-beneficiary")?.value || "wspolne",
+        auto_sync_interval_minutes: Number($("#er-interval")?.value || 60),
+        enabled: !!$("#er-enabled")?.checked,
+        auto_mark_shopping: !!$("#er-auto-shop")?.checked,
+      };
+      if (mode === "oauth_token") {
+        const rt = ($("#er-refresh-token")?.value || "").trim();
+        if (rt) payload.refresh_token = rt;
+      } else if (mode === "session_token") {
+        const at = ($("#er-access-token")?.value || "").trim();
+        const rt = ($("#er-sess-refresh-token")?.value || "").trim();
+        const ab = ($("#er-api-base")?.value || "").trim();
+        const ep = ($("#er-receipts-ep")?.value || "").trim();
+        const ck = ($("#er-cookie")?.value || "").trim();
+        const av = ($("#er-app-version")?.value || "").trim();
+        if (at) payload.access_token = at;
+        if (rt) payload.refresh_token = rt;
+        if (ab) payload.api_base_url = ab;
+        if (ep) payload.receipts_endpoint = ep;
+        if (ck) payload.cookie = ck;
+        if (av) payload.app_version = av;
+      } else if (mode === "imap_email") {
+        payload.imap_host = ($("#er-imap-host")?.value || "").trim();
+        payload.imap_port = Number($("#er-imap-port")?.value || 993);
+        payload.imap_user = ($("#er-imap-user")?.value || "").trim();
+        const ip = $("#er-imap-pass")?.value || "";
+        if (ip) payload.imap_password = ip;
+        payload.imap_folder = ($("#er-imap-folder")?.value || "INBOX").trim();
+      }
+      try {
+        const r = await apiJson("/api/expenses/ereceipts/accounts/save", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        if (st) st.innerHTML = `<div class="alert alert-ok">💾 Zapisano konto <strong>${esc(r.account?.label || "")}</strong>.</div>`;
+        showToast("💾 Zapisano konto e-paragonów");
+        resetEReceiptForm();
+        await loadEReceiptsPanel();
+      } catch (err) {
+        if (st) st.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      }
+    });
+
+    const erImpInp = $("#er-imp-files");
+    $("#btn-er-imp-browse")?.addEventListener("click", () => erImpInp?.click());
+    erImpInp?.addEventListener("change", async () => {
+      const flist = Array.from(erImpInp.files || []);
+      erImpInp.value = "";
+      if (!flist.length) return;
+      const box = $("#er-imp-status");
+      if (box) box.innerHTML = `<div class="muted-note">⏳ Importuję ${flist.length} plik(ów) e-paragonów…</div>`;
+      try {
+        const encoded = await Promise.all(
+          flist.slice(0, 50).map(
+            (file) =>
+              new Promise((resolve, reject) => {
+                const rd = new FileReader();
+                rd.onload = () => {
+                  const dataUrl = String(rd.result || "");
+                  const b64 = dataUrl.includes(",") ? dataUrl.split(",", 2)[1] : "";
+                  resolve({ filename: file.name, content_b64: b64 });
+                };
+                rd.onerror = () => reject(new Error(`Nie udało się odczytać ${file.name}`));
+                rd.readAsDataURL(file);
+              })
+          )
+        );
+        const res = await apiJson("/api/expenses/ereceipts/import", {
+          method: "POST",
+          body: JSON.stringify({
+            files: encoded,
+            provider: $("#er-imp-provider")?.value || "",
+            paid_by: $("#er-imp-payer")?.value || "przemek",
+            beneficiary: $("#er-imp-ben")?.value || "wspolne",
+            scope: $("#er-imp-scope")?.value || "HOUSEHOLD",
+            auto_mark_shopping: !!$("#er-imp-autoshop")?.checked,
+          }),
+        });
+        const unp = (res.files_unparsed || []).length ? ` • nierozpoznane: ${res.files_unparsed.join(", ")}` : "";
+        const shp = res.shopping_checked_off ? ` • odhaczono z listy zakupów: ${res.shopping_checked_off}` : "";
+        if (box) {
+          box.innerHTML = `<div class="alert alert-ok">✅ Zaimportowano nowych e-paragonów: <strong>${res.saved_new || 0}</strong> (duplikaty pominięte: ${res.skipped_duplicate || 0}${shp}${esc(unp)}).</div>`;
+        }
+        showToast(`✅ Zapisano ${res.saved_new || 0} e-paragonów`);
+        await loadExpensesTab();
+      } catch (err) {
+        if (box) box.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      }
+    });
+
+    syncEReceiptModeVisibility();
   });
+
+  // =========================================================================
+  // 3. E-PARAGONY PANEL (LIDL PLUS / MOJA BIEDRONKA)
+  // =========================================================================
+
+  let eReceiptAccountsCache = [];
+
+  function syncEReceiptModeVisibility() {
+    const mode = $("#er-auth-mode")?.value || "oauth_token";
+    const prov = $("#er-provider")?.value || "lidl";
+    $("#er-mode-oauth")?.classList.toggle("hidden", mode !== "oauth_token");
+    $("#er-mode-session")?.classList.toggle("hidden", mode !== "session_token");
+    $("#er-mode-imap")?.classList.toggle("hidden", mode !== "imap_email");
+    const help = $("#er-oauth-help");
+    if (help) {
+      help.innerHTML = prov === "lidl"
+        ? "Wygeneruj link logowania <strong>Lidl Plus</strong>, zaloguj się w swojej przeglądarce (przejdź ew. SMS) i wklej końcowy adres <code>com.lidlplus.app://callback?code=…</code> albo gotowy <code>refresh_token</code> (np. z <code>lidl-plus auth</code>)."
+        : "Wygeneruj link logowania <strong>Moja Biedronka (Keycloak)</strong>, zaloguj się kodem SMS i wklej adres <code>app://cma20.biedronka.pl?code=…</code> albo gotowy <code>refresh_token</code>. Jeśli Biedronka blokuje API chmurowe (Cloudflare), wybierz tryb <strong>IMAP</strong> lub szybki import JSON poniżej.";
+    }
+    const lblInp = $("#er-label");
+    if (lblInp && !$("#er-acc-id")?.value && !lblInp.value.trim()) {
+      lblInp.placeholder = prov === "lidl" ? "np. Lidl Plus — Przemek" : "np. Moja Biedronka — Przemek";
+    }
+  }
+
+  function resetEReceiptForm() {
+    if ($("#er-acc-id")) $("#er-acc-id").value = "";
+    if ($("#er-oauth-state")) $("#er-oauth-state").value = "";
+    if ($("#er-form-heading")) $("#er-form-heading").textContent = "➕ Podłącz lub edytuj konto Lidl Plus / Moja Biedronka";
+    $("#btn-er-form-reset")?.classList.add("hidden");
+    $("#er-oauth-link")?.classList.add("hidden");
+    ["#er-label", "#er-oauth-code", "#er-refresh-token", "#er-access-token", "#er-sess-refresh-token", "#er-cookie", "#er-imap-pass"].forEach((s) => {
+      if ($(s)) $(s).value = "";
+    });
+    syncEReceiptModeVisibility();
+  }
+
+  function populateEReceiptFormForEdit(accountId) {
+    const acc = (eReceiptAccountsCache || []).find((a) => a.account_id === Number(accountId));
+    if (!acc) return;
+    if ($("#er-acc-id")) $("#er-acc-id").value = String(acc.account_id);
+    if ($("#er-provider")) $("#er-provider").value = acc.provider || "lidl";
+    if ($("#er-auth-mode")) $("#er-auth-mode").value = acc.auth_mode || "oauth_token";
+    if ($("#er-label")) $("#er-label").value = acc.label || "";
+    if ($("#er-owner")) $("#er-owner").value = acc.owner_id || "przemek";
+    if ($("#er-beneficiary")) $("#er-beneficiary").value = acc.default_beneficiary || "wspolne";
+    if ($("#er-scope")) $("#er-scope").value = acc.default_scope || "HOUSEHOLD";
+    if ($("#er-interval")) $("#er-interval").value = String(acc.auto_sync_interval_minutes || 60);
+    if ($("#er-enabled")) $("#er-enabled").checked = acc.enabled !== false;
+    if ($("#er-auto-shop")) $("#er-auto-shop").checked = !!acc.auto_mark_shopping;
+    const cm = acc.credentials_meta || {};
+    if ($("#er-api-base")) $("#er-api-base").value = cm.api_base_url || "";
+    if ($("#er-receipts-ep")) $("#er-receipts-ep").value = cm.receipts_endpoint || "";
+    if ($("#er-app-version")) $("#er-app-version").value = cm.app_version || "";
+    if ($("#er-imap-host")) $("#er-imap-host").value = cm.imap_host || "";
+    if ($("#er-imap-port")) $("#er-imap-port").value = String(cm.imap_port || 993);
+    if ($("#er-imap-user")) $("#er-imap-user").value = cm.imap_user || "";
+    if ($("#er-imap-folder")) $("#er-imap-folder").value = cm.imap_folder || "INBOX";
+    if ($("#er-form-heading")) $("#er-form-heading").textContent = `✏️ Edycja konta: ${acc.label}`;
+    $("#btn-er-form-reset")?.classList.remove("hidden");
+    syncEReceiptModeVisibility();
+    $("#er-account-form")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  async function loadEReceiptsPanel() {
+    const listBox = $("#ereceipts-accounts-list");
+    if (!listBox) return;
+    try {
+      const data = await apiJson("/api/expenses/ereceipts/accounts");
+      eReceiptAccountsCache = data.accounts || [];
+      document.querySelectorAll(".ledger-vault-opt").forEach((el) => {
+        el.hidden = !data.debug_mode;
+      });
+      if (!eReceiptAccountsCache.length) {
+        listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak podłączonych kont e-paragonów. Dodaj konto <strong>Lidl Plus</strong> lub <strong>Moja Biedronka</strong> w formularzu poniżej albo zaimportuj pliki JSON/HTML.</div>';
+        return;
+      }
+      const modeLbl = { oauth_token: "🔐 OAuth2 / Token", session_token: "🔑 Sesja API", imap_email: "📧 IMAP E-mail" };
+      listBox.innerHTML = eReceiptAccountsCache
+        .map((a) => {
+          const ico = a.provider === "lidl" ? "🟡" : "🐞";
+          const stCls = a.status === "connected" ? "pill-ok" : (a.status === "needs_reauth" ? "pill-warn" : (a.status === "error" ? "pill-err" : "pill-muted"));
+          const stTxt = a.status === "connected" ? "🟢 Połączono" : (a.status === "needs_reauth" ? "🟡 Wymaga odnowienia" : (a.status === "error" ? "🔴 Błąd" : "⏳ Oczekuje"));
+          const cm = a.credentials_meta || {};
+          const authDetail = a.auth_mode === "imap_email"
+            ? `${cm.imap_user || "?"} @ ${cm.imap_host || "?"} (${cm.imap_folder || "INBOX"})`
+            : (cm.has_refresh_token ? "refresh_token zapisany" : (cm.has_access_token ? "access_token zapisany" : "brak tokenu"));
+          return `<div class="subcard" style="display:flex;flex-direction:column;gap:6px">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
+              <div>
+                <strong>${ico} ${esc(a.label)}</strong>
+                <div class="muted-note mt-4" style="font-size:11.5px">${esc(modeLbl[a.auth_mode] || a.auth_mode)} • ${esc(authDetail)}</div>
+              </div>
+              <span class="pill ${stCls}">${stTxt}</span>
+            </div>
+            <div class="dbg-pills">
+              <span class="pill pill-blue">👤 ${esc(payerLbl(a.owner_id))}</span>
+              <span class="pill pill-purple">→ ${esc(benLbl(a.default_beneficiary))}</span>
+              ${scopePillHtml(a.default_scope)}
+              <span class="pill pill-muted">⏱ co ${a.auto_sync_interval_minutes || 60} min${a.enabled ? "" : " (WYŁ.)"}</span>
+              <span class="pill pill-muted">🧾 ${a.receipts_synced_count || 0} pobranych</span>
+            </div>
+            ${a.last_sync_at ? `<div class="muted-note" style="font-size:11px">Ostatni sync: ${esc(fmtTime(a.last_sync_at))}</div>` : ""}
+            ${a.last_error ? `<div class="alert alert-warn" style="padding:5px 8px;font-size:11.5px;margin:0">⚠️ ${esc(a.last_error)}</div>` : ""}
+            <div class="btn-row mt-4">
+              <button type="button" class="btn btn-primary btn-xs" data-er-sync="${a.account_id}">🔄 Synchronizuj</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-er-edit="${a.account_id}">✏️ Edytuj / Odnów</button>
+              <button type="button" class="btn btn-danger btn-xs" data-er-del="${a.account_id}">🗑️ Usuń</button>
+            </div>
+          </div>`;
+        })
+        .join("");
+    } catch (err) {
+      listBox.innerHTML = `<div class="alert alert-err" style="grid-column:1/-1">Błąd ładowania kont e-paragonów: ${esc(err.message)}</div>`;
+    }
+  }
 
   window.AlfredLedger = {
     loadShoppingTab,
     loadExpensesTab,
+    loadEReceiptsPanel,
   };
 })();

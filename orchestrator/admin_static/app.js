@@ -20,7 +20,7 @@ const TAB_TITLES = {
 
 const SECTION_SUBTABS = {
   proactive: ["today", "zones", "places", "sim"],
-  expenses: ["overview", "single", "recurring"],
+  expenses: ["overview", "single", "recurring", "ereceipts"],
   memory: ["inbox", "browser", "kg", "dreaming", "rag"],
   persons: ["directory", "discovery", "voiceprints", "clusters", "quality"],
   sentiment: ["dashboard", "threads", "settings"],
@@ -102,6 +102,8 @@ const TRACKED_JOB_POST_PREFIXES = [
   "/api/docker/restart",
   "/api/memory/inbox/hygiene/run",
   "/api/system/schedule/trigger",
+  "/api/expenses/ereceipts/sync",
+  "/api/expenses/ereceipts/import",
   "/api/safety/undo",
 ];
 let waPollTimer = null;
@@ -9026,6 +9028,7 @@ function buildCommandPaletteItems(query) {
     { icon: "💰", title: "Wydatki i Budżet — Podsumowanie i Kategorie", sub: "Dom na co dzień • Miesięczne wydatki, paragony OCR, stałe rachunki", run: () => switchTab("expenses", "overview") },
     { icon: "🧾", title: "Wydatki pojedyncze i paragony", sub: "Wydatki i Budżet → Pojedyncze", run: () => switchTab("expenses", "single") },
     { icon: "🔁", title: "Wydatki powtarzalne (czynsz, rachunki, subskrypcje)", sub: "Wydatki i Budżet → Powtarzalne", run: () => switchTab("expenses", "recurring") },
+    { icon: "🏪", title: "E-Paragony: Lidl Plus i Moja Biedronka", sub: "Wydatki i Budżet → E-Paragony (auto-sync OAuth / IMAP / JSON)", run: () => switchTab("expenses", "ereceipts") },
     { icon: "🎙️", title: "Strefy domu i Audio (Dell Wyse)", sub: "Dzień i Proaktywność → Strefy domu", run: () => switchTab("proactive", "zones") },
     { icon: "📍", title: "Znane miejsca i kalendarze ICS", sub: "Dzień i Proaktywność → Miejsca i Kalendarze", run: () => switchTab("proactive", "places") },
     { icon: "📬", title: "Skrzynka wiedzy (L3 / Konflikty / KG / Higiena)", sub: "Wiedza i Pamięć → Skrzynka wiedzy", run: () => switchTab("memory", "inbox") },

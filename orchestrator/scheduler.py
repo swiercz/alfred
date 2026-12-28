@@ -387,6 +387,12 @@ def run_daemon(
         clear_stale_sentiment_run_lock(tts_bus._r, "orchestrator")
     except Exception:
         pass
+    try:
+        from .ereceipts import clear_stale_ereceipts_lock  # noqa: PLC0415
+
+        clear_stale_ereceipts_lock(tts_bus._r, "orchestrator")
+    except Exception:
+        pass
 
     def _warmup_bocian_cache() -> None:
         try:
@@ -800,6 +806,88 @@ def run_daemon(
                 # Next interval ALWAYS starts counting after this run fully finished (non-overlapping guarantee)
                 last_tick_mono = time.monotonic()
 
+    def _ereceipts_loop() -> None:
+        # Periodically sync enabled Lidl Plus / Moja Biedronka e-receipt accounts (non-overlapping, per-account cadence)
+        from .asset_store import get_default_asset_store  # noqa: PLC0415
+        from .ereceipts import (  # noqa: PLC0415
+            EReceiptSyncService,
+            release_ereceipts_lock,
+            try_acquire_ereceipts_lock,
+        )
+
+        stop.wait(30.0)
+        ereceipt_svc = EReceiptSyncService(
+            pg=pg,
+            redis_client=tts_bus._r,
+            asset_store=get_default_asset_store(),
+            on_changed=hot_cache.invalidate_l3,
+        )
+        while not stop.is_set():
+            try:
+                accs = pg.list_receipt_provider_accounts(enabled_only=True, include_secrets=False)
+                if not accs:
+                    stop.wait(120.0)
+                    continue
+                now_utc = dt.datetime.now(dt.timezone.utc)
+                has_due = False
+                for a in accs:
+                    if str(a.get("status") or "") == "needs_reauth":
+                        continue
+                    if not a.get("last_sync_at"):
+                        has_due = True
+                        break
+                    try:
+                        ldt = dt.datetime.fromisoformat(str(a["last_sync_at"]))
+                        if ldt.tzinfo is None:
+                            ldt = ldt.replace(tzinfo=dt.timezone.utc)
+                        if (now_utc - ldt).total_seconds() >= max(5, int(a.get("auto_sync_interval_minutes") or 60)) * 60:
+                            has_due = True
+                            break
+                    except Exception:
+                        has_due = True
+                        break
+                if has_due:
+                    owner = f"orchestrator:ereceipts:{time.time_ns()}"
+                    if try_acquire_ereceipts_lock(tts_bus._r, owner, ttl_s=600):
+                        try:
+                            with job_tracker.track(
+                                kind="ereceipts_sync",
+                                label="Synchronizacja e-paragonów (Lidl / Biedronka)",
+                                detail="Pobieranie nowych e-paragonów…",
+                                tab="expenses",
+                                subtab="ereceipts",
+                                severity="blue",
+                                model="E-Paragony API",
+                                model_key="cpu",
+                                unit="paragonów",
+                                stage="E-Paragony sync",
+                                record_recent=False,
+                            ) as jh:
+                                res = ereceipt_svc.sync_all_due(
+                                    force=False,
+                                    max_pages=2,
+                                    days=30,
+                                    progress_cb=lambda p, _jh=jh: _jh.update(
+                                        detail=p.get("detail"),
+                                        done=p.get("done"),
+                                        total=p.get("total"),
+                                        unit=p.get("unit"),
+                                        stage=p.get("stage"),
+                                    ),
+                                )
+                                saved_n = int(res.get("saved_new") or 0)
+                                if saved_n > 0:
+                                    jh.record_recent = True
+                                    jh.finish_done = saved_n
+                                    jh.finish_unit = "paragonów"
+                                    jh.finish_detail = f"Zapisano {saved_n} nowych e-paragonów (kont: {res.get('synced_accounts', 0)})"
+                                    log.info("Auto e-receipts sync archived %d new receipt(s)", saved_n)
+                        finally:
+                            release_ereceipts_lock(tts_bus._r, owner)
+            except Exception as exc:
+                log.debug("E-receipts sync loop error: %s", exc)
+            stop.wait(60.0)
+
     threads = [
         threading.Thread(target=hps.listen_redis_pubsub, kwargs={"host": redis_host, "port": redis_port, "stop_event": stop}, name="hps-sub", daemon=True),
         threading.Thread(target=_l1_loop, name="l1-worker", daemon=True),
@@ -809,6 +897,7 @@ def run_daemon(
         threading.Thread(target=_proactive_loop, name="proactive-monitor", daemon=True),
         threading.Thread(target=_signal_loop, name="signal-chat-worker", daemon=True),
         threading.Thread(target=_sentiment_loop, name="sentiment-worker", daemon=True),
+        threading.Thread(target=_ereceipts_loop, name="ereceipts-worker", daemon=True),
     ]
     for t in threads:
         t.start()
