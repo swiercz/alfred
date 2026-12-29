@@ -14682,6 +14682,34 @@ class PostgresStore:
                 data = {}
         except Exception:
             data = {}
+        raw_pending = data.get("pending_forecasts") if isinstance(data.get("pending_forecasts"), list) else []
+        pending_clean: list[dict[str, Any]] = [
+            {
+                "external_key": str(p.get("external_key") or ""),
+                "document_number": str(p.get("document_number") or ""),
+                "bundle_number": str(p.get("bundle_number") or ""),
+                "installment_index": p.get("installment_index"),
+                "installments_total": p.get("installments_total"),
+                "due_date": str(p.get("due_date") or "")[:10] or None,
+                "period_start": str(p.get("period_start") or "")[:10] or None,
+                "period_end": str(p.get("period_end") or "")[:10] or None,
+                "issue_date": str(p.get("issue_date") or "")[:10] or None,
+                "amount": round(float(p.get("amount") or 0.0), 2),
+                "currency": str(p.get("currency") or "PLN"),
+                "wear_kwh": p.get("wear_kwh"),
+                "wear_m3": p.get("wear_m3"),
+                "agreement_number": str(p.get("agreement_number") or ""),
+                "ppe_number": str(p.get("ppe_number") or ""),
+                "ppe_address": str(p.get("ppe_address") or ""),
+                "title": str(p.get("title") or ""),
+                "kind_label": str(p.get("kind_label") or "Prognoza"),
+                "utility_type": str(p.get("utility_type") or ""),
+                "provider": str(p.get("provider") or ""),
+                "linked_recurring_id": p.get("linked_recurring_id"),
+            }
+            for p in raw_pending
+            if isinstance(p, Mapping) and (p.get("external_key") or p.get("document_number"))
+        ]
         return {
             "auth_mode": auth_mode,
             "has_refresh_token": bool(str(data.get("refresh_token") or "").strip()),
@@ -14697,6 +14725,10 @@ class PostgresStore:
             "ppe_number": str(data.get("ppe_number") or ""),
             "ppe_numbers": [str(x) for x in (data.get("ppe_numbers") or []) if str(x).strip()] if isinstance(data.get("ppe_numbers"), list) else [],
             "include_forecasts": bool(data.get("include_forecasts", True)),
+            "auto_book_prepaid_forecasts": bool(data.get("auto_book_prepaid_forecasts", True)),
+            "pending_forecasts": pending_clean,
+            "pending_forecasts_count": len(pending_clean),
+            "pending_forecasts_total_pln": round(sum(float(p["amount"]) for p in pending_clean), 2),
             "has_password": bool(str(data.get("password") or "").strip()),
             "expires_at": int(data.get("expires_at") or 0) or None,
             "app_version": str(data.get("app_version") or ""),

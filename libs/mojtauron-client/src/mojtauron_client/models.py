@@ -1021,10 +1021,10 @@ class MojTauronInvoice:
         else:
             billing_role = "settlement"
 
-        if any(tok in st_fold for tok in ("oplacon", "zaplac", "rozliczon", "uregulow", "paid", "nadplat")):
-            is_paid = True
-        elif any(tok in st_fold for tok in ("nieoplac", "do zaplat", "po terminie", "zalegl", "unpaid", "oczekuj")):
+        if any(tok in st_fold for tok in ("nieoplac", "niezaplac", "do zaplat", "po terminie", "zalegl", "unpaid", "oczekuj", "czesc")):
             is_paid = False
+        elif any(tok in st_fold for tok in ("oplacon", "zaplac", "rozliczon", "uregulow", "paid", "nadplat")):
+            is_paid = True
         elif to_pay is not None and gross is not None and gross > Decimal("0") and to_pay == Decimal("0"):
             is_paid = True
         else:

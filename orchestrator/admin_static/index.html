@@ -4589,8 +4589,9 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                     <input type="text" id="er-myorlen-base" placeholder="https://ebok.myorlen.pl" />
                   </label>
                 </div>
-                <div class="controls-toggles mt-8">
-                  <label class="chk"><input type="checkbox" id="er-myorlen-forecasts" checked /> 📊 Pobieraj również faktury prognozowe (oprócz rozliczeniowych)</label>
+                <div class="controls-toggles mt-8" style="display:flex;flex-direction:column;gap:6px">
+                  <label class="chk"><input type="checkbox" id="er-myorlen-auto-prepaid" checked /> ⚡ Automatycznie księguj opłacone do przodu prognozy (od razu w Zaksięgowanych opłatach)</label>
+                  <label class="chk"><input type="checkbox" id="er-myorlen-forecasts" checked /> 📊 Śledź również nieopłacone prognozy w harmonogramie i Analizie mediów (księgowanie dopiero po opłaceniu)</label>
                 </div>
                 <div class="btn-row mt-8">
                   <button type="button" id="btn-er-myorlen-login" class="btn btn-primary btn-sm">🔥 Zaloguj do eBOK myORLEN i połącz konto</button>
@@ -4638,8 +4639,9 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                     <input type="text" id="er-tauron-base" placeholder="https://moj.tauron.pl" />
                   </label>
                 </div>
-                <div class="controls-toggles mt-8">
-                  <label class="chk"><input type="checkbox" id="er-tauron-forecasts" checked /> 📊 Pobieraj również faktury prognozowe (oprócz rozliczeniowych)</label>
+                <div class="controls-toggles mt-8" style="display:flex;flex-direction:column;gap:6px">
+                  <label class="chk"><input type="checkbox" id="er-tauron-auto-prepaid" checked /> ⚡ Automatycznie księguj opłacone do przodu prognozy (od razu w Zaksięgowanych opłatach)</label>
+                  <label class="chk"><input type="checkbox" id="er-tauron-forecasts" checked /> 📊 Śledź również nieopłacone prognozy 6m w harmonogramie i Analizie mediów (księgowanie dopiero po opłaceniu)</label>
                 </div>
                 <div class="btn-row mt-8">
                   <button type="button" id="btn-er-tauron-login" class="btn btn-primary btn-sm">⚡ Zaloguj do Mój TAURON i połącz konto</button>

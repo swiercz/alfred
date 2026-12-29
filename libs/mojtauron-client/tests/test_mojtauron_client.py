@@ -268,6 +268,14 @@ class TestMojTauronClient(unittest.TestCase):
         s = MojTauronSession.from_dict({"cookie": "ASP.NET_SessionId=abc; KEYCLOAK_IDENTITY=xyz"})
         self.assertEqual(len(s.cookies), 2)
 
+        # Negative Polish/English unpaid status strings must NEVER match positive paid substrings!
+        for unpaid_st in ("Nieopłacona", "Niezapłacona", "Do zapłaty", "Po terminie", "Unpaid", "Oczekująca"):
+            inv_u = MojTauronInvoice.from_api({"DocNumber": "U1", "DocSignature": "E/TM2/1/27/1", "AmountGross": "100,00", "Status": unpaid_st})
+            self.assertFalse(inv_u.is_paid, f"Expected is_paid=False for status {unpaid_st!r}")
+        for paid_st in ("Opłacona", "Zapłacona", "Rozliczona", "Uregulowana", "Paid"):
+            inv_p = MojTauronInvoice.from_api({"DocNumber": "P1", "DocSignature": "E/TM2/1/27/1", "AmountGross": "100,00", "Status": paid_st})
+            self.assertTrue(inv_p.is_paid, f"Expected is_paid=True for status {paid_st!r}")
+
     def test_semi_annual_tounicode_pdf_and_bundle_reconciliation(self) -> None:
         # 1. Bundle signature splitting
         self.assertEqual(split_tauron_bundle_signature("E/TM2/UG214823/0002/26"), ("E/TM2/UG214823/0002/26", None))

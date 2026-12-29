@@ -202,6 +202,83 @@ def complete_myorlen_mfa(
         raise EReceiptError(str(exc)) from exc
 
 
+def _detect_prepaid_forecast(
+    *,
+    is_forecast: bool,
+    is_paid: bool,
+    due_date: dt.date | None,
+    period_start: dt.date | None,
+    period_end: dt.date | None,
+    paid_date: dt.date | None,
+    today: dt.date | None = None,
+    existing_meta: Mapping[str, Any] | None = None,
+) -> tuple[bool, str | None]:
+    """Detect whether a paid utility forecast was paid in advance (ahead of due date or consumption period).
+
+    Preserves historical `prepaid_in_advance=True` and `paid_detected_date` from `existing_meta`
+    even after calendar `today` eventually advances past the forecast's `due_date`.
+    """
+    ref_today = today or dt.date.today()
+    ex = existing_meta if isinstance(existing_meta, Mapping) else {}
+    ex_detected = str(ex.get("paid_detected_date") or "").strip()[:10] or None
+    if not is_forecast or not is_paid:
+        return False, None
+    was_prepaid = bool(ex.get("prepaid_in_advance", False))
+    paid_ahead_now = bool(
+        (isinstance(period_start, dt.date) and period_start > ref_today)
+        or (isinstance(due_date, dt.date) and (due_date.year, due_date.month) > (ref_today.year, ref_today.month))
+        or (isinstance(due_date, dt.date) and (due_date - ref_today).days >= 14)
+        or (isinstance(paid_date, dt.date) and isinstance(period_start, dt.date) and paid_date < period_start)
+        or (isinstance(paid_date, dt.date) and isinstance(due_date, dt.date) and (due_date - paid_date).days >= 14)
+    )
+    prepaid = was_prepaid or paid_ahead_now
+    if isinstance(paid_date, dt.date):
+        det_iso: str | None = paid_date.isoformat()
+    elif ex_detected:
+        det_iso = ex_detected
+    elif prepaid:
+        det_iso = ref_today.isoformat()
+    else:
+        det_iso = None
+    return prepaid, det_iso
+
+
+def _build_pending_forecast_entry(rec: "NormalizedEReceipt", *, account_id: int) -> dict[str, Any]:
+    """Serialize an unpaid utility forecast for storage on the connected account's upcoming schedule."""
+    um = rec.utility_meta if isinstance(rec.utility_meta, Mapping) else {}
+    return {
+        "account_id": int(account_id),
+        "provider": rec.provider,
+        "utility_type": str(um.get("utility_type") or ("electricity" if rec.provider == "tauron" else "gas")),
+        "external_key": rec.external_key,
+        "document_number": rec.document_number or rec.external_id,
+        "bundle_number": str(um.get("bundle_number") or ""),
+        "installment_index": um.get("installment_index"),
+        "installments_total": um.get("installments_total"),
+        "title": rec.title_override or rec.merchant,
+        "merchant": rec.merchant,
+        "kind_label": str(um.get("kind_label") or "Prognoza"),
+        "amount": float(rec.total_amount),
+        "currency": rec.currency or "PLN",
+        "expense_date": rec.purchase_date.isoformat() if isinstance(rec.purchase_date, dt.date) else None,
+        "attributed_month": str(um.get("attributed_month") or (rec.purchase_date.strftime("%Y-%m") if isinstance(rec.purchase_date, dt.date) else "")),
+        "due_date": rec.due_date.isoformat() if isinstance(rec.due_date, dt.date) else (um.get("due_date") or None),
+        "issue_date": um.get("issue_date"),
+        "period_start": um.get("period_start"),
+        "period_end": um.get("period_end"),
+        "wear_kwh": um.get("wear_kwh"),
+        "wear_m3": um.get("wear_m3"),
+        "agreement_number": str(um.get("agreement_number") or ""),
+        "ppe_number": str(um.get("ppe_number") or um.get("meter_id") or ""),
+        "ppe_address": str(um.get("ppe_address") or ""),
+        "billing_cycle": um.get("billing_cycle"),
+        "billing_cycle_months": um.get("billing_cycle_months"),
+        "linked_recurring_id": rec.recurring_id,
+        "notes": rec.notes,
+        "utility_meta": dict(um),
+    }
+
+
 def convert_myorlen_invoice(
     inv: Any,
     *,
@@ -209,6 +286,8 @@ def convert_myorlen_invoice(
     pdf_bytes: bytes | None = None,
     paid_date: dt.date | None = None,
     paid_date_source: str = "",
+    today: dt.date | None = None,
+    existing_meta: Mapping[str, Any] | None = None,
 ) -> NormalizedEReceipt | None:
     """Convert a `myorlen_client.MyOrlenInvoice` into Alfred's `NormalizedEReceipt` (section='bills').
 
@@ -244,12 +323,23 @@ def convert_myorlen_invoice(
     inv_type = str(getattr(inv, "invoice_type", "") or "").strip()
     temp_type = str(getattr(inv, "temp_type", "") or "").strip()
 
+    prepaid_ahead, paid_det_iso = _detect_prepaid_forecast(
+        is_forecast=is_forecast,
+        is_paid=is_paid,
+        due_date=due_d if isinstance(due_d, dt.date) else None,
+        period_start=p_start if isinstance(p_start, dt.date) else None,
+        period_end=p_end if isinstance(p_end, dt.date) else None,
+        paid_date=eff_paid_d if isinstance(eff_paid_d, dt.date) else None,
+        today=today,
+        existing_meta=existing_meta,
+    )
+
     if not num:
         num = hashlib.sha256(f"myorlen|{attr_date.isoformat()}|{amt:.2f}|{agr}".encode("utf-8")).hexdigest()[:20]
 
     rec_title = str(linked_recurring.get("title") or "").strip() if isinstance(linked_recurring, Mapping) else ""
     base_title = rec_title or "Rachunek za gaz (myORLEN)"
-    title = f"{base_title} — {num}" if num else base_title
+    title = f"{base_title} (prognoza) — {num}" if (is_forecast and num) else (f"{base_title} — {num}" if num else base_title)
 
     wear_m3_f = round(float(wear_m3), 3) if (wear_m3 is not None and float(wear_m3) > 0) else None
     wear_kwh_f = round(float(wear_kwh), 2) if (wear_kwh is not None and float(wear_kwh) > 0) else None
@@ -259,6 +349,7 @@ def convert_myorlen_invoice(
     utility_meta: dict[str, Any] = {
         "utility_type": "gas",
         "provider": "myorlen",
+        "billing_role": "interest_note" if is_interest else ("forecast" if is_forecast else "settlement"),
         "attributed_month": attr_date.strftime("%Y-%m"),
         "period_start": p_start.isoformat() if isinstance(p_start, dt.date) else None,
         "period_end": p_end.isoformat() if isinstance(p_end, dt.date) else None,
@@ -267,8 +358,12 @@ def convert_myorlen_invoice(
         "due_date": due_d.isoformat() if isinstance(due_d, dt.date) else None,
         "paid_date": eff_paid_d.isoformat() if isinstance(eff_paid_d, dt.date) else None,
         "paid_date_source": eff_paid_src or None,
+        "paid_detected_date": paid_det_iso,
         "is_paid": is_paid,
         "is_forecast": is_forecast,
+        "prepaid_in_advance": prepaid_ahead,
+        "auto_booked": bool(is_forecast and is_paid),
+        "auto_booked_reason": ("prepaid_forecast" if prepaid_ahead else ("paid_forecast" if (is_forecast and is_paid) else None)),
         "is_interest_note": is_interest,
         "is_credit_note": is_credit,
         "kind_label": kind_lbl,
@@ -297,7 +392,12 @@ def convert_myorlen_invoice(
     if isinstance(issue_d, dt.date):
         note_parts.append(f"wystawiona: {issue_d.isoformat()}")
     if is_paid:
-        if isinstance(eff_paid_d, dt.date):
+        if prepaid_ahead:
+            if isinstance(eff_paid_d, dt.date):
+                note_parts.append(f"opłacona do przodu: {eff_paid_d.isoformat()} (auto)")
+            else:
+                note_parts.append("opłacona do przodu (auto)")
+        elif isinstance(eff_paid_d, dt.date):
             note_parts.append(f"opłacona: {eff_paid_d.isoformat()}")
         else:
             note_parts.append("opłacona")
@@ -428,6 +528,8 @@ def convert_tauron_invoice(
     *,
     linked_recurring: Mapping[str, Any] | None = None,
     pdf_bytes: bytes | None = None,
+    today: dt.date | None = None,
+    existing_meta: Mapping[str, Any] | None = None,
 ) -> NormalizedEReceipt | None:
     """Convert a `mojtauron_client.MojTauronInvoice` into Alfred's `NormalizedEReceipt` (section='bills').
 
@@ -437,6 +539,8 @@ def convert_tauron_invoice(
     - Full billing-period attribution (`period_start`, `period_end`, `attributed_month`) and 6-month metered
       reconciliation fields (`settlement_actual_kwh`, `settlement_actual_cost_pln`, `settlement_prior_forecast_*`,
       `settlement_balance_*`, `next_forecast_*`) are stored in `utility_meta` for zero-double-counting analytics.
+    - Detects and preserves `prepaid_in_advance=True` when a forecast installment is paid ahead of its
+      scheduled due date or consumption period.
     """
     if inv is None or bool(getattr(inv, "is_zero_net_adjustment", False)):
         return None
@@ -476,6 +580,17 @@ def convert_tauron_invoice(
     ppe_addr = str(getattr(inv, "ppe_address", "") or "").strip()
     doc_type = str(getattr(inv, "doc_type", "") or "").strip()
     status_s = str(getattr(inv, "status", "") or "").strip()
+
+    prepaid_ahead, paid_det_iso = _detect_prepaid_forecast(
+        is_forecast=(is_forecast or billing_role == "forecast"),
+        is_paid=is_paid,
+        due_date=due_d if isinstance(due_d, dt.date) else None,
+        period_start=p_start if isinstance(p_start, dt.date) else None,
+        period_end=p_end if isinstance(p_end, dt.date) else None,
+        paid_date=paid_d if isinstance(paid_d, dt.date) else None,
+        today=today,
+        existing_meta=existing_meta,
+    )
 
     s_act_kwh = getattr(inv, "settlement_actual_kwh", None)
     s_act_pln = getattr(inv, "settlement_actual_cost_pln", None)
@@ -533,8 +648,16 @@ def convert_tauron_invoice(
         "due_date": due_d.isoformat() if isinstance(due_d, dt.date) else None,
         "paid_date": paid_d.isoformat() if isinstance(paid_d, dt.date) else None,
         "paid_date_source": "invoice_field" if isinstance(paid_d, dt.date) else None,
+        "paid_detected_date": paid_det_iso,
         "is_paid": is_paid,
         "is_forecast": is_forecast,
+        "prepaid_in_advance": prepaid_ahead,
+        "auto_booked": bool((is_forecast or billing_role == "forecast") and is_paid),
+        "auto_booked_reason": (
+            "prepaid_forecast"
+            if prepaid_ahead
+            else ("paid_forecast" if ((is_forecast or billing_role == "forecast") and is_paid) else None)
+        ),
         "is_interest_note": is_interest,
         "is_credit_note": is_credit,
         "is_zero_net_adjustment": False,
@@ -577,7 +700,12 @@ def convert_tauron_invoice(
     if isinstance(issue_d, dt.date):
         note_parts.append(f"wystawiona: {issue_d.isoformat()}")
     if is_paid:
-        if isinstance(paid_d, dt.date):
+        if prepaid_ahead:
+            if isinstance(paid_d, dt.date):
+                note_parts.append(f"opłacona do przodu: {paid_d.isoformat()} (auto)")
+            else:
+                note_parts.append("opłacona do przodu (auto)")
+        elif isinstance(paid_d, dt.date):
             note_parts.append(f"opłacona: {paid_d.isoformat()}")
         else:
             note_parts.append("opłacona")
@@ -2792,7 +2920,8 @@ class EReceiptSyncService:
                         """
                         SELECT expense_id
                         FROM expenses
-                        WHERE expense_date BETWEEN (%s::date - INTERVAL '5 days') AND (%s::date + INTERVAL '5 days')
+                        WHERE external_receipt_key IS NULL
+                          AND expense_date BETWEEN (%s::date - INTERVAL '5 days') AND (%s::date + INTERVAL '5 days')
                           AND ABS(amount - %s) <= 0.02
                           AND (
                               LOWER(merchant) LIKE '%%orlen%%'
@@ -3103,6 +3232,9 @@ class EReceiptSyncService:
             myorlen_newest_paid_date: dt.date | None = None
             myorlen_retro_linked = 0
             myorlen_updated_meta = 0
+            auto_booked_prepaid_count = 0
+            pending_forecasts_list: list[dict[str, Any]] = []
+            sync_today = dt.date.today()
             if auth_mode == "imap_email":
                 if progress_cb:
                     progress_cb({"stage": "Skanowanie IMAP", "done": 0, "total": 1, "unit": "skrzynek", "detail": f"Łączenie z {creds.get('imap_host')}…"})
@@ -3308,6 +3440,8 @@ class EReceiptSyncService:
                         if progress_cb:
                             progress_cb({"stage": "Pobieranie faktur myORLEN", "done": 0, "total": 1, "unit": "stron", "detail": "Łączenie z eBOK myORLEN…"})
                         include_fc = bool(creds.get("include_forecasts", True))
+                        auto_book_prepaid = bool(creds.get("auto_book_prepaid_forecasts", True))
+                        book_unpaid_fc = bool(creds.get("book_unpaid_forecasts", False))
                         agr_no = str(creds.get("agreement_number") or "").strip()
                         invs = list(
                             mcli.iter_invoices(
@@ -3315,7 +3449,7 @@ class EReceiptSyncService:
                                 agreement_number=agr_no,
                                 page_size=50,
                                 max_pages=min(eff_max_pages, 40),
-                                include_forecasts=include_fc,
+                                include_forecasts=(include_fc or auto_book_prepaid),
                                 progress_cb=progress_cb,
                             )
                         )
@@ -3353,24 +3487,29 @@ class EReceiptSyncService:
                                     existing_row = None
                             if existing_row is not None:
                                 # Keep billing-period attribution, issue_date, paid_date & utility_meta fresh on existing invoices!
+                                ex_meta = existing_row[2] if isinstance(existing_row[2], dict) else {}
                                 rec_meta = convert_myorlen_invoice(
                                     inv,
                                     linked_recurring=linked_rec_for_persist,
                                     paid_date=p_date,
                                     paid_date_source=p_src,
+                                    today=sync_today,
+                                    existing_meta=ex_meta,
                                 )
                                 if rec_meta is not None and len(existing_row) >= 3:
                                     ex_id = int(existing_row[0])
                                     ex_date = existing_row[1]
-                                    ex_meta = existing_row[2] if isinstance(existing_row[2], dict) else {}
                                     ex_l3 = existing_row[3] if len(existing_row) >= 4 else None
+                                    nm = rec_meta.utility_meta
                                     need_upd = (
                                         ex_date != rec_meta.purchase_date
                                         or not ex_meta
-                                        or ex_meta.get("paid_date") != rec_meta.utility_meta.get("paid_date")
-                                        or ex_meta.get("is_paid") != rec_meta.utility_meta.get("is_paid")
-                                        or ex_meta.get("issue_date") != rec_meta.utility_meta.get("issue_date")
-                                        or ex_meta.get("wear_m3") != rec_meta.utility_meta.get("wear_m3")
+                                        or ex_meta.get("paid_date") != nm.get("paid_date")
+                                        or ex_meta.get("is_paid") != nm.get("is_paid")
+                                        or ex_meta.get("prepaid_in_advance") != nm.get("prepaid_in_advance")
+                                        or ex_meta.get("paid_detected_date") != nm.get("paid_detected_date")
+                                        or ex_meta.get("issue_date") != nm.get("issue_date")
+                                        or ex_meta.get("wear_m3") != nm.get("wear_m3")
                                     )
                                     if need_upd:
                                         try:
@@ -3386,7 +3525,7 @@ class EReceiptSyncService:
                                                     """,
                                                     (
                                                         rec_meta.purchase_date,
-                                                        json.dumps(rec_meta.utility_meta, ensure_ascii=False),
+                                                        json.dumps(nm, ensure_ascii=False),
                                                         rec_meta.notes,
                                                         ex_id,
                                                     ),
@@ -3408,11 +3547,34 @@ class EReceiptSyncService:
                                                         (rec_meta.purchase_date, old_d_str, old_d_str, old_d_str, new_d_str, int(ex_l3)),
                                                     )
                                             myorlen_updated_meta += 1
+                                            if ex_meta.get("is_paid") is False and nm.get("is_paid") is True and nm.get("prepaid_in_advance"):
+                                                auto_booked_prepaid_count += 1
                                         except Exception as upd_exc:
                                             log.warning("Could not refresh myORLEN metadata for expense #%s: %s", ex_id, upd_exc)
                                 preflight_skipped += 1
                                 if progress_cb:
                                     progress_cb({"stage": "Przetwarzanie faktur myORLEN", "done": idx, "total": tot_m, "unit": "faktur", "detail": f"Faktura {idx}/{tot_m} już w bazie"})
+                                continue
+
+                            # Unpaid forecasts stay in the upcoming schedule (`pending_forecasts`) until paid (unless explicitly forced)
+                            if inv.is_forecast and not inv.is_paid:
+                                if not book_unpaid_fc:
+                                    if include_fc:
+                                        rec_pend = convert_myorlen_invoice(
+                                            inv,
+                                            linked_recurring=linked_rec_for_persist,
+                                            paid_date=p_date,
+                                            paid_date_source=p_src,
+                                            today=sync_today,
+                                        )
+                                        if rec_pend is not None:
+                                            pending_forecasts_list.append(_build_pending_forecast_entry(rec_pend, account_id=int(account_id)))
+                                    if progress_cb:
+                                        progress_cb({"stage": "Przetwarzanie faktur myORLEN", "done": idx, "total": tot_m, "unit": "faktur", "detail": f"Prognoza {idx}/{tot_m} oczekuje na płatność"})
+                                    continue
+
+                            # Paid forecasts (incl. paid-in-advance!) auto-book automatically when `auto_book_prepaid` or `include_fc` is on
+                            if inv.is_forecast and inv.is_paid and not (auto_book_prepaid or include_fc):
                                 continue
 
                             pdf_b = None
@@ -3424,11 +3586,25 @@ class EReceiptSyncService:
                                 pdf_bytes=pdf_b,
                                 paid_date=p_date,
                                 paid_date_source=p_src,
+                                today=sync_today,
                             )
-                            if rec is not None and (raw_days <= 0 or rec.purchase_date >= cutoff_date or (inv.issue_date and inv.issue_date >= cutoff_date)):
+                            is_prepaid_new = bool(rec is not None and rec.utility_meta.get("prepaid_in_advance"))
+                            if rec is not None and (
+                                is_prepaid_new
+                                or raw_days <= 0
+                                or rec.purchase_date >= cutoff_date
+                                or (inv.issue_date and inv.issue_date >= cutoff_date)
+                            ):
                                 receipts.append(rec)
+                                if is_prepaid_new:
+                                    auto_booked_prepaid_count += 1
                             if progress_cb:
                                 progress_cb({"stage": "Przetwarzanie faktur myORLEN", "done": idx, "total": tot_m, "unit": "faktur", "detail": f"Przetworzono {idx}/{tot_m} faktur myORLEN"})
+                        if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+                            try:
+                                self.pg.update_receipt_provider_account_tokens(int(account_id), {"pending_forecasts": pending_forecasts_list})
+                            except Exception:
+                                pass
                 except mc.MyOrlenAuthError as exc:
                     raise EReceiptAuthError(str(exc)) from exc
                 except mc.MyOrlenError as exc:
@@ -3475,17 +3651,21 @@ class EReceiptSyncService:
                         if progress_cb:
                             progress_cb({"stage": "Pobieranie faktur Mój TAURON", "done": 0, "total": 1, "unit": "stron", "detail": "Łączenie z Mój TAURON…"})
                         include_fc = bool(creds.get("include_forecasts", True))
+                        auto_book_prepaid = bool(creds.get("auto_book_prepaid_forecasts", True))
+                        book_unpaid_fc = bool(creds.get("book_unpaid_forecasts", False))
                         cli_no = str(creds.get("client_number") or "").strip()
                         # Fetch 6 months extra lookback when bounded so the prior half-year bundle's forecasts
                         # can reconcile the earliest settlement in the requested window!
                         fetch_from = (cutoff_date - dt.timedelta(days=190)) if raw_days > 0 else None
+                        # TAURON paginates at 5 docs/page; ensure at least 6 pages (30 docs) so auto-sync never truncates a bundle!
+                        tauron_max_pages = min(max(eff_max_pages, 6), 80)
                         invs = list(
                             tcli.iter_invoices(
                                 date_from=fetch_from,
                                 client_number=cli_no,
-                                include_forecasts=include_fc,
+                                include_forecasts=(include_fc or auto_book_prepaid),
                                 include_credit_notes=True,
-                                max_pages=min(eff_max_pages, 80),
+                                max_pages=tauron_max_pages,
                                 progress_cb=progress_cb,
                             )
                         )
@@ -3662,10 +3842,13 @@ class EReceiptSyncService:
                                 except Exception:
                                     existing_row = None
 
+                            ex_meta_for_conv = existing_row[4] if (existing_row is not None and isinstance(existing_row[4], dict)) else None
                             rec_new = convert_tauron_invoice(
                                 inv,
                                 linked_recurring=linked_rec_for_persist,
                                 pdf_bytes=pdf_b,
+                                today=sync_today,
+                                existing_meta=ex_meta_for_conv,
                             )
                             if rec_new is None:
                                 continue
@@ -3689,6 +3872,8 @@ class EReceiptSyncService:
                                     or ex_meta.get("period_end") != nm.get("period_end")
                                     or ex_meta.get("is_paid") != nm.get("is_paid")
                                     or ex_meta.get("is_forecast") != nm.get("is_forecast")
+                                    or ex_meta.get("prepaid_in_advance") != nm.get("prepaid_in_advance")
+                                    or ex_meta.get("paid_detected_date") != nm.get("paid_detected_date")
                                     or ex_meta.get("wear_kwh") != nm.get("wear_kwh")
                                     or ex_meta.get("settlement_actual_kwh") != nm.get("settlement_actual_kwh")
                                     or ex_meta.get("settlement_actual_cost_pln") != nm.get("settlement_actual_cost_pln")
@@ -3734,6 +3919,8 @@ class EReceiptSyncService:
                                                     (rec_new.purchase_date, old_d_str, old_d_str, old_d_str, new_d_str, int(ex_l3)),
                                                 )
                                         myorlen_updated_meta += 1
+                                        if ex_meta.get("is_paid") is False and nm.get("is_paid") is True and nm.get("prepaid_in_advance"):
+                                            auto_booked_prepaid_count += 1
                                     except Exception as upd_exc:
                                         log.warning("Could not refresh TAURON metadata for expense #%s: %s", ex_id, upd_exc)
                                 preflight_skipped += 1
@@ -3741,22 +3928,44 @@ class EReceiptSyncService:
                                     progress_cb({"stage": "Przetwarzanie faktur Mój TAURON", "done": idx, "total": tot_t, "unit": "faktur", "detail": f"Dokument {idx}/{tot_t} zaktualizowany / w bazie"})
                                 continue
 
-                            # Respect user's requested cutoff window (check cashflow, attributed period, and issue date)
+                            # Unpaid forecasts stay in the upcoming schedule (`pending_forecasts`) until paid (unless explicitly forced)
+                            if (inv.billing_role == "forecast" or inv.is_forecast) and not inv.is_paid:
+                                if not book_unpaid_fc:
+                                    if include_fc:
+                                        pending_forecasts_list.append(_build_pending_forecast_entry(rec_new, account_id=int(account_id)))
+                                    if progress_cb:
+                                        progress_cb({"stage": "Przetwarzanie faktur Mój TAURON", "done": idx, "total": tot_t, "unit": "faktur", "detail": f"Prognoza {idx}/{tot_t} oczekuje na płatność"})
+                                    continue
+
+                            # Paid forecasts (incl. paid-in-advance!) auto-book automatically when `auto_book_prepaid` or `include_fc` is on
+                            if (inv.billing_role == "forecast" or inv.is_forecast) and inv.is_paid and not (auto_book_prepaid or include_fc):
+                                continue
+
+                            is_prepaid_new = bool(rec_new.utility_meta.get("prepaid_in_advance"))
+                            # Respect user's requested cutoff window (always include paid-in-advance forecasts!)
                             in_window = (
-                                raw_days <= 0
+                                is_prepaid_new
+                                or raw_days <= 0
                                 or rec_new.purchase_date >= cutoff_date
                                 or (inv.issue_date and inv.issue_date >= cutoff_date)
                                 or (inv.period_end and inv.period_end >= cutoff_date)
                             )
                             if in_window:
                                 receipts.append(rec_new)
+                                if is_prepaid_new:
+                                    auto_booked_prepaid_count += 1
                             if progress_cb:
                                 progress_cb({"stage": "Przetwarzanie faktur Mój TAURON", "done": idx, "total": tot_t, "unit": "faktur", "detail": f"Przetworzono {idx}/{tot_t} dokumentów Mój TAURON"})
+                        if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+                            try:
+                                self.pg.update_receipt_provider_account_tokens(int(account_id), {"pending_forecasts": pending_forecasts_list})
+                            except Exception:
+                                pass
                         # For semi-annual TAURON billing where all current-cycle forecasts are paid, next due event is the next Jan/Jul settlement!
                         if tauron_has_semi_annual and myorlen_earliest_unpaid_due is None and tauron_latest_forecast_date is not None:
-                            if tauron_latest_forecast_date.month >= 11:
+                            if tauron_latest_forecast_date.month >= 7:
                                 myorlen_earliest_unpaid_due = dt.date(tauron_latest_forecast_date.year + 1, 1, 20)
-                            elif tauron_latest_forecast_date.month <= 6:
+                            else:
                                 myorlen_earliest_unpaid_due = dt.date(tauron_latest_forecast_date.year, 7, 20)
                 except tc.MojTauronAuthError as exc:
                     raise EReceiptAuthError(str(exc)) from exc
@@ -3877,6 +4086,11 @@ class EReceiptSyncService:
                 res["linked_to_recurring_count"] = myorlen_retro_linked
             if myorlen_updated_meta:
                 res["updated_existing"] = myorlen_updated_meta
+            if auto_booked_prepaid_count:
+                res["auto_booked_prepaid_count"] = auto_booked_prepaid_count
+            if provider in ("myorlen", "tauron"):
+                res["pending_forecasts_count"] = len(pending_forecasts_list)
+                res["pending_forecasts_total_pln"] = round(sum(float(p.get("amount") or 0.0) for p in pending_forecasts_list), 2)
             if linked_rec_for_persist is not None:
                 res["linked_recurring_id"] = int(linked_rec_for_persist["recurring_id"])
                 res["linked_recurring_title"] = str(linked_rec_for_persist.get("title") or "")
@@ -3988,6 +4202,8 @@ class EReceiptSyncService:
         results: list[dict[str, Any]] = []
         total_new = 0
         total_dup = 0
+        total_prepaid = 0
+        total_pending_fc = 0
         tot_acc = len(due)
         for idx, acc in enumerate(due, start=1):
             check_current_job_cancelled()
@@ -4008,6 +4224,8 @@ class EReceiptSyncService:
                 )
                 total_new += int(r.get("saved_new") or 0)
                 total_dup += int(r.get("skipped_duplicate") or 0)
+                total_prepaid += int(r.get("auto_booked_prepaid_count") or 0)
+                total_pending_fc += int(r.get("pending_forecasts_count") or 0)
                 results.append(r)
             except JobCancelledError:
                 raise
@@ -4032,6 +4250,8 @@ class EReceiptSyncService:
                             "synced_accounts": len(due),
                             "saved_new": total_new,
                             "skipped_duplicate": total_dup,
+                            "auto_booked_prepaid_count": total_prepaid,
+                            "pending_forecasts_count": total_pending_fc,
                             "finished_ts": time.time(),
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
                         },
@@ -4045,5 +4265,7 @@ class EReceiptSyncService:
             "synced_accounts": len(due),
             "saved_new": total_new,
             "skipped_duplicate": total_dup,
+            "auto_booked_prepaid_count": total_prepaid,
+            "pending_forecasts_count": total_pending_fc,
             "results": results,
         }

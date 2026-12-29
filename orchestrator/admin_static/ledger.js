@@ -2649,6 +2649,9 @@
     } else if (isForecastBill) {
       const fcIdx = um?.installment_index ? ` ${um.installment_index}${um?.installments_total ? `/${um.installments_total}` : ""}` : "";
       roleTag = ` <span class="pill pill-warn" style="font-size:10px;padding:1px 5px" title="Rata prognozowa przed kolejnym rozliczeniem półrocznym">🔮 Prognoza${esc(fcIdx)}</span>`;
+      if (um?.prepaid_in_advance) {
+        roleTag += ' <span class="pill pill-ok" style="font-size:10px;padding:1px 5px" title="Prognoza opłacona z góry i automatycznie zaksięgowana">⚡ Opłacona do przodu</span>';
+      }
     }
     let utilLineHtml = "";
     if (um && (um.period_start || um.issue_date || um.paid_date || um.wear_m3 || um.wear_kwh || um.settlement_actual_cost_pln != null)) {
@@ -2950,13 +2953,19 @@
               ? `<div class="muted-note" style="font-size:10.5px;margin-top:3px">🔮 Prognoza: <strong>${fmtPln(semiSched.current_forecasts.next_amount_pln, r.currency)}</strong></div>`
               : `<div class="muted-note" style="font-size:10.5px;margin-top:3px">⚖️ Rozl.: <strong>${esc(semiSched.next_settlement_label || "Sty / Lip")}</strong></div>`)
           : "";
+        const prepaidCnt = Number(r.prepaid_ahead_count || semiSched?.current_forecasts?.prepaid_ahead_count || 0);
+        const prepaidUntil = r.prepaid_until || semiSched?.current_forecasts?.prepaid_until || null;
+        const pendingFcs = Array.isArray(r.pending_forecasts) ? r.pending_forecasts : [];
+        const prepaidPill = prepaidCnt > 0
+          ? `<div class="mt-4"><span class="pill pill-ok" style="font-size:10px;padding:1px 5px" title="Prognozy opłacone z góry zostały automatycznie zaksięgowane">⚡ Opłacone do przodu (${prepaidCnt} ${prepaidCnt === 1 ? "rata" : (prepaidCnt <= 4 ? "raty" : "rat")}${prepaidUntil ? ` do ${esc(fmtDateOnly(prepaidUntil))}` : ""})</span></div>`
+          : "";
         const dueStatus = isOnce && !r.active && r.logged_count > 0
           ? '<div class="mt-4"><span class="pill pill-ok" style="font-size:10px;padding:1px 5px">✅ Opłacona</span></div>'
           : r.paid_this_month
-          ? '<div class="mt-4"><span class="pill pill-ok" style="font-size:10px;padding:1px 5px">✅ Opłacone w tym mies.</span></div>'
-          : isOverdue
+          ? `<div class="mt-4"><span class="pill pill-ok" style="font-size:10px;padding:1px 5px">✅ Opłacone w tym mies.</span></div>${prepaidPill}`
+          : prepaidPill || (isOverdue
           ? '<div class="mt-4"><span class="pill pill-warn" style="font-size:10px;padding:1px 5px">⚠️ Termin minął</span></div>'
-          : "";
+          : "");
         let amtCell = "";
         if (r.is_variable_amount) {
           if (semiSched) {
@@ -2999,15 +3008,18 @@
           : isOnce && r.logged_count > 0
           ? '<span class="pill pill-blue">Zrealizowana</span>'
           : '<span class="pill pill-muted">Wstrzymana</span>';
+        const pendingMiniHtml = pendingFcs.length
+          ? `<div class="mt-4" style="display:flex;flex-direction:column;gap:3px">${pendingFcs.slice(0, 3).map((pf) => `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11px"><span class="pill pill-warn" style="font-size:10px;padding:1px 5px">⏳ ${esc(pf.due_date ? fmtDateOnly(pf.due_date) : "prognoza")}: <strong>${fmtPln(pf.amount, pf.currency || r.currency)}</strong></span><button type="button" class="btn btn-secondary btn-xs" style="padding:1px 6px;font-size:10px" data-book-pending-fc="${esc(pf.external_key || "")}" data-book-pending-acc="${Number(pf.account_id || 0)}" data-book-pending-doc="${esc(pf.document_number || "")}" title="Zaksięguj tę prognozę ręcznie jako opłaconą (opłacone w portalu księgują się automatycznie)">💸 Zaksięguj</button></div>`).join("")}${pendingFcs.length > 3 ? `<div class="muted-note" style="font-size:10.5px">+${pendingFcs.length - 3} kolejnych oczekujących prognoz…</div>` : ""}</div>`
+          : "";
         const schedCellHtml = semiSched
-          ? `<span class="rec-semi-badge" title="Rozliczenie rzeczywiste 2× w roku (Styczeń i Lipiec) + miesięczne prognozy na 6 miesięcy">⚡ Rozl. 2×/rok (Sty / Lip) + prognozy 6m</span>
+          ? `<span class="rec-semi-badge" title="Rozliczenie rzeczywiste 2× w roku (Styczeń i Lipiec) + miesięczne prognozy na 6 miesięcy; opłacone do przodu prognozy księgowane automatycznie">⚡ Rozl. 2×/rok (Sty / Lip) + prognozy 6m</span>
              <div class="muted-note" style="font-size:11px;margin-top:3px">
-               ${semiSched.current_forecasts ? `🔮 Prognozy: <strong>${semiSched.current_forecasts.paid_count}/${semiSched.current_forecasts.installments_count}</strong> opł.` : "⚖️ Cykl półroczny"}
+               ${semiSched.current_forecasts ? `🔮 Prognozy: <strong>${semiSched.current_forecasts.paid_count}/${semiSched.current_forecasts.installments_count}</strong> opł.${semiSched.current_forecasts.prepaid_ahead_count > 0 ? ` (⚡ ${semiSched.current_forecasts.prepaid_ahead_count} do przodu)` : ""}` : "⚖️ Cykl półroczny"}
                ${semiSched.meters_count > 1 ? ` • ${semiSched.meters_count} liczniki` : ""}
                ${semiSched.next_settlement_label ? ` • Nast.: <strong>${esc(semiSched.next_settlement_label)}</strong>` : ""}
-             </div>`
+             </div>${pendingMiniHtml}`
           : `<span class="pill ${isOnce ? "pill-blue" : "pill-purple"}">${esc(cadLbl)}${esc(domLbl)}</span>
-             <div class="muted-note" style="font-size:11px">${r.auto_log ? "⚙️ Auto-księgowanie" : "🔔 Przypomnienie / ręczne"} • -${r.remind_days_before}d</div>`;
+             <div class="muted-note" style="font-size:11px">${r.auto_log ? "⚙️ Auto-księgowanie" : "🔔 Przypomnienie / ręczne"} • -${r.remind_days_before}d</div>${pendingMiniHtml}`;
         return `<tr data-rec-id="${r.recurring_id}" style="${r.active ? "" : "opacity:.58"}">
           <td style="white-space:nowrap" data-sort-value="${esc(r.next_due_date || "")}"><strong>${esc(fmtDateOnly(r.next_due_date))}</strong>${dueExtra}${dueStatus}</td>
           <td>
@@ -3392,23 +3404,31 @@
           : "";
 
         if (s.status === "in_progress") {
-          const paidStr = `${s.forecasts_paid_count ?? 0} / ${s.forecasts_count ?? 0} opł.`;
+          const preCnt = Number(s.forecasts_prepaid_count || 0);
+          const paidStr = `${s.forecasts_paid_count ?? 0} / ${s.forecasts_count ?? 0} opł.${preCnt > 0 ? ` • ⚡ ${preCnt} do przodu` : ""}`;
+          const nextBookBtn = s.next_unpaid_account_id && s.next_unpaid_external_key
+            ? ` <button type="button" class="btn btn-secondary btn-xs" style="padding:1px 6px;font-size:10.5px;margin-left:6px" data-book-pending-fc="${esc(s.next_unpaid_external_key)}" data-book-pending-acc="${Number(s.next_unpaid_account_id)}" title="Zaksięguj tę prognozę ręcznie jako opłaconą">💸 Zaksięguj</button>`
+            : "";
           const footTxt = s.next_unpaid_due_date
-            ? `⏳ Najbliższa prognoza: <strong>${fmtPln(s.next_unpaid_amount_pln)}</strong> do ${esc(fmtDateOnly(s.next_unpaid_due_date))}`
-            : `✅ Wszystkie prognozy okresu opłacone — czekamy na rozliczenie (${esc(s.expected_settlement_label || "Sty / Lip")})`;
+            ? `⏳ Najbliższa nieopłacona prognoza: <strong>${fmtPln(s.next_unpaid_amount_pln)}</strong> do ${esc(fmtDateOnly(s.next_unpaid_due_date))}${nextBookBtn}`
+            : `✅ Wszystkie prognozy okresu opłacone${preCnt > 0 ? " (auto-zaksięgowane do przodu)" : ""} — czekamy na rozliczenie (${esc(s.expected_settlement_label || "Sty / Lip")})`;
+          const splitBookedSub = (s.forecasts_unpaid_count > 0 && s.forecasts_booked_pln != null)
+            ? `<span class="muted-note" style="font-size:11px">✅ zaksięg.: ${fmtPln(s.forecasts_booked_pln)} • ⏳ do zapł.: ${fmtPln(s.forecasts_pending_pln || 0)}</span>`
+            : "";
           return `<div class="util-settle-card is-open">
             <div class="util-settle-head">
               <div>
                 <div class="util-settle-title">⏳ Bieżące półrocze (prognozy) ${meterTag}</div>
                 <div class="muted-note" style="font-size:11.5px">📅 ${esc(spanTxt)}</div>
               </div>
-              <span class="pill pill-warn" style="font-size:11px">W trakcie (${esc(paidStr)})</span>
+              <span class="pill ${s.forecasts_unpaid_count === 0 ? "pill-ok" : "pill-warn"}" style="font-size:11px">${s.forecasts_unpaid_count === 0 ? "✅ " : ""}W trakcie (${esc(paidStr)})</span>
             </div>
             <div class="util-settle-stats">
               <div class="util-settle-stat">
                 <span class="util-settle-lbl">🔮 Suma prognoz (${s.forecasts_count || 0} rat)</span>
                 <strong>${fmtPln(s.forecasts_total_pln || 0)}</strong>
                 ${s.forecasts_total_kwh != null ? `<span class="muted-note" style="font-size:11px">${_fmtUtilNum(s.forecasts_total_kwh, 0)} kWh${s.unit_price_pln_kwh ? ` • ${_fmtUtilNum(s.unit_price_pln_kwh, 2)} zł/kWh` : ""}</span>` : ""}
+                ${splitBookedSub}
               </div>
               <div class="util-settle-stat">
                 <span class="util-settle-lbl">⚖️ Kolejne rozliczenie</span>
@@ -3840,10 +3860,15 @@
         }
         const reconciledNote = r.reconciled_by_settlement
           ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px" title="Ta prognoza została już rozliczona w późniejszej fakturze półrocznej i nie jest liczona podwójnie na wykresie">✓ ujęta w rozliczeniu 6m</div>`
+          : (r.is_pending_unbooked
+              ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px">⏳ niezaksięgowana — zaksięguje się automatycznie po opłaceniu</div>`
+              : "");
+        const prepaidBadge = r.prepaid_in_advance
+          ? ' <span class="pill pill-ok" style="font-size:10px;padding:1px 5px" title="Prognoza opłacona z góry i automatycznie zaksięgowana">⚡ Do przodu</span>'
           : "";
         const paidHtml = r.is_paid
-          ? `<span class="pill pill-ok" style="font-size:11px">✅ ${r.paid_date ? esc(fmtDateOnly(r.paid_date)) : (isOverpay ? "Rozliczona" : "Opłacona")}</span>${r.due_date ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px">termin: ${esc(fmtDateOnly(r.due_date))}</div>` : ""}`
-          : `<span class="pill pill-warn" style="font-size:11px">⏳ Do zapłaty</span>${r.due_date ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px">termin: ${esc(fmtDateOnly(r.due_date))}</div>` : ""}`;
+          ? `<span class="pill pill-ok" style="font-size:11px">✅ ${r.paid_date ? esc(fmtDateOnly(r.paid_date)) : (isOverpay ? "Rozliczona" : (r.prepaid_in_advance ? "Opłacona do przodu" : "Opłacona"))}</span>${r.due_date ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px">termin: ${esc(fmtDateOnly(r.due_date))}</div>` : ""}`
+          : `<span class="pill pill-warn" style="font-size:11px">⏳ ${r.is_pending_unbooked ? "Oczekuje" : "Do zapłaty"}</span>${r.due_date ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px">termin: ${esc(fmtDateOnly(r.due_date))}</div>` : ""}`;
         let wearHtml = `<span class="muted-note">—</span>`;
         if (isSemiSettle && r.settlement_actual_kwh != null) {
           const dltKwh = r.wear_kwh != null && Math.abs(Number(r.wear_kwh) - Number(r.settlement_actual_kwh)) > 0.5
@@ -3867,17 +3892,20 @@
           priceSub = `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.unit_price_pln_kwh, 2)} zł/kWh</div>`;
         }
         const priceHtml = `${mainAmtHtml}${priceSub}`;
-        const pdfBtn = r.receipt_asset_uri
+        const pdfBtn = r.receipt_asset_uri && r.expense_id
           ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${r.expense_id}" data-preview-box="#util-receipt-preview" title="Podgląd oryginału PDF/JSON faktury">📄</button>`
           : "";
-        return `<tr style="${r.reconciled_by_settlement ? "opacity:.74" : ""}">
+        const actionBtns = r.is_pending_unbooked
+          ? `<button type="button" class="btn btn-primary btn-xs" data-book-pending-fc="${esc(r.external_key || "")}" data-book-pending-acc="${Number(r.account_id || 0)}" data-book-pending-doc="${esc(r.document_number || "")}" title="Zaksięguj tę prognozę jako opłaconą (opłacone w portalu księgują się automatycznie)">💸 Zaksięguj</button>`
+          : `${pdfBtn}<button type="button" class="btn btn-secondary btn-sm" data-exp-edit="${r.expense_id}" title="Edytuj wydatek / fakturę">✏️</button>`;
+        return `<tr style="${r.reconciled_by_settlement ? "opacity:.74" : (r.is_pending_unbooked ? "opacity:.86" : "")}">
           <td style="white-space:nowrap">
             <div><span class="pill pill-purple" style="font-size:11px">${esc(r.attributed_month || "—")}</span></div>
             <div class="muted-note" style="font-size:11px;margin-top:2px">${esc(perTxt)}</div>
           </td>
           <td>
             <div style="font-weight:600">${esc(r.document_number || r.title)}</div>
-            <div class="mt-2"><span class="pill ${typeCls}" style="font-size:10.5px">${esc(roleLbl)}</span>${r.agreement_number ? ` <span class="muted-note" style="font-size:10.5px">${esc(r.agreement_number)}</span>` : ""}</div>
+            <div class="mt-2"><span class="pill ${typeCls}" style="font-size:10.5px">${esc(roleLbl)}</span>${prepaidBadge}${r.agreement_number ? ` <span class="muted-note" style="font-size:10.5px">${esc(r.agreement_number)}</span>` : ""}</div>
             ${reconciledNote}
           </td>
           <td style="white-space:nowrap">${r.issue_date ? esc(fmtDateOnly(r.issue_date)) : '<span class="muted-note">—</span>'}</td>
@@ -3886,8 +3914,7 @@
           <td style="white-space:nowrap">${priceHtml}</td>
           <td style="white-space:nowrap">
             <div class="btn-row" style="gap:4px">
-              ${pdfBtn}
-              <button type="button" class="btn btn-secondary btn-sm" data-exp-edit="${r.expense_id}" title="Edytuj wydatek / fakturę">✏️</button>
+              ${actionBtns}
             </div>
           </td>
         </tr>`;
@@ -5213,8 +5240,12 @@
           body: JSON.stringify({ force: true, days: 0, account_ids: ids }),
         });
         const upd = (r.results || []).reduce((s, x) => s + Number(x.updated_existing || 0), 0);
+        const preN = Number(r.auto_booked_prepaid_count || 0);
+        const pendN = Number(r.pending_forecasts_count || 0);
         const ico = ut === "electricity" ? "⚡" : (ut === "gas" ? "🔥" : "🔄");
-        showToast(`${ico} Zsynchronizowano ${provName}: nowe ${r.saved_new || 0}${upd ? `, zaktualizowano metadane ${upd}` : ""}`);
+        const preBit = preN ? `, auto-zaksięgowano prognoz do przodu: ${preN}` : "";
+        const pendBit = pendN ? `, oczekujących prognoz: ${pendN}` : "";
+        showToast(`${ico} Zsynchronizowano ${provName}: nowe ${r.saved_new || 0}${preBit}${upd ? `, zaktualizowano ${upd}` : ""}${pendBit}`);
         await Promise.all([loadUtilitiesPanel(), loadExpensesTab()]);
       } catch (err) {
         showToast(err.message || `Nie udało się zsynchronizować ${provName}`, true);
@@ -6176,6 +6207,29 @@
         return;
       }
 
+      // 1-click manual booking for a pending unpaid utility forecast (idempotent with future portal sync)
+      const bookPending = t.closest("[data-book-pending-fc]");
+      if (bookPending) {
+        const extKey = String(bookPending.dataset.bookPendingFc || "").trim();
+        const accId = Number(bookPending.dataset.bookPendingAcc || 0);
+        const docNum = String(bookPending.dataset.bookPendingDoc || "").trim();
+        if (!accId || (!extKey && !docNum)) return;
+        bookPending.disabled = true;
+        try {
+          const r = await apiJson("/api/expenses/utilities/book-forecast", {
+            method: "POST",
+            body: JSON.stringify({ account_id: accId, external_key: extKey, document_number: docNum }),
+          });
+          showToast(r.prepaid_in_advance ? "⚡ Zaksięgowano prognozę (opłacona do przodu)" : "✅ Zaksięgowano prognozę jako opłaconą");
+          await Promise.all([loadExpensesTab(), loadUtilitiesPanel(), loadEReceiptsPanel()]);
+        } catch (err) {
+          showToast(err.message || "Nie udało się zaksięgować prognozy", true);
+        } finally {
+          bookPending.disabled = false;
+        }
+        return;
+      }
+
       // E-Paragony account card actions
       const erSync = t.closest("[data-er-sync]");
       if (erSync) {
@@ -6196,8 +6250,10 @@
             if (box) box.innerHTML = `<div class="alert alert-warn">⏳ ${esc(r.error || "Synchronizacja już trwa")}</div>`;
           } else {
             const spanNote = r.oldest_new_date ? ` • nowe od ${esc(r.oldest_new_date)}` : "";
-            showToast(`✅ Zsynchronizowano: nowych ${r.saved_new || 0}, duplikatów ${r.skipped_duplicate || 0}`);
-            if (box) box.innerHTML = `<div class="alert alert-ok">✅ <strong>${esc(r.label || "Konto")}</strong> (${esc(rangeLbl)}): nowych e-paragonów <strong>${r.saved_new || 0}</strong>, pominiętych duplikatów: <strong>${r.skipped_duplicate || 0}</strong>${spanNote}.</div>`;
+            const preNote = r.auto_booked_prepaid_count ? ` • ⚡ auto-zaksięgowano opłaconych do przodu prognoz: <strong>${r.auto_booked_prepaid_count}</strong>` : "";
+            const pendNote = r.pending_forecasts_count ? ` • ⏳ oczekujących prognoz: <strong>${r.pending_forecasts_count}</strong>` : "";
+            showToast(`✅ Zsynchronizowano: nowych ${r.saved_new || 0}${r.auto_booked_prepaid_count ? ` (⚡ ${r.auto_booked_prepaid_count} do przodu)` : ""}, duplikatów ${r.skipped_duplicate || 0}`);
+            if (box) box.innerHTML = `<div class="alert alert-ok">✅ <strong>${esc(r.label || "Konto")}</strong> (${esc(rangeLbl)}): nowych dokumentów <strong>${r.saved_new || 0}</strong>, pominiętych duplikatów: <strong>${r.skipped_duplicate || 0}</strong>${preNote}${pendNote}${spanNote}.</div>`;
           }
           await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
         } catch (err) {
@@ -6354,13 +6410,16 @@
             ? `<div class="mt-4" style="font-size:12px">${r.results.map((x) => {
                 if (x.ok === false) return `<div>❌ <strong>${esc(x.label || `#${x.account_id}`)}</strong>: ${esc(x.error || "błąd")}</div>`;
                 const span = x.oldest_new_date ? ` (nowe od ${esc(x.oldest_new_date)})` : "";
-                return `<div>✅ <strong>${esc(x.label || `#${x.account_id}`)}</strong>: nowych <strong>${x.saved_new || 0}</strong>, duplikatów ${x.skipped_duplicate || 0}${span}</div>`;
+                const preB = x.auto_booked_prepaid_count ? ` • ⚡ prognozy do przodu: <strong>${x.auto_booked_prepaid_count}</strong>` : "";
+                const pendB = x.pending_forecasts_count ? ` • ⏳ oczekujących prognoz: ${x.pending_forecasts_count}` : "";
+                return `<div>✅ <strong>${esc(x.label || `#${x.account_id}`)}</strong>: nowych <strong>${x.saved_new || 0}</strong>, duplikatów ${x.skipped_duplicate || 0}${preB}${pendB}${span}</div>`;
               }).join("")}</div>`
             : "";
+          const preSummary = r.auto_booked_prepaid_count ? ` • ⚡ auto-zaksięgowano opłaconych do przodu prognoz: <strong>${r.auto_booked_prepaid_count}</strong>` : "";
           if (box) {
-            box.innerHTML = `<div class="alert alert-ok">✅ Backfill zakończony (${esc(rangeLbl)}) — kont: <strong>${r.synced_accounts || 0}</strong> • nowych e-paragonów: <strong>${r.saved_new || 0}</strong> • duplikatów: <strong>${r.skipped_duplicate || 0}</strong>.${perAccHtml}</div>`;
+            box.innerHTML = `<div class="alert alert-ok">✅ Backfill zakończony (${esc(rangeLbl)}) — kont: <strong>${r.synced_accounts || 0}</strong> • nowych dokumentów: <strong>${r.saved_new || 0}</strong> • duplikatów: <strong>${r.skipped_duplicate || 0}</strong>${preSummary}.${perAccHtml}</div>`;
           }
-          showToast(`✅ Pobrano ${r.saved_new || 0} nowych e-paragonów (${r.synced_accounts || 0} kont)`);
+          showToast(`✅ Pobrano ${r.saved_new || 0} nowych dokumentów${r.auto_booked_prepaid_count ? ` (⚡ ${r.auto_booked_prepaid_count} do przodu)` : ""} (${r.synced_accounts || 0} kont)`);
         }
         await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
       } catch (err) {
@@ -6517,6 +6576,7 @@
         linked_recurring_id: $("#er-myorlen-linked-rec")?.value ? Number($("#er-myorlen-linked-rec").value) : null,
         agreement_number: ($("#er-myorlen-agreement")?.value || "").trim(),
         include_forecasts: !!$("#er-myorlen-forecasts")?.checked,
+        auto_book_prepaid_forecasts: $("#er-myorlen-auto-prepaid") ? !!$("#er-myorlen-auto-prepaid").checked : true,
         api_base_url: ($("#er-myorlen-base")?.value || "").trim(),
         sync_now: true,
       };
@@ -6553,8 +6613,9 @@
         }
         $("#er-myorlen-mfa-box")?.classList.add("hidden");
         const lnkNote = r.sync?.linked_recurring_title ? ` Powiązano z opłatą „${r.sync.linked_recurring_title}”.` : "";
+        const preNote = r.sync?.auto_booked_prepaid_count ? ` Auto-zaksięgowano opłaconych do przodu prognoz: ${r.sync.auto_booked_prepaid_count}.` : "";
         const syncNote = r.sync?.ok
-          ? ` Pobrano ${r.sync.saved_new || 0} nowych faktur (duplikatów: ${r.sync.skipped_duplicate || 0}).${lnkNote}`
+          ? ` Pobrano ${r.sync.saved_new || 0} nowych faktur (duplikatów: ${r.sync.skipped_duplicate || 0}).${preNote}${lnkNote}`
           : (r.sync?.error ? ` Uwaga przy pierwszym syncu: ${r.sync.error}` : "");
         const okHtml = `<div class="alert alert-ok">✅ Połączono konto eBOK myORLEN <strong>${esc(r.account?.label || "")}</strong>!${esc(syncNote)}</div>`;
         if (st) st.innerHTML = okHtml;
@@ -6587,6 +6648,7 @@
         ppe_number: ($("#er-tauron-ppe")?.value || "").trim(),
         client_number: ($("#er-tauron-client")?.value || "").trim(),
         include_forecasts: !!$("#er-tauron-forecasts")?.checked,
+        auto_book_prepaid_forecasts: $("#er-tauron-auto-prepaid") ? !!$("#er-tauron-auto-prepaid").checked : true,
         api_base_url: ($("#er-tauron-base")?.value || "").trim(),
         sync_now: true,
       };
@@ -6622,8 +6684,9 @@
         }
         $("#er-tauron-mfa-box")?.classList.add("hidden");
         const lnkNote = r.sync?.linked_recurring_title ? ` Powiązano z opłatą „${r.sync.linked_recurring_title}”.` : "";
+        const preNote = r.sync?.auto_booked_prepaid_count ? ` Auto-zaksięgowano opłaconych do przodu prognoz: ${r.sync.auto_booked_prepaid_count}.` : "";
         const syncNote = r.sync?.ok
-          ? ` Pobrano ${r.sync.saved_new || 0} nowych faktur (duplikatów: ${r.sync.skipped_duplicate || 0}).${lnkNote}`
+          ? ` Pobrano ${r.sync.saved_new || 0} nowych faktur (duplikatów: ${r.sync.skipped_duplicate || 0}).${preNote}${lnkNote}`
           : (r.sync?.error ? ` Uwaga przy pierwszym syncu: ${r.sync.error}` : "");
         const okHtml = `<div class="alert alert-ok">✅ Połączono konto Mój TAURON <strong>${esc(r.account?.label || "")}</strong>!${esc(syncNote)}</div>`;
         if (st) st.innerHTML = okHtml;
@@ -6672,6 +6735,7 @@
         if (mag) payload.agreement_number = mag;
         payload.login_mode = $("#er-myorlen-login-mode")?.value || "auto";
         payload.include_forecasts = !!$("#er-myorlen-forecasts")?.checked;
+        payload.auto_book_prepaid_forecasts = $("#er-myorlen-auto-prepaid") ? !!$("#er-myorlen-auto-prepaid").checked : true;
       } else if (mode === "credentials" && prov === "tauron") {
         const tu = ($("#er-tauron-user")?.value || "").trim();
         const tp = $("#er-tauron-pass")?.value || "";
@@ -6686,6 +6750,7 @@
         if (tppe) payload.ppe_number = tppe;
         if (tcli) payload.client_number = tcli;
         payload.include_forecasts = !!$("#er-tauron-forecasts")?.checked;
+        payload.auto_book_prepaid_forecasts = $("#er-tauron-auto-prepaid") ? !!$("#er-tauron-auto-prepaid").checked : true;
       } else if (mode === "credentials") {
         const ru = ($("#er-rossmann-user")?.value || "").trim();
         const rp = $("#er-rossmann-pass")?.value || "";
@@ -6870,6 +6935,9 @@
           : (a.provider === "tauron"
               ? `<span class="pill pill-warn" title="Powiązanie faktur za prąd z Opłatami zmiennymi">🔗 ${cm.linked_recurring_id ? `Opłata #${cm.linked_recurring_id}` : "Auto-link: Prąd"}</span>`
               : "");
+        const utilForecastPills = (a.provider === "myorlen" || a.provider === "tauron")
+          ? `${cm.auto_book_prepaid_forecasts !== false ? '<span class="pill pill-ok" title="Opłacone do przodu prognozy są automatycznie księgowane w Zaksięgowanych opłatach">⚡ Auto-prognozy</span>' : ""}${cm.pending_forecasts_count > 0 ? `<span class="pill pill-warn" title="Nieopłacone prognozy w harmonogramie (zaksięgują się automatycznie po opłaceniu)">⏳ ${cm.pending_forecasts_count} do zapł. (${fmtPln(cm.pending_forecasts_total_pln || 0)})</span>` : ""}`
+          : "";
         return `<div class="subcard er-acc-card uni-card-item" style="display:flex;flex-direction:column;gap:6px;${isChecked ? "border-color:rgba(56,189,248,0.65)" : ""}">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
             <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;flex:1;min-width:0">
@@ -6888,6 +6956,7 @@
             <span class="pill pill-muted">⏱ co ${a.auto_sync_interval_minutes || 60} min${a.enabled ? "" : " (WYŁ.)"}</span>
             <span class="pill pill-muted">🧾 ${a.receipts_synced_count || 0} pobranych</span>
             ${linkedBillPill}
+            ${utilForecastPills}
           </div>
           ${a.last_sync_at ? `<div class="muted-note" style="font-size:11px">Ostatni sync: ${esc(fmtTime(a.last_sync_at))}</div>` : ""}
           ${a.last_error ? `<div class="alert alert-warn" style="padding:5px 8px;font-size:11.5px;margin:0">⚠️ ${esc(a.last_error)}</div>` : ""}
@@ -7024,8 +7093,10 @@
     });
     if ($("#er-myorlen-linked-rec")) $("#er-myorlen-linked-rec").value = "";
     if ($("#er-myorlen-forecasts")) $("#er-myorlen-forecasts").checked = true;
+    if ($("#er-myorlen-auto-prepaid")) $("#er-myorlen-auto-prepaid").checked = true;
     if ($("#er-tauron-linked-rec")) $("#er-tauron-linked-rec").value = "";
     if ($("#er-tauron-forecasts")) $("#er-tauron-forecasts").checked = true;
+    if ($("#er-tauron-auto-prepaid")) $("#er-tauron-auto-prepaid").checked = true;
     syncEReceiptModeVisibility();
     if (returnToList && typeof window.switchTab === "function") {
       window.switchTab("accounts", "list");
@@ -7059,6 +7130,7 @@
     if ($("#er-myorlen-agreement")) $("#er-myorlen-agreement").value = cm.agreement_number || "";
     if ($("#er-myorlen-linked-rec")) $("#er-myorlen-linked-rec").value = cm.linked_recurring_id ? String(cm.linked_recurring_id) : "";
     if ($("#er-myorlen-forecasts")) $("#er-myorlen-forecasts").checked = cm.include_forecasts !== false;
+    if ($("#er-myorlen-auto-prepaid")) $("#er-myorlen-auto-prepaid").checked = cm.auto_book_prepaid_forecasts !== false;
     $("#er-myorlen-mfa-box")?.classList.add("hidden");
     if ($("#er-tauron-user")) $("#er-tauron-user").value = cm.username || "";
     if ($("#er-tauron-pass")) $("#er-tauron-pass").value = "";
@@ -7067,6 +7139,7 @@
     if ($("#er-tauron-client")) $("#er-tauron-client").value = cm.client_number || "";
     if ($("#er-tauron-linked-rec")) $("#er-tauron-linked-rec").value = cm.linked_recurring_id ? String(cm.linked_recurring_id) : "";
     if ($("#er-tauron-forecasts")) $("#er-tauron-forecasts").checked = cm.include_forecasts !== false;
+    if ($("#er-tauron-auto-prepaid")) $("#er-tauron-auto-prepaid").checked = cm.auto_book_prepaid_forecasts !== false;
     $("#er-tauron-mfa-box")?.classList.add("hidden");
     if ($("#er-api-base")) $("#er-api-base").value = cm.api_base_url || "";
     if ($("#er-receipts-ep")) $("#er-receipts-ep").value = cm.receipts_endpoint || "";

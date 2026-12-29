@@ -1828,14 +1828,42 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         elec_rid = int(elec_rule["recurring_id"])
         self.assertEqual(pg.expenses[0]["recurring_id"], elec_rid)
 
-        # 5. Next sync adds unpaid forecast linked to elec_rid and updates next_due_date -> 2027-01-12!
+        # 5. Next sync sees UNPAID future forecast -> NOT prematurely booked into expenses, stored in pending_forecasts, updates next_due_date -> 2027-01-12!
         with patch.object(tc.MojTauronClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeTauronClient([inv_paid, inv_unpaid], on_session_update=kw.get("on_session_update"))):
             r2 = svc.sync_account(aid, days=365)
         self.assertTrue(r2["ok"])
-        self.assertEqual(r2["saved_new"], 1)
+        self.assertEqual(r2["saved_new"], 0)
         self.assertEqual(r2["skipped_exact"], 1)
-        self.assertEqual(pg.expenses[1]["recurring_id"], elec_rid)
+        self.assertEqual(r2["pending_forecasts_count"], 1)
+        self.assertEqual(len(pg.expenses), 1)
         self.assertEqual(pg.recurring[0]["next_due_date"], dt.date(2027, 1, 12))
+
+        # 6. Once user pays the future forecast in advance (`Status: Opłacona`), next sync AUTOMATICALLY books it into expenses!
+        inv_prepaid_now = tc.MojTauronInvoice.from_api(
+            {
+                "DocNumber": "T-2026-12",
+                "DocSignature": "FP/2026/12/T2",
+                "DocType": "Faktura prognozowa",
+                "CustomerNumber": "88001234",
+                "IssueDate": "2026-12-20T00:00:00",
+                "PaymentDate": "2027-01-12T00:00:00",
+                "PeriodFrom": "2026-12-01",
+                "PeriodTo": "2026-12-31",
+                "AmountGross": "400,00",
+                "Status": "Opłacona",
+            }
+        )
+        with patch.object(tc.MojTauronClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeTauronClient([inv_paid, inv_prepaid_now], on_session_update=kw.get("on_session_update"))):
+            r3 = svc.sync_account(aid, days=365)
+        self.assertTrue(r3["ok"])
+        self.assertEqual(r3["saved_new"], 1)
+        self.assertEqual(r3["auto_booked_prepaid_count"], 1)
+        self.assertEqual(r3["pending_forecasts_count"], 0)
+        self.assertEqual(len(pg.expenses), 2)
+        self.assertEqual(pg.expenses[1]["recurring_id"], elec_rid)
+        self.assertTrue(pg.expenses[1]["utility_meta"]["is_paid"])
+        self.assertTrue(pg.expenses[1]["utility_meta"]["prepaid_in_advance"])
+        self.assertTrue(pg.expenses[1]["utility_meta"]["auto_booked"])
 
     def test_tauron_semi_annual_reconciliation_zero_double_counting_overpayment_and_recurring_schedule(self) -> None:
         """TAURON Jan/Jul settlements + 6m forecasts: 1 PDF/bundle, negative nadpłata, zero-net cleanup, no double-counting."""
@@ -2076,6 +2104,284 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         self.assertIsNotNone(us["current_forecasts"])
         self.assertEqual(us["current_forecasts"]["installments_count"], 5)
         self.assertEqual(us["current_forecasts"]["paid_count"], 5)
+
+    def test_prepaid_in_advance_forecasts_auto_booked_and_unpaid_pending_schedule(self) -> None:
+        """Paid-in-advance future forecasts auto-book immediately; unpaid ones stay in pending schedule until paid (TAURON + myORLEN)."""
+        import mojtauron_client as tc
+        import myorlen_client as mc
+        from orchestrator.household_ledger import ExpenseManager
+
+        pg = _FakePg()
+        assets = _FakeAssetStore()
+        emgr = ExpenseManager(pg)
+        svc = EReceiptSyncService(pg=pg, asset_store=assets)
+
+        elec_rule = emgr.add_recurring(
+            title="Prąd",
+            amount=None,
+            merchant="TAURON",
+            category="dom i rachunki",
+            paid_by="przemek",
+            beneficiary="dom",
+            cadence="monthly",
+            next_due_date="2027-01-20",
+        )
+        elec_rid = int(elec_rule["recurring_id"])
+
+        acc = pg.upsert_receipt_provider_account(
+            provider="tauron",
+            label="Mój TAURON (Prąd)",
+            owner_id="przemek",
+            default_scope="HOUSEHOLD",
+            default_beneficiary="dom",
+            auth_mode="credentials",
+            credentials={
+                "cookies": [{"name": "KEYCLOAK_IDENTITY", "value": "kc1", "domain": "logowanie.tauron.pl"}],
+                "linked_recurring_id": elec_rid,
+                "include_forecasts": True,
+                "auto_book_prepaid_forecasts": True,
+            },
+            status="connected",
+        )
+        aid = int(acc["account_id"])
+
+        def _mk(doc_id: str, sig: str, due: str, amt: str, kwh: str, status: str) -> Any:
+            return tc.MojTauronInvoice.from_api(
+                {
+                    "DocNumber": doc_id,
+                    "DocSignature": sig,
+                    "DocType": "FV",
+                    "CustomerNumber": "42214823",
+                    "IssueDate": "2027-01-20T00:00:00",
+                    "PaymentDate": f"{due}T00:00:00",
+                    "AmountGross": amt,
+                    "ConsumeEnergy": kwh,
+                    "Status": status,
+                }
+            )
+
+        # 1. H1 2027 bundle: /1, /2, /3 are PAID IN ADVANCE (Opłacona), /4 and /5 are UNPAID (Nieopłacona / Do zapłaty)
+        invs_wave1 = [
+            _mk("FC-1", "E/TM2/UG214823/0001/27/1", "2027-02-11", "520,00", "480", "Opłacona"),
+            _mk("FC-2", "E/TM2/UG214823/0001/27/2", "2027-03-11", "360,00", "320", "Opłacona"),
+            _mk("FC-3", "E/TM2/UG214823/0001/27/3", "2027-04-13", "350,00", "310", "Opłacona"),
+            _mk("FC-4", "E/TM2/UG214823/0001/27/4", "2027-05-11", "360,00", "320", "Nieopłacona"),
+            _mk("FC-5", "E/TM2/UG214823/0001/27/5", "2027-06-11", "350,00", "310", "Do zapłaty"),
+        ]
+
+        class _FakeTauron:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+            def iter_invoices(self, **kw):
+                yield from self._rows
+
+            def download_invoice_pdf(self, inv):
+                return None
+
+            def get_energy_consumption(self, **kw):
+                return []
+
+        with patch.object(tc.MojTauronClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeTauron(invs_wave1)):
+            r1 = svc.sync_account(aid, days=90)
+
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["saved_new"], 3)
+        self.assertEqual(r1["auto_booked_prepaid_count"], 3)
+        self.assertEqual(r1["pending_forecasts_count"], 2)
+        self.assertAlmostEqual(r1["pending_forecasts_total_pln"], 710.00, places=2)
+        # Only the 3 PAID-IN-ADVANCE forecasts were booked into `expenses`!
+        self.assertEqual(len(pg.expenses), 3)
+        for ex in pg.expenses:
+            self.assertEqual(ex["recurring_id"], elec_rid)
+            self.assertTrue(ex["utility_meta"]["is_paid"])
+            self.assertTrue(ex["utility_meta"]["prepaid_in_advance"])
+            self.assertTrue(ex["utility_meta"]["auto_booked"])
+            self.assertTrue(ex["utility_meta"]["paid_detected_date"])
+        # Linked recurring bill's next_due_date points to the earliest UNPAID forecast (/4: 2027-05-11)
+        self.assertEqual(pg.recurring[0]["next_due_date"], dt.date(2027, 5, 11))
+
+        # 2. list_recurring exposes prepaid_ahead_count=3, prepaid_until, pending_forecasts=2, and full 5-installment schedule
+        recs = emgr.list_recurring(include_vaults=True)
+        prad = next(r for r in recs if r["recurring_id"] == elec_rid)
+        self.assertEqual(prad["prepaid_ahead_count"], 3)
+        self.assertAlmostEqual(prad["prepaid_ahead_total_pln"], 1230.00, places=2)
+        self.assertEqual(prad["prepaid_until"], "2027-04-30")
+        self.assertEqual(prad["pending_forecasts_count"], 2)
+        self.assertEqual(len(prad["pending_forecasts"]), 2)
+        us = prad["utility_schedule"]
+        self.assertIsNotNone(us)
+        self.assertEqual(us["current_forecasts"]["installments_count"], 5)
+        self.assertEqual(us["current_forecasts"]["paid_count"], 3)
+        self.assertEqual(us["current_forecasts"]["prepaid_ahead_count"], 3)
+        self.assertEqual(us["current_forecasts"]["unpaid_count"], 2)
+        self.assertEqual(us["current_forecasts"]["next_due_date"], "2027-05-11")
+        self.assertAlmostEqual(us["current_forecasts"]["booked_total_pln"], 1230.00, places=2)
+        self.assertAlmostEqual(us["current_forecasts"]["pending_total_pln"], 710.00, places=2)
+
+        # 3. materialize_due_recurring does NOT emit false reminders for dates covered by prepaid_until!
+        pg.recurring[0]["next_due_date"] = dt.date(2027, 3, 11)
+        mat = emgr.materialize_due_recurring(today=dt.date(2027, 3, 10))
+        self.assertEqual(len(mat["upcoming_reminders"]), 0)
+        pg.recurring[0]["next_due_date"] = dt.date(2027, 5, 11)
+
+        # 4. Analiza mediów shows 3 prepaid booked + 2 pending in `period` mode, while `booked` mode excludes unbooked /4../5!
+        an_period = emgr.get_utilities_analytics(
+            utility_type="electricity",
+            period_mode="year",
+            year=2027,
+            allocation_mode="period",
+            today_override=dt.date(2026, 12, 29),
+        )
+        self.assertEqual(an_period["prepaid_ahead_summary"]["count"], 3)
+        self.assertAlmostEqual(an_period["prepaid_ahead_summary"]["total_pln"], 1230.00, places=2)
+        self.assertEqual(an_period["pending_forecasts_count"], 2)
+        self.assertAlmostEqual(an_period["pending_forecasts_total_pln"], 710.00, places=2)
+        self.assertTrue(any("Opłacone prognozy do przodu" in ins["title"] for ins in an_period["insights"]))
+        sa0 = an_period["semi_annual_settlements"][0]
+        self.assertEqual(sa0["forecasts_count"], 5)
+        self.assertEqual(sa0["forecasts_paid_count"], 3)
+        self.assertEqual(sa0["forecasts_prepaid_count"], 3)
+        self.assertEqual(sa0["forecasts_unpaid_count"], 2)
+
+        an_booked = emgr.get_utilities_analytics(
+            utility_type="electricity",
+            period_mode="year",
+            year=2027,
+            allocation_mode="booked",
+            today_override=dt.date(2026, 12, 29),
+        )
+        self.assertAlmostEqual(an_booked["kpis"]["current"]["cost_pln"], 1230.00, places=2)
+
+        # 5. User manually books /4 via 1-click book_pending_utility_forecast -> idempotent with later portal sync!
+        book4 = emgr.book_pending_utility_forecast(
+            account_id=aid,
+            external_key="tauron:PL:E/TM2/UG214823/0001/27/4",
+        )
+        self.assertTrue(book4["ok"])
+        self.assertTrue(book4["prepaid_in_advance"])
+        self.assertEqual(book4["remaining_pending_count"], 1)
+        self.assertEqual(book4["next_due_date"], "2027-06-11")
+        self.assertEqual(len(pg.expenses), 4)
+
+        # 6. Next portal sync confirms BOTH /4 and /5 as Opłacona -> /4 deduplicates (0 dupes!), /5 auto-books, next_due -> Jul 2027!
+        invs_wave2 = [
+            *invs_wave1[:3],
+            _mk("FC-4", "E/TM2/UG214823/0001/27/4", "2027-05-11", "360,00", "320", "Opłacona"),
+            _mk("FC-5", "E/TM2/UG214823/0001/27/5", "2027-06-11", "350,00", "310", "Opłacona"),
+        ]
+        with patch.object(tc.MojTauronClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeTauron(invs_wave2)):
+            r2 = svc.sync_account(aid, days=90)
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["saved_new"], 1)
+        self.assertEqual(r2["auto_booked_prepaid_count"], 1)
+        self.assertEqual(r2["pending_forecasts_count"], 0)
+        self.assertEqual(len(pg.expenses), 5)
+        self.assertEqual(pg.recurring[0]["next_due_date"], dt.date(2027, 7, 20))
+
+        # 7. myORLEN with include_forecasts=False + auto_book_prepaid_forecasts=True STILL auto-books paid-in-advance gas forecasts!
+        gas_acc = pg.upsert_receipt_provider_account(
+            provider="myorlen",
+            label="myORLEN Gaz",
+            owner_id="przemek",
+            default_scope="HOUSEHOLD",
+            default_beneficiary="dom",
+            auth_mode="credentials",
+            credentials={
+                "access_token": "tok_g1",
+                "include_forecasts": False,
+                "auto_book_prepaid_forecasts": True,
+            },
+            status="connected",
+        )
+        gaid = int(gas_acc["account_id"])
+        gas_fc_paid = mc.MyOrlenInvoice.from_api(
+            {
+                "Number": "P/GAS/2027/02",
+                "Date": "2027-01-15T00:00:00",
+                "PayingDeadlineDate": "2027-02-20T00:00:00",
+                "StartDate": "2027-02-01T00:00:00",
+                "EndDate": "2027-02-28T00:00:00",
+                "GrossAmount": 410.00,
+                "AmountToPay": 0.00,
+                "IsPaid": True,
+                "Status": "Paid",
+                "TempType": "P",
+                "WearM3": 95.0,
+            }
+        )
+        gas_fc_unpaid = mc.MyOrlenInvoice.from_api(
+            {
+                "Number": "P/GAS/2027/03",
+                "Date": "2027-01-15T00:00:00",
+                "PayingDeadlineDate": "2027-03-20T00:00:00",
+                "StartDate": "2027-03-01T00:00:00",
+                "EndDate": "2027-03-31T00:00:00",
+                "GrossAmount": 380.00,
+                "AmountToPay": 380.00,
+                "IsPaid": False,
+                "Status": "Unpaid",
+                "TempType": "P",
+                "WearM3": 85.0,
+            }
+        )
+
+        class _FakeMyOrlen:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+            def iter_invoices(self, **kw):
+                assert kw.get("include_forecasts") is True
+                yield from [gas_fc_paid, gas_fc_unpaid]
+
+            def get_client_payments(self):
+                return []
+
+            def download_invoice_pdf(self, num):
+                return None
+
+        with patch.object(mc.MyOrlenClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeMyOrlen()):
+            rg = svc.sync_account(gaid, days=90)
+        self.assertTrue(rg["ok"])
+        self.assertEqual(rg["saved_new"], 1)
+        self.assertEqual(rg["auto_booked_prepaid_count"], 1)
+        self.assertEqual(rg["pending_forecasts_count"], 0)  # include_forecasts=False -> unpaid skipped!
+        gas_booked = next(e for e in pg.expenses if e.get("document_number") == "P/GAS/2027/02")
+        self.assertTrue(gas_booked["utility_meta"]["prepaid_in_advance"])
+        self.assertTrue(gas_booked["utility_meta"]["auto_booked"])
+
+        # Current-month paid forecast (e.g. Dec 1-31 due Dec 3 checked on Dec 29) must NOT be falsely flagged prepaid
+        from orchestrator.ereceipts import _detect_prepaid_forecast
+        cur_prepaid, _ = _detect_prepaid_forecast(
+            is_forecast=True,
+            is_paid=True,
+            due_date=dt.date(2026, 12, 3),
+            period_start=dt.date(2026, 12, 1),
+            period_end=dt.date(2026, 12, 31),
+            paid_date=None,
+            today=dt.date(2026, 12, 29),
+        )
+        self.assertFalse(cur_prepaid)
+        next_prepaid, det_iso = _detect_prepaid_forecast(
+            is_forecast=True,
+            is_paid=True,
+            due_date=dt.date(2027, 1, 20),
+            period_start=dt.date(2027, 1, 1),
+            period_end=dt.date(2027, 1, 31),
+            paid_date=None,
+            today=dt.date(2026, 12, 29),
+        )
+        self.assertTrue(next_prepaid)
+        self.assertEqual(det_iso, "2026-12-29")
 
 
 if __name__ == "__main__":

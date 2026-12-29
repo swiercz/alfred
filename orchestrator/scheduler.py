@@ -930,8 +930,8 @@ def run_daemon(
                         try:
                             with job_tracker.track(
                                 kind="ereceipts_sync",
-                                label="Synchronizacja e-paragonów (Lidl / Biedronka)",
-                                detail="Pobieranie nowych e-paragonów…",
+                                label="Synchronizacja połączonych kont (e-paragony i media)",
+                                detail="Pobieranie nowych e-paragonów i faktur…",
                                 tab="expenses",
                                 subtab="ereceipts",
                                 severity="blue",
@@ -954,20 +954,22 @@ def run_daemon(
                                     ),
                                 )
                                 saved_n = int(res.get("saved_new") or 0)
-                                if saved_n > 0:
+                                prepaid_n = int(res.get("auto_booked_prepaid_count") or 0)
+                                if saved_n > 0 or prepaid_n > 0:
                                     try:
                                         from .purchase_categories import get_active_product_classifier  # noqa: PLC0415
 
                                         _pclf = get_active_product_classifier()
-                                        if _pclf is not None:
+                                        if _pclf is not None and saved_n > 0:
                                             _pclf.maybe_auto_teach_after_sync(pg, gemini)
                                     except Exception as _exc:
                                         log.debug("Scheduled e-receipts product auto-teach skipped: %s", _exc)
                                     jh.record_recent = True
                                     jh.finish_done = saved_n
-                                    jh.finish_unit = "paragonów"
-                                    jh.finish_detail = f"Zapisano {saved_n} nowych e-paragonów (kont: {res.get('synced_accounts', 0)})"
-                                    log.info("Auto e-receipts sync archived %d new receipt(s)", saved_n)
+                                    jh.finish_unit = "dokumentów"
+                                    pre_note = f" (w tym auto-zaksięgowano {prepaid_n} opłac. do przodu prognoz)" if prepaid_n > 0 else ""
+                                    jh.finish_detail = f"Zapisano {saved_n} nowych dokumentów{pre_note} (kont: {res.get('synced_accounts', 0)})"
+                                    log.info("Auto e-receipts sync archived %d new doc(s) (prepaid_forecasts=%d)", saved_n, prepaid_n)
                         finally:
                             release_ereceipts_lock(tts_bus._r, owner)
             except Exception as exc:

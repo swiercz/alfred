@@ -13395,6 +13395,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.materialize_recurring_now())
                 elif path == "/api/expenses/recurring/backfill":
                     self._send_json(ctx.ext.backfill_recurring_expenses(body))
+                elif path == "/api/expenses/utilities/book-forecast":
+                    self._send_json(ctx.ext.book_pending_utility_forecast(body))
                 elif path == "/api/expenses/vehicles/add":
                     self._send_json(ctx.ext.add_vehicle_entry(body))
                 elif path == "/api/expenses/vehicles/update":

@@ -305,7 +305,12 @@ class MyOrlenInvoice:
         wear_m3 = parse_decimal(data.get("WearM3"), None)
         wear_kwh = parse_decimal(data.get("WearKWH"), None)
         status_s = _s(data.get("Status"))
-        is_paid = bool(data.get("IsPaid", False)) or (status_s.lower() == "paid" and to_pay == Decimal("0.00"))
+        st_low = status_s.lower()
+        is_unpaid_status = any(tok in st_low for tok in ("unpaid", "nieopłac", "nieoplac", "do zapłat", "do zaplat", "overdue"))
+        is_paid_status = (not is_unpaid_status) and any(
+            tok in st_low for tok in ("paid", "opłacon", "oplacon", "zapłacon", "zaplac", "rozliczon")
+        )
+        is_paid = bool(data.get("IsPaid", False)) or (is_paid_status and to_pay == Decimal("0.00"))
         return cls(
             number=_s(data.get("Number") or data.get("DocumentNumber") or data.get("InvoiceNumber")),
             issue_date=parse_date(data.get("Date") or data.get("DateCreated")),

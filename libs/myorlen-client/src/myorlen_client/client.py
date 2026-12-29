@@ -793,7 +793,7 @@ def match_payments_to_invoices(
             continue
         iss = inv.issue_date or inv.effective_date
         due = inv.due_date or (iss + dt.timedelta(days=14))
-        lo_d = iss - dt.timedelta(days=2)
+        lo_d = iss - dt.timedelta(days=5)
         hi_d = due + dt.timedelta(days=45)
         same_day_notes = notes_by_issue.get(iss, []) if inv.issue_date else []
         combined_amt = inv.effective_amount + sum((n.effective_amount for n in same_day_notes), Decimal("0.00"))

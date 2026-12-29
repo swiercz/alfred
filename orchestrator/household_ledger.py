@@ -2492,6 +2492,15 @@ class ExpenseManager:
             "last_actual_amount": round(float(last_act), 2) if last_act is not None else None,
             "avg_actual_amount": round(float(avg_act), 2) if avg_act is not None else None,
             "paid_this_month": bool(st.get("paid_this_month", False)),
+            "prepaid_ahead_count": int(st.get("prepaid_ahead_count") or 0),
+            "prepaid_ahead_total_pln": round(float(st.get("prepaid_ahead_total_pln") or 0.0), 2),
+            "prepaid_until": st.get("prepaid_until"),
+            "pending_forecasts": list(st.get("pending_forecasts") or []),
+            "pending_forecasts_count": len(st.get("pending_forecasts") or []),
+            "pending_forecasts_total_pln": round(
+                sum(float(p.get("amount") or 0.0) for p in (st.get("pending_forecasts") or [])),
+                2,
+            ),
             "logged_count": int(st.get("logged_count") or 0),
             "utility_schedule": st.get("utility_schedule"),
             "currency": cur_s,
@@ -3498,6 +3507,7 @@ class ExpenseManager:
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
         today = dt.date.today()
         month_start = dt.date(today.year, today.month, 1)
+        month_end = dt.date(today.year, today.month, calendar.monthrange(today.year, today.month)[1])
         with self.pg._tx() as cur:
             cur.execute(
                 f"""
@@ -3512,6 +3522,8 @@ class ExpenseManager:
             rows = cur.fetchall()
             rids = [int(r[0]) for r in rows]
             stats_map: dict[int, dict[str, Any]] = {}
+            booked_ext_keys: set[str] = set()
+            util_by_rid: dict[int, list[tuple[Any, Any, Any, Any]]] = {}
             if rids:
                 cur.execute(
                     """
@@ -3519,7 +3531,7 @@ class ExpenseManager:
                         recurring_id,
                         COUNT(*) AS cnt,
                         AVG(amount) AS avg_amt,
-                        BOOL_OR(expense_date >= %s) AS paid_this_month,
+                        BOOL_OR(expense_date >= %s AND COALESCE((utility_meta_json->>'is_paid')::boolean, TRUE) = TRUE) AS paid_this_month,
                         (ARRAY_AGG(amount ORDER BY expense_date DESC, expense_id DESC))[1] AS last_amt
                     FROM expenses
                     WHERE recurring_id = ANY(%s)
@@ -3534,7 +3546,7 @@ class ExpenseManager:
                         "paid_this_month": bool(sr[3]),
                         "last_actual_amount": float(sr[4]) if sr[4] is not None else None,
                     }
-                # Enrich recurring rules linked to semi-annual utility bills (e.g. TAURON Jan/Jul settlements + 6m forecasts)
+                # Enrich recurring rules linked to utility bills (semi-annual TAURON, myORLEN, prepaid-in-advance forecasts)
                 try:
                     cur.execute(
                         """
@@ -3542,28 +3554,103 @@ class ExpenseManager:
                         FROM expenses
                         WHERE recurring_id = ANY(%s)
                           AND (
-                              source = 'eparagon_tauron'
+                              source IN ('eparagon_tauron', 'eparagon_myorlen')
                               OR COALESCE(utility_meta_json->>'billing_cycle', '') = 'semi_annual'
                               OR COALESCE(utility_meta_json->>'billing_role', '') IN ('settlement', 'forecast')
+                              OR COALESCE((utility_meta_json->>'is_forecast')::boolean, FALSE) = TRUE
                           )
                         ORDER BY expense_date DESC, expense_id DESC
                         """,
                         (rids,),
                     )
-                    util_by_rid: dict[int, list[tuple[Any, Any, Any, Any]]] = {}
                     for ur in cur.fetchall():
                         util_by_rid.setdefault(int(ur[0]), []).append((ur[1], ur[2], ur[3], ur[4]))
-                    for rid_u, urows in util_by_rid.items():
-                        sched = self._build_semi_annual_recurring_schedule(urows, today=today)
-                        if sched:
-                            st_u = stats_map.setdefault(rid_u, {})
-                            st_u["utility_schedule"] = sched
-                            if sched.get("monthly_real_avg_pln") is not None:
-                                st_u["avg_actual_amount"] = sched["monthly_real_avg_pln"]
-                            if sched.get("last_monthly_installment_pln") is not None:
-                                st_u["last_actual_amount"] = sched["last_monthly_installment_pln"]
                 except Exception as exc:
-                    log.debug("Semi-annual recurring schedule enrichment skipped: %s", exc)
+                    log.debug("Utility recurring enrichment skipped: %s", exc)
+                try:
+                    cur.execute(
+                        "SELECT external_receipt_key FROM expenses WHERE external_receipt_key IS NOT NULL AND recurring_id = ANY(%s)",
+                        (rids,),
+                    )
+                    for kr in cur.fetchall():
+                        if kr and kr[0]:
+                            booked_ext_keys.add(str(kr[0]))
+                except Exception:
+                    pass
+
+            # Attach pending unpaid forecasts from connected utility accounts (deduped against booked expenses!)
+            all_pending_fc = self._load_pending_utility_forecasts(
+                include_vaults=include_vaults,
+                allowed_scopes=allowed_scopes,
+                booked_keys=booked_ext_keys,
+            )
+            pending_by_rid: dict[int, list[dict[str, Any]]] = {}
+            if all_pending_fc and rows:
+                base_recs = [self._recurring_row(r) for r in rows]
+                elec_rids = [r["recurring_id"] for r in base_recs if self.is_electricity_utility_recurring(r)]
+                gas_rids = [r["recurring_id"] for r in base_recs if self.is_gas_utility_recurring(r)]
+                valid_rid_set = {r["recurring_id"] for r in base_recs}
+                for pf in all_pending_fc:
+                    target_rid: int | None = None
+                    lrid = pf.get("linked_recurring_id")
+                    if lrid is not None and str(lrid).isdigit() and int(lrid) in valid_rid_set:
+                        target_rid = int(lrid)
+                    elif pf.get("utility_type") == "electricity" and elec_rids:
+                        target_rid = elec_rids[0]
+                    elif pf.get("utility_type") == "gas" and gas_rids:
+                        target_rid = gas_rids[0]
+                    if target_rid is not None:
+                        pending_by_rid.setdefault(target_rid, []).append(pf)
+
+            for rid_u in set(util_by_rid.keys()) | set(pending_by_rid.keys()):
+                urows = util_by_rid.get(rid_u, [])
+                prows = pending_by_rid.get(rid_u, [])
+                st_u = stats_map.setdefault(rid_u, {})
+                if prows:
+                    st_u["pending_forecasts"] = prows
+                # Compute exact `paid_this_month` (period-aware & paid-only) and future prepaid-ahead forecast stats
+                if urows:
+                    paid_cur_mo = False
+                    prepaid_months: set[str] = set()
+                    prepaid_rows_cnt = 0
+                    prepaid_total = 0.0
+                    prepaid_max_d: dt.date | None = None
+                    for ed_raw, amt_raw, _src_raw, um_raw in urows:
+                        um = um_raw if isinstance(um_raw, Mapping) else {}
+                        if isinstance(um_raw, str):
+                            try:
+                                um = json.loads(um_raw)
+                            except Exception:
+                                um = {}
+                        if bool(um.get("is_zero_net_adjustment")) or str(um.get("billing_role") or "") == "zero_net_adjustment":
+                            continue
+                        if not bool(um.get("is_paid", True)):
+                            continue
+                        ed = parse_date_safe(ed_raw)
+                        ps = parse_date_safe(um.get("period_start")) if um.get("period_start") else None
+                        pe = parse_date_safe(um.get("period_end")) if um.get("period_end") else None
+                        due_d = parse_date_safe(um.get("due_date")) if um.get("due_date") else ed
+                        if (month_start <= ed <= month_end) or (ps and pe and ps <= month_end and pe >= month_start):
+                            paid_cur_mo = True
+                        is_fc = bool(um.get("is_forecast", False)) or str(um.get("billing_role") or "") == "forecast"
+                        if is_fc and (due_d > month_end or ed > month_end or (pe is not None and pe > month_end)):
+                            prepaid_rows_cnt += 1
+                            prepaid_months.add((due_d or ed).strftime("%Y-%m"))
+                            prepaid_total += float(amt_raw or 0.0)
+                            cov_d = pe or due_d or ed
+                            if prepaid_max_d is None or cov_d > prepaid_max_d:
+                                prepaid_max_d = cov_d
+                    st_u["paid_this_month"] = bool(paid_cur_mo)
+                    st_u["prepaid_ahead_count"] = len(prepaid_months) if prepaid_months else prepaid_rows_cnt
+                    st_u["prepaid_ahead_total_pln"] = round(prepaid_total, 2)
+                    st_u["prepaid_until"] = prepaid_max_d.isoformat() if prepaid_max_d else None
+                sched = self._build_semi_annual_recurring_schedule(urows, pending_forecasts=prows, today=today)
+                if sched:
+                    st_u["utility_schedule"] = sched
+                    if sched.get("monthly_real_avg_pln") is not None:
+                        st_u["avg_actual_amount"] = sched["monthly_real_avg_pln"]
+                    if sched.get("last_monthly_installment_pln") is not None:
+                        st_u["last_actual_amount"] = sched["last_monthly_installment_pln"]
             return [self._recurring_row(r, stats=stats_map.get(int(r[0]))) for r in rows]
 
     def log_recurring_now(
@@ -3697,8 +3784,21 @@ class ExpenseManager:
                 loops += 1
             rem_days = int(rec.get("remind_days_before") or 0)
             days_until = (due - ref_today).days
+            # Skip redundant reminders when this billing period is already covered by a paid-in-advance forecast!
+            covered_by_prepaid = False
+            if rec.get("is_variable_amount"):
+                if rec.get("paid_this_month") and due.year == ref_today.year and due.month == ref_today.month:
+                    covered_by_prepaid = True
+                elif rec.get("prepaid_until"):
+                    try:
+                        if due <= dt.date.fromisoformat(str(rec["prepaid_until"])[:10]):
+                            covered_by_prepaid = True
+                    except ValueError:
+                        pass
             # Notify on: (a) overdue unpaid/variable bills up to 14d past due, (b) due today, (c) within remind window
-            should_remind = (-14 <= days_until < 0) or (days_until == 0) or (rem_days > 0 and 0 < days_until <= rem_days)
+            should_remind = (not covered_by_prepaid) and (
+                (-14 <= days_until < 0) or (days_until == 0) or (rem_days > 0 and 0 < days_until <= rem_days)
+            )
             if should_remind:
                 raw_b = rec.get("base_amount") if rec.get("base_amount") is not None else rec.get("amount")
                 due_amt_dec = resolve_recurring_amount_for_date(raw_b, rec.get("amount_history"), due) if raw_b is not None else None
@@ -4110,17 +4210,262 @@ class ExpenseManager:
                 return utype
         return None
 
+    def _load_pending_utility_forecasts(
+        self,
+        *,
+        utility_type: str = "",
+        include_vaults: bool = False,
+        allowed_scopes: Sequence[str] | None = None,
+        scope: str = "",
+        booked_keys: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Load unpaid upcoming utility forecasts stored on connected Mój TAURON / myORLEN accounts.
+
+        Strictly deduplicates against already-booked `external_receipt_key`s in `expenses` so a
+        forecast that was auto-booked (or manually booked) never appears twice.
+        """
+        if self.pg is None or not hasattr(self.pg, "list_receipt_provider_accounts"):
+            return []
+        try:
+            accounts = self.pg.list_receipt_provider_accounts(enabled_only=False, include_secrets=False)
+        except Exception:
+            return []
+        ut_want = (utility_type or "").strip().lower()
+        sc_filter = (scope or "").strip()
+        seen_keys: set[str] = set(booked_keys or set())
+        out: list[dict[str, Any]] = []
+        for acc in accounts or []:
+            prov = str(acc.get("provider") or "").strip().lower()
+            if prov not in ("tauron", "myorlen"):
+                continue
+            acc_scope = str(acc.get("default_scope") or "HOUSEHOLD").strip()
+            if allowed_scopes is not None:
+                if acc_scope not in allowed_scopes:
+                    continue
+            elif not include_vaults and acc_scope.startswith("PRIVATE:"):
+                continue
+            if sc_filter and acc_scope != sc_filter:
+                continue
+            cm = acc.get("credentials_meta") if isinstance(acc.get("credentials_meta"), Mapping) else {}
+            if not cm and isinstance(acc.get("credentials"), Mapping):
+                cm = acc["credentials"]
+            raw_list = cm.get("pending_forecasts") if isinstance(cm, Mapping) else None
+            if not isinstance(raw_list, list):
+                continue
+            acc_id = int(acc.get("account_id") or 0)
+            acc_linked_rid = cm.get("linked_recurring_id") if isinstance(cm, Mapping) else None
+            for pf in raw_list:
+                if not isinstance(pf, Mapping):
+                    continue
+                ek = str(pf.get("external_key") or "").strip()
+                doc_n = str(pf.get("document_number") or "").strip()
+                dedup_k = ek or f"{prov}:PL:{doc_n}"
+                if not dedup_k or dedup_k in seen_keys:
+                    continue
+                pf_ut = str(pf.get("utility_type") or ("electricity" if prov == "tauron" else "gas")).strip().lower()
+                if ut_want and ut_want != "all" and pf_ut != ut_want:
+                    continue
+                seen_keys.add(dedup_k)
+                entry = dict(pf)
+                entry["account_id"] = acc_id
+                entry["provider"] = prov
+                entry["utility_type"] = pf_ut
+                entry["external_key"] = dedup_k
+                entry["scope"] = acc_scope
+                entry["paid_by"] = str(acc.get("owner_id") or "przemek")
+                entry["beneficiary"] = str(acc.get("default_beneficiary") or "dom")
+                if not entry.get("linked_recurring_id") and acc_linked_rid:
+                    entry["linked_recurring_id"] = acc_linked_rid
+                out.append(entry)
+        out.sort(key=lambda p: (str(p.get("due_date") or "9999-12-31"), str(p.get("document_number") or "")))
+        return out
+
+    def book_pending_utility_forecast(
+        self,
+        *,
+        account_id: int,
+        external_key: str = "",
+        document_number: str = "",
+        paid_date: Any = None,
+        amount: Any = None,
+        paid_by: str | None = None,
+        include_vaults: bool = True,
+    ) -> dict[str, Any]:
+        """Manually book a pending unpaid utility forecast into `expenses` (idempotent with future portal syncs)."""
+        if self.pg is None or not hasattr(self.pg, "get_receipt_provider_account"):
+            raise RuntimeError("Brak dostępu do połączonych kont mediów")
+        acc = self.pg.get_receipt_provider_account(int(account_id), include_secrets=True)
+        if acc is None:
+            raise FileNotFoundError(f"Nie znaleziono połączonego konta #{account_id}")
+        acc_scope = str(acc.get("default_scope") or "HOUSEHOLD")
+        if not include_vaults and acc_scope.startswith("PRIVATE:"):
+            raise PermissionError("Brak dostępu do prywatnego konta (wymagany tryb DEBUG)")
+        creds = dict(acc.get("credentials") or {})
+        raw_pending = list(creds.get("pending_forecasts") or []) if isinstance(creds.get("pending_forecasts"), list) else []
+        ek_want = (external_key or "").strip()
+        dn_want = (document_number or "").strip()
+        if not ek_want and not dn_want:
+            raise ValueError("Podaj identyfikator prognozy (external_key lub document_number)")
+
+        match_idx: int | None = None
+        for i, pf in enumerate(raw_pending):
+            if not isinstance(pf, Mapping):
+                continue
+            if (ek_want and str(pf.get("external_key") or "").strip() == ek_want) or (
+                dn_want and str(pf.get("document_number") or "").strip() == dn_want
+            ):
+                match_idx = i
+                break
+        if match_idx is None:
+            raise FileNotFoundError("Nie znaleziono oczekującej prognozy (mogła zostać już automatycznie zaksięgowana).")
+
+        pf = dict(raw_pending[match_idx])
+        prov = str(acc.get("provider") or pf.get("provider") or "tauron").strip().lower()
+        today = dt.date.today()
+        eff_paid_d = parse_date_safe(paid_date, default=today) if paid_date else today
+        eff_amt = parse_decimal_amount(amount if amount not in (None, "") else pf.get("amount"), allow_negative=False)
+        due_d = parse_date_safe(pf.get("due_date")) if pf.get("due_date") else None
+        p_start = parse_date_safe(pf.get("period_start")) if pf.get("period_start") else None
+        p_end = parse_date_safe(pf.get("period_end")) if pf.get("period_end") else None
+        exp_d = (
+            parse_date_safe(pf.get("expense_date"))
+            if pf.get("expense_date")
+            else (due_d or p_end or eff_paid_d)
+        )
+        is_prepaid = bool(
+            (due_d is not None and due_d > today)
+            or (p_end is not None and p_end > today)
+            or (p_start is not None and eff_paid_d < p_start)
+            or (due_d is not None and (due_d - eff_paid_d).days >= 14)
+        )
+
+        # Resolve linked recurring bill for consistent title, splits, beneficiary & scope
+        req_rid_raw = pf.get("linked_recurring_id") or creds.get("linked_recurring_id")
+        req_rid = int(req_rid_raw) if str(req_rid_raw or "").isdigit() and int(req_rid_raw) > 0 else None
+        linked_rec = (
+            self.find_matching_electricity_recurring(linked_recurring_id=req_rid, scope=acc_scope, include_vaults=True)
+            if prov == "tauron"
+            else self.find_matching_gas_recurring(linked_recurring_id=req_rid, scope=acc_scope, include_vaults=True)
+        )
+        row_payer = normalize_payer(paid_by or (linked_rec.get("paid_by") if linked_rec else None) or str(acc.get("owner_id") or "przemek"))
+        row_splits: Any = None
+        row_ben = str((linked_rec.get("beneficiary") if linked_rec else None) or acc.get("default_beneficiary") or "dom")
+        row_scope = str((linked_rec.get("scope") if linked_rec else None) or acc_scope)
+        eff_rid = int(linked_rec["recurring_id"]) if linked_rec else req_rid
+        if linked_rec and linked_rec.get("payer_splits") and (paid_by is None or paid_by == linked_rec.get("paid_by")):
+            row_payer, row_splits = recompute_payer_splits_for_amount(
+                linked_rec["payer_splits"],
+                new_amount=eff_amt,
+                currency=str(pf.get("currency") or "PLN"),
+                fallback_payer=row_payer,
+            )
+
+        um = dict(pf.get("utility_meta") or {}) if isinstance(pf.get("utility_meta"), Mapping) else {}
+        um.update(
+            {
+                "utility_type": str(pf.get("utility_type") or ("electricity" if prov == "tauron" else "gas")),
+                "provider": prov,
+                "billing_role": "forecast",
+                "billing_cycle": pf.get("billing_cycle") or um.get("billing_cycle") or ("semi_annual" if prov == "tauron" else None),
+                "billing_cycle_months": pf.get("billing_cycle_months") or um.get("billing_cycle_months") or (6 if prov == "tauron" else None),
+                "bundle_number": pf.get("bundle_number") or um.get("bundle_number"),
+                "installment_index": pf.get("installment_index") or um.get("installment_index"),
+                "installments_total": pf.get("installments_total") or um.get("installments_total"),
+                "attributed_month": str(pf.get("attributed_month") or exp_d.strftime("%Y-%m")),
+                "period_start": p_start.isoformat() if p_start else um.get("period_start"),
+                "period_end": p_end.isoformat() if p_end else um.get("period_end"),
+                "issue_date": pf.get("issue_date") or um.get("issue_date"),
+                "due_date": due_d.isoformat() if due_d else um.get("due_date"),
+                "paid_date": eff_paid_d.isoformat(),
+                "paid_date_source": "manual",
+                "paid_detected_date": eff_paid_d.isoformat(),
+                "is_paid": True,
+                "is_forecast": True,
+                "prepaid_in_advance": is_prepaid,
+                "auto_booked": False,
+                "kind_label": str(pf.get("kind_label") or um.get("kind_label") or "Prognoza"),
+                "wear_kwh": pf.get("wear_kwh") if pf.get("wear_kwh") is not None else um.get("wear_kwh"),
+                "wear_m3": pf.get("wear_m3") if pf.get("wear_m3") is not None else um.get("wear_m3"),
+                "agreement_number": str(pf.get("agreement_number") or um.get("agreement_number") or ""),
+                "ppe_number": str(pf.get("ppe_number") or um.get("ppe_number") or ""),
+                "ppe_address": str(pf.get("ppe_address") or um.get("ppe_address") or ""),
+            }
+        )
+        doc_num = str(pf.get("document_number") or "")
+        ext_key = str(pf.get("external_key") or f"{prov}:PL:{doc_num}").strip()
+        base_notes = str(pf.get("notes") or "")
+        paid_tag = f"opłacona do przodu: {eff_paid_d.isoformat()}" if is_prepaid else f"opłacona: {eff_paid_d.isoformat()}"
+        if "termin płatności:" in base_notes.lower():
+            eff_notes = re.sub(r"termin płatności:\s*\d{4}-\d{2}-\d{2}", paid_tag, base_notes, flags=re.IGNORECASE)
+        elif "opłacona" not in base_notes.lower():
+            eff_notes = f"{base_notes} • {paid_tag}".strip(" •")
+        else:
+            eff_notes = base_notes
+
+        created = self.add_expense(
+            title=str(pf.get("title") or (f"Prąd (prognoza) — {doc_num}" if prov == "tauron" else f"Gaz (prognoza) — {doc_num}")),
+            amount=eff_amt,
+            currency=str(pf.get("currency") or "PLN"),
+            category=str((linked_rec.get("category") if linked_rec else None) or "dom i rachunki"),
+            merchant=str(pf.get("merchant") or ("Mój TAURON (Prąd)" if prov == "tauron" else "myORLEN (PGNiG Gaz)")),
+            scope=row_scope,
+            paid_by=row_payer,
+            payer_splits=row_splits,
+            beneficiary=row_ben,
+            expense_date=exp_d,
+            source=f"eparagon_{prov}",
+            expense_section="bills",
+            document_type="invoice",
+            document_number=doc_num[:80],
+            recurring_id=eff_rid,
+            external_receipt_key=ext_key,
+            utility_meta=um,
+            notes=eff_notes,
+        )
+
+        # Remove booked forecast from pending_forecasts and advance linked recurring rule's `next_due_date`
+        remaining = [p for j, p in enumerate(raw_pending) if j != match_idx]
+        if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+            self.pg.update_receipt_provider_account_tokens(int(account_id), {"pending_forecasts": remaining})
+
+        next_due_iso: str | None = None
+        if eff_rid and hasattr(self.pg, "_tx"):
+            rem_dues = [parse_date_safe(p.get("due_date")) for p in remaining if isinstance(p, Mapping) and p.get("due_date")]
+            new_due: dt.date | None = min(rem_dues) if rem_dues else None
+            if new_due is None and prov == "tauron":
+                ref_fc = due_d or p_end or exp_d
+                new_due = dt.date(ref_fc.year + 1, 1, 20) if ref_fc.month >= 7 else dt.date(ref_fc.year, 7, 20)
+            if new_due is not None:
+                with self.pg._tx() as cur:
+                    cur.execute(
+                        "UPDATE recurring_expenses SET next_due_date = %s, updated_at = NOW() WHERE recurring_id = %s",
+                        (new_due, int(eff_rid)),
+                    )
+                next_due_iso = new_due.isoformat()
+
+        self._notify_changed()
+        return {
+            "ok": True,
+            "expense": created,
+            "prepaid_in_advance": is_prepaid,
+            "remaining_pending_count": len(remaining),
+            "next_due_date": next_due_iso,
+        }
+
     @classmethod
     def _build_semi_annual_recurring_schedule(
         cls,
         raw_rows: Sequence[tuple[Any, Any, Any, Any]],
         *,
+        pending_forecasts: Sequence[Mapping[str, Any]] | None = None,
         today: dt.date | None = None,
     ) -> dict[str, Any] | None:
         """Build a semi-annual billing schedule summary (Jan/Jul settlements + 6m forecasts) for `list_recurring`."""
         ref_today = today or dt.date.today()
+        month_end = dt.date(ref_today.year, ref_today.month, calendar.monthrange(ref_today.year, ref_today.month)[1])
         parsed: list[dict[str, Any]] = []
         has_semi = False
+        seen_fc_sigs: set[str] = set()
         for ed_raw, amt_raw, src_raw, um_raw in raw_rows:
             um = um_raw if isinstance(um_raw, Mapping) else {}
             if isinstance(um_raw, str):
@@ -4132,22 +4477,40 @@ class ExpenseManager:
                 continue
             role = str(um.get("billing_role") or ("forecast" if um.get("is_forecast") else "settlement")).strip().lower()
             cycle = str(um.get("billing_cycle") or "").strip().lower()
-            if cycle == "semi_annual" or str(src_raw or "") == "eparagon_tauron" or role in ("settlement", "forecast"):
+            if cycle == "semi_annual" or str(src_raw or "") == "eparagon_tauron":
                 has_semi = True
             ed = parse_date_safe(ed_raw)
             due_d = parse_date_safe(um.get("due_date")) if um.get("due_date") else ed
+            is_paid = bool(um.get("is_paid", True))
+            p_end_s = str(um.get("period_end") or "")[:10] or None
+            p_end_d = parse_date_safe(p_end_s) if p_end_s else None
+            is_prepaid = bool(
+                role == "forecast"
+                and is_paid
+                and (
+                    bool(um.get("prepaid_in_advance", False))
+                    or due_d > month_end
+                    or ed > month_end
+                    or (p_end_d is not None and p_end_d > month_end)
+                )
+            )
+            doc_sig = f"{um.get('agreement_number') or ''}|{um.get('bundle_number') or ''}|{um.get('installment_index') or ''}|{due_d.isoformat()}"
+            if role == "forecast":
+                seen_fc_sigs.add(doc_sig)
             parsed.append(
                 {
                     "expense_date": ed,
                     "due_date": due_d,
                     "amount": float(amt_raw or 0.0),
                     "role": role,
-                    "is_paid": bool(um.get("is_paid", True)),
+                    "is_paid": is_paid,
+                    "prepaid_in_advance": is_prepaid,
+                    "is_pending_unbooked": False,
                     "agreement_number": str(um.get("agreement_number") or ""),
                     "ppe_number": str(um.get("ppe_number") or um.get("meter_id") or ""),
                     "bundle_number": str(um.get("bundle_number") or ""),
                     "period_start": str(um.get("period_start") or "")[:10] or None,
-                    "period_end": str(um.get("period_end") or "")[:10] or None,
+                    "period_end": p_end_s,
                     "issue_date": str(um.get("issue_date") or "")[:10] or None,
                     "actual_cost_pln": float(um["settlement_actual_cost_pln"]) if um.get("settlement_actual_cost_pln") not in (None, "") else None,
                     "actual_kwh": float(um["settlement_actual_kwh"]) if um.get("settlement_actual_kwh") not in (None, "") else None,
@@ -4157,15 +4520,63 @@ class ExpenseManager:
                     "next_fc_end": str(um.get("next_forecast_period_end") or "")[:10] or None,
                 }
             )
+
+        # Merge unpaid pending forecasts stored on connected TAURON/myORLEN accounts
+        pending_entries: list[dict[str, Any]] = []
+        for pf in pending_forecasts or []:
+            if not isinstance(pf, Mapping):
+                continue
+            if str(pf.get("provider") or "") == "tauron" or str(pf.get("billing_cycle") or "") == "semi_annual":
+                has_semi = True
+            due_d = parse_date_safe(pf.get("due_date") or pf.get("expense_date"))
+            ed = parse_date_safe(pf.get("expense_date") or pf.get("due_date"))
+            doc_sig = f"{pf.get('agreement_number') or ''}|{pf.get('bundle_number') or ''}|{pf.get('installment_index') or ''}|{due_d.isoformat()}"
+            if doc_sig in seen_fc_sigs:
+                continue
+            seen_fc_sigs.add(doc_sig)
+            p_item = {
+                "expense_date": ed,
+                "due_date": due_d,
+                "amount": float(pf.get("amount") or 0.0),
+                "role": "forecast",
+                "is_paid": False,
+                "prepaid_in_advance": False,
+                "is_pending_unbooked": True,
+                "account_id": pf.get("account_id"),
+                "external_key": str(pf.get("external_key") or ""),
+                "document_number": str(pf.get("document_number") or ""),
+                "kind_label": str(pf.get("kind_label") or "Prognoza"),
+                "agreement_number": str(pf.get("agreement_number") or ""),
+                "ppe_number": str(pf.get("ppe_number") or ""),
+                "bundle_number": str(pf.get("bundle_number") or ""),
+                "period_start": str(pf.get("period_start") or "")[:10] or None,
+                "period_end": str(pf.get("period_end") or "")[:10] or None,
+                "issue_date": str(pf.get("issue_date") or "")[:10] or None,
+                "wear_kwh": pf.get("wear_kwh"),
+                "actual_cost_pln": None,
+                "actual_kwh": None,
+                "prior_forecast_pln": None,
+                "balance_pln": None,
+                "next_fc_start": None,
+                "next_fc_end": None,
+            }
+            parsed.append(p_item)
+            pending_entries.append(dict(pf))
+
         if not has_semi or not parsed:
             return None
 
-        # True trailing-12m monthly average (sums all forecasts + settlement deltas across distinct months — NO row-count distortion!)
+        # True trailing-12m monthly average (sums booked rows across distinct months; falls back if all are future prepaid)
+        booked_rows = [r for r in parsed if not r["is_pending_unbooked"] and r["is_paid"]]
         cutoff_12m = ref_today - dt.timedelta(days=366)
-        recent_rows = [r for r in parsed if r["expense_date"] >= cutoff_12m and r["expense_date"] <= ref_today + dt.timedelta(days=185)]
+        recent_rows = [r for r in booked_rows if r["expense_date"] >= cutoff_12m and r["expense_date"] <= ref_today + dt.timedelta(days=185)]
         by_ym: dict[str, float] = {}
-        for r in (recent_rows or parsed):
+        for r in (recent_rows or booked_rows):
             if r["expense_date"] <= ref_today:
+                ym = r["expense_date"].strftime("%Y-%m")
+                by_ym[ym] = by_ym.get(ym, 0.0) + r["amount"]
+        if not by_ym:
+            for r in (recent_rows or booked_rows):
                 ym = r["expense_date"].strftime("%Y-%m")
                 by_ym[ym] = by_ym.get(ym, 0.0) + r["amount"]
         # Calculate average across calendar span in months (max 12), so Feb/Aug settlement deltas normalize cleanly
@@ -4223,6 +4634,8 @@ class ExpenseManager:
             open_fc.sort(key=lambda f: (f["due_date"], f["agreement_number"]))
 
         unpaid_fc = [f for f in open_fc if not f["is_paid"]]
+        paid_fc = [f for f in open_fc if f["is_paid"]]
+        prepaid_fc = [f for f in paid_fc if f["prepaid_in_advance"]]
         # Group forecasts by due_date month to compute typical monthly installment across meters
         fc_by_due_m: dict[str, float] = {}
         for f in open_fc:
@@ -4257,6 +4670,14 @@ class ExpenseManager:
             ym for ym in distinct_fc_months
             if all(f["is_paid"] for f in open_fc if f["due_date"].strftime("%Y-%m") == ym)
         })
+        prepaid_fc_months = sorted({
+            f["due_date"].strftime("%Y-%m") for f in prepaid_fc
+            if f["due_date"] > month_end or (f["period_end"] and f["period_end"] > month_end.isoformat())
+        })
+        prepaid_until_s = max(
+            (f["period_end"] or f["due_date"].isoformat() for f in prepaid_fc),
+            default=None,
+        )
 
         return {
             "billing_cycle": "semi_annual_with_forecasts",
@@ -4269,12 +4690,18 @@ class ExpenseManager:
             "current_forecasts": {
                 "installments_count": len(distinct_fc_months),
                 "paid_count": len(paid_fc_months),
+                "prepaid_ahead_count": len(prepaid_fc_months),
+                "prepaid_ahead_total_pln": round(sum(f["amount"] for f in prepaid_fc if f["due_date"] > month_end or (f["period_end"] and f["period_end"] > month_end.isoformat())), 2),
+                "prepaid_until": prepaid_until_s,
                 "unpaid_count": max(0, len(distinct_fc_months) - len(paid_fc_months)),
+                "booked_total_pln": round(sum(f["amount"] for f in paid_fc), 2),
+                "pending_total_pln": round(sum(f["amount"] for f in unpaid_fc), 2),
                 "total_pln": round(sum(f["amount"] for f in open_fc), 2),
                 "next_due_date": next_unpaid_due,
                 "next_amount_pln": next_unpaid_amt,
                 "period_start": min((f["period_start"] for f in open_fc if f["period_start"]), default=None),
                 "period_end": max((f["period_end"] for f in open_fc if f["period_end"]), default=None),
+                "pending_items": pending_entries,
             } if open_fc else None,
             "next_settlement_month": next_settlement_ym,
             "next_settlement_label": next_settlement_label,
@@ -4425,8 +4852,21 @@ class ExpenseManager:
         inst_idx = int(um["installment_index"]) if str(um.get("installment_index") or "").isdigit() else None
         inst_tot = int(um["installments_total"]) if str(um.get("installments_total") or "").isdigit() else None
 
+        paid_det_d = _opt_date(um.get("paid_detected_date"))
+        prepaid_ahead = bool(um.get("prepaid_in_advance", False)) or bool(
+            is_forecast
+            and is_paid
+            and (
+                (paid_d is not None and p_start is not None and paid_d < p_start)
+                or (paid_d is not None and due_d is not None and (due_d - paid_d).days >= 14)
+            )
+        )
+
         return {
             "expense_id": int(exp["expense_id"]),
+            "external_key": str(exp.get("external_receipt_key") or ""),
+            "account_id": None,
+            "is_pending_unbooked": False,
             "utility_type": utype,
             "title": str(exp.get("title") or ""),
             "merchant": str(exp.get("merchant") or ""),
@@ -4442,8 +4882,11 @@ class ExpenseManager:
             "due_date": due_d.isoformat() if due_d else None,
             "paid_date": paid_d.isoformat() if paid_d else None,
             "paid_date_source": um.get("paid_date_source"),
+            "paid_detected_date": paid_det_d.isoformat() if paid_det_d else None,
             "is_paid": is_paid,
             "is_forecast": is_forecast,
+            "prepaid_in_advance": prepaid_ahead,
+            "auto_booked": bool(um.get("auto_booked", False)),
             "is_interest_note": is_interest,
             "is_credit_note": is_credit,
             "is_zero_net_adjustment": is_zero_net,
@@ -4585,17 +5028,114 @@ class ExpenseManager:
         # Classify all utility bills and tally available utility types
         util_counts: dict[str, int] = {"gas": 0, "electricity": 0, "water": 0, "heating": 0}
         records_unfiltered: list[dict[str, Any]] = []
+        booked_ext_keys: set[str] = set()
         for ex in all_exps:
+            if ex.get("external_receipt_key"):
+                booked_ext_keys.add(str(ex["external_receipt_key"]))
             ut = self._detect_utility_type(ex)
             if not ut:
                 continue
             rec = self._extract_utility_record(ex, ut)
             if rec["is_zero_net_adjustment"]:
                 continue
+            # Also mark future paid forecasts as prepaid_in_advance relative to `today`
+            if rec["is_forecast"] and rec["is_paid"] and not rec["prepaid_in_advance"]:
+                due_s = str(rec.get("due_date") or "")[:10]
+                ps_s = str(rec.get("period_start") or "")[:10]
+                due_dt = parse_date_safe(due_s) if due_s else None
+                ps_dt = parse_date_safe(ps_s) if ps_s else None
+                if (
+                    (ps_dt is not None and ps_dt > today)
+                    or (due_dt is not None and (due_dt.year, due_dt.month) > (today.year, today.month))
+                    or (due_dt is not None and (due_dt - today).days >= 14)
+                ):
+                    rec["prepaid_in_advance"] = True
             util_counts[ut] = util_counts.get(ut, 0) + 1
             if ut_req != "all" and ut != ut_req:
                 continue
             records_unfiltered.append(rec)
+
+        # Merge unpaid upcoming forecasts from connected accounts (never double-counted with booked expenses!)
+        pending_raw = self._load_pending_utility_forecasts(
+            utility_type="",
+            include_vaults=include_vaults,
+            allowed_scopes=allowed_scopes,
+            scope=scope,
+            booked_keys=booked_ext_keys,
+        )
+        for pf in pending_raw:
+            ut_p = str(pf.get("utility_type") or "electricity")
+            util_counts[ut_p] = util_counts.get(ut_p, 0) + 1
+            if ut_req != "all" and ut_p != ut_req:
+                continue
+            due_s = str(pf.get("due_date") or pf.get("expense_date") or today.isoformat())[:10]
+            ps_s = str(pf.get("period_start") or "")[:10] or None
+            pe_s = str(pf.get("period_end") or "")[:10] or None
+            attr_s = pe_s or due_s
+            amt_f = round(float(pf.get("amount") or 0.0), 2)
+            kw_f = round(float(pf["wear_kwh"]), 2) if pf.get("wear_kwh") not in (None, "") else None
+            m3_f = round(float(pf["wear_m3"]), 3) if pf.get("wear_m3") not in (None, "") else None
+            records_unfiltered.append(
+                {
+                    "expense_id": None,
+                    "external_key": str(pf.get("external_key") or ""),
+                    "account_id": pf.get("account_id"),
+                    "is_pending_unbooked": True,
+                    "utility_type": ut_p,
+                    "title": str(pf.get("title") or "Prognoza"),
+                    "merchant": str(pf.get("merchant") or ""),
+                    "document_number": str(pf.get("document_number") or ""),
+                    "amount": amt_f,
+                    "currency": str(pf.get("currency") or "PLN"),
+                    "expense_date": str(pf.get("expense_date") or due_s)[:10],
+                    "attributed_date": attr_s,
+                    "attributed_month": str(pf.get("attributed_month") or attr_s[:7]),
+                    "period_start": ps_s,
+                    "period_end": pe_s,
+                    "issue_date": str(pf.get("issue_date") or "")[:10] or None,
+                    "due_date": due_s,
+                    "paid_date": None,
+                    "paid_date_source": None,
+                    "paid_detected_date": None,
+                    "is_paid": False,
+                    "is_forecast": True,
+                    "prepaid_in_advance": False,
+                    "auto_booked": False,
+                    "is_interest_note": False,
+                    "is_credit_note": False,
+                    "is_zero_net_adjustment": False,
+                    "billing_role": "forecast",
+                    "billing_cycle": str(pf.get("billing_cycle") or ("semi_annual" if pf.get("provider") == "tauron" else "")),
+                    "billing_cycle_months": pf.get("billing_cycle_months") or (6 if pf.get("provider") == "tauron" else None),
+                    "bundle_number": str(pf.get("bundle_number") or ""),
+                    "installment_index": pf.get("installment_index"),
+                    "installments_total": pf.get("installments_total"),
+                    "kind_label": str(pf.get("kind_label") or "Prognoza"),
+                    "wear_m3": m3_f,
+                    "wear_kwh": kw_f,
+                    "unit_price_pln_m3": round(amt_f / m3_f, 4) if (m3_f and m3_f > 0 and amt_f > 0) else None,
+                    "unit_price_pln_kwh": round(amt_f / kw_f, 4) if (kw_f and kw_f > 0 and amt_f > 0) else None,
+                    "settlement_actual_kwh": None,
+                    "settlement_actual_cost_pln": None,
+                    "settlement_energy_cost_pln": None,
+                    "settlement_distribution_cost_pln": None,
+                    "settlement_prior_forecast_pln": None,
+                    "settlement_prior_forecast_kwh": None,
+                    "settlement_balance_pln": None,
+                    "settlement_balance_type": None,
+                    "next_forecast_period_start": None,
+                    "next_forecast_period_end": None,
+                    "next_forecast_total_pln": None,
+                    "next_forecast_total_kwh": None,
+                    "reconciled_by_settlement": False,
+                    "agreement_number": str(pf.get("agreement_number") or ""),
+                    "ppe_number": str(pf.get("ppe_number") or ""),
+                    "ppe_address": str(pf.get("ppe_address") or ""),
+                    "receipt_asset_uri": None,
+                    "source": f"eparagon_{pf.get('provider') or 'tauron'}",
+                    "notes": str(pf.get("notes") or ""),
+                }
+            )
 
         # Discover distinct meters / agreements BEFORE applying `agreement_number` filter
         meters_acc: dict[str, dict[str, Any]] = {}
@@ -4637,7 +5177,7 @@ class ExpenseManager:
             if not agr_filter or r["agreement_number"] == agr_filter or r["ppe_number"] == agr_filter
         ]
         # Sort invoices newest billing period / due date first
-        records.sort(key=lambda r: (r["attributed_date"], r.get("due_date") or "", r.get("issue_date") or "", r["expense_id"]), reverse=True)
+        records.sort(key=lambda r: (r["attributed_date"], r.get("due_date") or "", r.get("issue_date") or "", r["expense_id"] or 0), reverse=True)
 
         # --- Semi-annual reconciliation preprocessing (per meter) ---
         def _meter_key(r: Mapping[str, Any]) -> str:
@@ -4750,13 +5290,16 @@ class ExpenseManager:
             kwh_vals = [float(f["wear_kwh"]) for f in ofcs_sorted if f.get("wear_kwh") is not None]
             tot_k = round(sum(kwh_vals), 1) if kwh_vals else None
             paid_cnt = sum(1 for f in ofcs_sorted if f["is_paid"])
+            prepaid_cnt = sum(1 for f in ofcs_sorted if f["is_paid"] and f.get("prepaid_in_advance"))
+            booked_pln = round(sum(float(f["amount"]) for f in ofcs_sorted if f["is_paid"] and not f.get("is_pending_unbooked")), 2)
             unpaid_list = [f for f in ofcs_sorted if not f["is_paid"]]
+            pending_pln = round(sum(float(f["amount"]) for f in unpaid_list), 2)
             pe_d = dt.date.fromisoformat(p_e) if p_e else today
             exp_y, exp_m = (pe_d.year + 1, 1) if pe_d.month >= 11 else ((pe_d.year, 7) if pe_d.month <= 7 else (pe_d.year + 1, 1))
             semi_annual_settlements.append(
                 {
                     "status": "in_progress",
-                    "expense_id": ofcs_sorted[0]["expense_id"],
+                    "expense_id": next((f["expense_id"] for f in ofcs_sorted if f.get("expense_id")), None),
                     "document_number": ofcs_sorted[0]["bundle_number"] or ofcs_sorted[0]["document_number"],
                     "agreement_number": ofcs_sorted[0]["agreement_number"],
                     "ppe_number": ofcs_sorted[0]["ppe_number"],
@@ -4767,7 +5310,10 @@ class ExpenseManager:
                     "due_date": unpaid_list[0]["due_date"] if unpaid_list else ofcs_sorted[-1]["due_date"],
                     "forecasts_count": len(ofcs_sorted),
                     "forecasts_paid_count": paid_cnt,
+                    "forecasts_prepaid_count": prepaid_cnt,
                     "forecasts_unpaid_count": len(unpaid_list),
+                    "forecasts_booked_pln": booked_pln,
+                    "forecasts_pending_pln": pending_pln,
                     "forecasts_total_pln": tot_p,
                     "forecasts_total_kwh": tot_k,
                     "unit_price_pln_kwh": round(tot_p / tot_k, 3) if (tot_k and tot_k > 0 and tot_p > 0) else None,
@@ -4775,8 +5321,22 @@ class ExpenseManager:
                     "expected_settlement_label": f"{self._PL_MONTH_FULL[exp_m]} {exp_y}",
                     "next_unpaid_due_date": unpaid_list[0]["due_date"] if unpaid_list else None,
                     "next_unpaid_amount_pln": unpaid_list[0]["amount"] if unpaid_list else None,
+                    "next_unpaid_account_id": unpaid_list[0].get("account_id") if unpaid_list else None,
+                    "next_unpaid_external_key": unpaid_list[0].get("external_key") if unpaid_list else None,
+                    "pending_forecasts": [
+                        {
+                            "account_id": u.get("account_id"),
+                            "external_key": u.get("external_key"),
+                            "document_number": u.get("document_number"),
+                            "due_date": u.get("due_date"),
+                            "amount": u.get("amount"),
+                            "kind_label": u.get("kind_label"),
+                            "is_pending_unbooked": bool(u.get("is_pending_unbooked")),
+                        }
+                        for u in unpaid_list
+                    ],
                     "is_paid": len(unpaid_list) == 0,
-                    "receipt_asset_uri": ofcs_sorted[0]["receipt_asset_uri"],
+                    "receipt_asset_uri": next((f["receipt_asset_uri"] for f in ofcs_sorted if f.get("receipt_asset_uri")), None),
                 }
             )
 
@@ -4814,7 +5374,9 @@ class ExpenseManager:
                     eff_kwh = r["wear_kwh"]
                     eff_m3 = r["wear_m3"]
             else:
-                # Cash-flow (`booked`) mode: forecasts + settlement deltas on their payment date (exact cash paid!)
+                # Cash-flow (`booked`) mode: strictly BOOKED expenses (forecasts + settlement deltas, NEVER unbooked pending!)
+                if r.get("is_pending_unbooked"):
+                    continue
                 if r["is_forecast"] and not include_forecasts:
                     continue
                 eff_cost = float(r["amount"])
@@ -5014,9 +5576,44 @@ class ExpenseManager:
             r for r in records if r["is_interest_note"] and r["attributed_month"] in set(target_months)
         ]
 
+        prepaid_ahead_recs = [
+            r for r in records
+            if r["is_forecast"]
+            and r["is_paid"]
+            and not r.get("is_pending_unbooked")
+            and not r["reconciled_by_settlement"]
+            and bool(r.get("prepaid_in_advance"))
+        ]
+        prepaid_ahead_summary: dict[str, Any] = {
+            "count": len(prepaid_ahead_recs),
+            "total_pln": round(sum(float(r["amount"]) for r in prepaid_ahead_recs), 2),
+            "total_kwh": round(sum(float(r["wear_kwh"]) for r in prepaid_ahead_recs if r.get("wear_kwh") is not None), 1)
+            if any(r.get("wear_kwh") is not None for r in prepaid_ahead_recs)
+            else None,
+            "period_start": min((r["period_start"] or r["due_date"] for r in prepaid_ahead_recs if (r.get("period_start") or r.get("due_date"))), default=None),
+            "period_end": max((r["period_end"] or r["due_date"] for r in prepaid_ahead_recs if (r.get("period_end") or r.get("due_date"))), default=None),
+        }
+        pending_unbooked_recs = [r for r in records if r.get("is_pending_unbooked")]
+
         # Build concise, data-driven Polish insights (including semi-annual TAURON settlement vs forecast summary!)
         is_elec = ut_req == "electricity"
         insights: list[dict[str, str]] = []
+        if prepaid_ahead_summary["count"] > 0:
+            p_cnt = prepaid_ahead_summary["count"]
+            p_span = (
+                f" ({prepaid_ahead_summary['period_start']} – {prepaid_ahead_summary['period_end']})"
+                if prepaid_ahead_summary.get("period_start") and prepaid_ahead_summary.get("period_end")
+                else ""
+            )
+            kwh_part_p = f" / {prepaid_ahead_summary['total_kwh']:.0f} kWh" if prepaid_ahead_summary.get("total_kwh") else ""
+            insights.append(
+                {
+                    "icon": "⚡",
+                    "tone": "ok",
+                    "title": f"Opłacone prognozy do przodu ({p_cnt} — auto-zaksięgowane)",
+                    "text": f"Automatycznie zaksięgowano {p_cnt} opłaconych z góry prognoz{p_span} na łączną kwotę {format_pln(prepaid_ahead_summary['total_pln'])}{kwh_part_p}.",
+                }
+            )
         if is_elec and semi_annual_settlements:
             top_settled = next((s for s in semi_annual_settlements if s["status"] == "settled"), None)
             top_open = next((s for s in semi_annual_settlements if s["status"] == "in_progress"), None)
@@ -5180,6 +5777,9 @@ class ExpenseManager:
             "available_meters": available_meters,
             "has_semi_annual_billing": has_semi_annual_model,
             "semi_annual_settlements": semi_annual_settlements[:24],
+            "prepaid_ahead_summary": prepaid_ahead_summary,
+            "pending_forecasts_count": len(pending_unbooked_recs),
+            "pending_forecasts_total_pln": round(sum(float(r["amount"]) for r in pending_unbooked_recs), 2),
             "include_forecasts": bool(include_forecasts),
             "include_interest_notes": bool(include_interest_notes),
             "available_years": available_years,

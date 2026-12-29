@@ -5860,6 +5860,22 @@ class AdminExtensions:
         res["debug_mode"] = bool(self.ctx.debug_mode)
         return res
 
+    def book_pending_utility_forecast(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Manually book a pending unpaid utility forecast (idempotent with future portal syncs)."""
+        aid = int(body.get("account_id") or 0)
+        if aid <= 0:
+            raise ValueError("Podaj poprawne account_id konta mediów")
+        mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        return mgr.book_pending_utility_forecast(
+            account_id=aid,
+            external_key=str(body.get("external_key") or "").strip(),
+            document_number=str(body.get("document_number") or "").strip(),
+            paid_date=body.get("paid_date") or None,
+            amount=body.get("amount"),
+            paid_by=str(body.get("paid_by") or "").strip() or None,
+            include_vaults=bool(self.ctx.debug_mode),
+        )
+
     def sync_expenses_signal_board(self, *, month: str = "", force_new: bool = False) -> dict[str, Any]:
         board, hh = self._signal_board()
         if hh is None or board.signal is None or getattr(board.signal, "dry_run", True):
@@ -7361,6 +7377,8 @@ class AdminExtensions:
             extra_meta["agreement_number"] = str(body["agreement_number"]).strip()
         if "include_forecasts" in body:
             extra_meta["include_forecasts"] = bool(body.get("include_forecasts", True))
+        if "auto_book_prepaid_forecasts" in body:
+            extra_meta["auto_book_prepaid_forecasts"] = bool(body.get("auto_book_prepaid_forecasts", True))
 
         if mfa_state_id:
             st_rec = self._myorlen_mfa_states.get(mfa_state_id)
@@ -7459,6 +7477,8 @@ class AdminExtensions:
             extra_meta["ppe_number"] = str(body["ppe_number"]).strip()
         if "include_forecasts" in body:
             extra_meta["include_forecasts"] = bool(body.get("include_forecasts", True))
+        if "auto_book_prepaid_forecasts" in body:
+            extra_meta["auto_book_prepaid_forecasts"] = bool(body.get("auto_book_prepaid_forecasts", True))
 
         if mfa_state_id:
             st_rec = self._tauron_mfa_states.get(mfa_state_id)
@@ -7565,6 +7585,8 @@ class AdminExtensions:
                 creds[k] = body[k]
         if "include_forecasts" in body:
             creds["include_forecasts"] = bool(body.get("include_forecasts", True))
+        if "auto_book_prepaid_forecasts" in body:
+            creds["auto_book_prepaid_forecasts"] = bool(body.get("auto_book_prepaid_forecasts", True))
         acc = self.ctx.pg.upsert_receipt_provider_account(
             account_id=aid,
             provider=prov,
@@ -7657,8 +7679,16 @@ class AdminExtensions:
                         ),
                     )
                     jh.finish_done = int(res.get("saved_new") or 0)
-                    jh.finish_unit = "paragonów"
-                    jh.finish_detail = f"Nowe: {res.get('saved_new', 0)}, duplikaty pominięte: {res.get('skipped_duplicate', 0)}"
+                    jh.finish_unit = "dokumentów"
+                    pre_n = int(res.get("auto_booked_prepaid_count") or 0)
+                    pend_n = int(res.get("pending_forecasts_count") or 0)
+                    extra_bits: list[str] = []
+                    if pre_n > 0:
+                        extra_bits.append(f"auto-zaksięgowano prognoz do przodu: {pre_n}")
+                    if pend_n > 0:
+                        extra_bits.append(f"oczekujących prognoz: {pend_n}")
+                    extra_s = f" • {' • '.join(extra_bits)}" if extra_bits else ""
+                    jh.finish_detail = f"Nowe: {res.get('saved_new', 0)}, duplikaty pominięte: {res.get('skipped_duplicate', 0)}{extra_s}"
                     if int(res.get("saved_new") or 0) > 0:
                         try:
                             res["product_classifier_auto"] = self._get_product_classifier().maybe_auto_teach_after_sync(
@@ -7729,8 +7759,10 @@ class AdminExtensions:
                         ),
                     )
                     jh.finish_done = int(res.get("saved_new") or 0)
-                    jh.finish_unit = "paragonów"
-                    jh.finish_detail = f"Konta: {res.get('synced_accounts', 0)}, nowe e-paragony: {res.get('saved_new', 0)}, duplikaty: {res.get('skipped_duplicate', 0)}"
+                    jh.finish_unit = "dokumentów"
+                    pre_n = int(res.get("auto_booked_prepaid_count") or 0)
+                    pre_s = f", prognozy do przodu: {pre_n}" if pre_n > 0 else ""
+                    jh.finish_detail = f"Konta: {res.get('synced_accounts', 0)}, nowe: {res.get('saved_new', 0)}{pre_s}, duplikaty: {res.get('skipped_duplicate', 0)}"
                     if int(res.get("saved_new") or 0) > 0:
                         try:
                             res["product_classifier_auto"] = self._get_product_classifier().maybe_auto_teach_after_sync(
