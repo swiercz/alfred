@@ -350,7 +350,14 @@
       toInput.value = bounds.to;
       setActiveChip(key);
       container.closest(".card, .subpanel, .subcard")?.querySelectorAll(".btn-search-dirty").forEach((b) => b.classList.remove("btn-search-dirty"));
-      if (typeof cfg.onApply === "function") cfg.onApply(key, bounds);
+      if (typeof cfg.onApply === "function") {
+        withLoading(cfg.target || null, () => cfg.onApply(key, bounds), {
+          buttons: [btn],
+          isChip: true,
+          label: "⏳ Filtrowanie…",
+          minMs: 180,
+        });
+      }
     });
 
     const onManualDate = () => {
@@ -809,6 +816,112 @@
   }
 
   // ---------------------------------------------------------------------------
+  // VISUAL LOADING INDICATOR FOR LISTS, TABLES, CARDS & SEARCH BUTTONS
+  // ---------------------------------------------------------------------------
+
+  function _resolveLoadingHost(target) {
+    const el = typeof target === "string"
+      ? (target.startsWith("#") ? $id(target.slice(1)) : document.querySelector(target))
+      : target;
+    if (!el) return null;
+    if (el.tagName === "TBODY" || el.tagName === "TABLE") {
+      return el.closest(".table-wrap") || el.parentElement || el;
+    }
+    return el;
+  }
+
+  function _resolveLoadingHosts(targets) {
+    if (!targets) return [];
+    const arr = Array.isArray(targets) ? targets : [targets];
+    const out = [];
+    for (const t of arr) {
+      const h = _resolveLoadingHost(t);
+      if (h && !out.includes(h)) out.push(h);
+    }
+    return out;
+  }
+
+  function setLoading(targets, isLoading, opts) {
+    const cfg = opts || {};
+    const label = cfg.label || "⏳ Przeładowywanie…";
+    const hosts = _resolveLoadingHosts(targets);
+    for (const host of hosts) {
+      const cur = Number(host._uniLoadDepth || 0);
+      if (isLoading) {
+        host._uniLoadDepth = cur + 1;
+        host.setAttribute("data-uni-loading-label", label);
+        host.classList.add("uni-is-loading");
+        host.setAttribute("aria-busy", "true");
+      } else {
+        const next = Math.max(0, cur - 1);
+        host._uniLoadDepth = next;
+        if (next === 0) {
+          host.classList.remove("uni-is-loading");
+          host.removeAttribute("aria-busy");
+        }
+      }
+    }
+    const btns = []
+      .concat(cfg.button ? [cfg.button] : [])
+      .concat(Array.isArray(cfg.buttons) ? cfg.buttons : [])
+      .map((x) => (typeof x === "string" ? (x.startsWith("#") ? $id(x.slice(1)) : document.querySelector(x)) : x))
+      .filter(Boolean);
+    const cls = cfg.isChip ? "chip-is-loading" : "btn-is-loading";
+    for (const b of btns) {
+      const cur = Number(b._uniBtnLoadDepth || 0);
+      if (isLoading) {
+        b._uniBtnLoadDepth = cur + 1;
+        b.classList.add(cls);
+      } else {
+        const next = Math.max(0, cur - 1);
+        b._uniBtnLoadDepth = next;
+        if (next === 0) {
+          b.classList.remove("btn-is-loading", "chip-is-loading");
+        }
+      }
+    }
+  }
+
+  function withLoading(targets, fn, opts) {
+    const cfg = opts || {};
+    const minMs = cfg.minMs !== undefined ? Number(cfg.minMs) : 170;
+    const t0 = Date.now();
+    setLoading(targets, true, cfg);
+    let doneCalled = false;
+    const finish = () => {
+      if (doneCalled) return;
+      doneCalled = true;
+      const elapsed = Date.now() - t0;
+      const wait = Math.max(0, minMs - elapsed);
+      if (wait > 0) {
+        setTimeout(() => setLoading(targets, false, cfg), wait);
+      } else {
+        setLoading(targets, false, cfg);
+      }
+    };
+    try {
+      const res = typeof fn === "function" ? fn() : null;
+      if (res && typeof res.then === "function") {
+        return res.then(
+          (val) => {
+            finish();
+            return val;
+          },
+          (err) => {
+            finish();
+            throw err;
+          }
+        );
+      }
+      finish();
+      return res;
+    } catch (err) {
+      finish();
+      throw err;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // EXPLICIT "SZUKAJ" SEARCH-BAR HELPER (CHANGES WAIT FOR BUTTON CLICK / ENTER)
   // ---------------------------------------------------------------------------
 
@@ -836,7 +949,12 @@
 
     const runSearch = () => {
       setDirty(false);
-      if (typeof c.onSearch === "function") return c.onSearch();
+      if (typeof c.onSearch !== "function") return;
+      return withLoading(c.target || null, () => c.onSearch(), {
+        buttons: btnList,
+        label: c.label || "⏳ Wyszukiwanie…",
+        minMs: c.minMs !== undefined ? c.minMs : 180,
+      });
     };
 
     for (const el of ctrlList) {
@@ -1201,7 +1319,7 @@
           })
         );
       } else {
-        applyDomSort();
+        withLoading(tableEl, () => applyDomSort(), { label: "⏳ Sortowanie…", minMs: 140 });
       }
     });
 
@@ -1466,10 +1584,16 @@
             el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === key);
           });
           if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
-          applyClientFilters();
-          if (externalFilter) {
-            container.dispatchEvent(new CustomEvent("uni:filterchange", { detail: { query: state.query, dateFrom: state.dateFrom, dateTo: state.dateTo, preset: state.activePreset } }));
-          }
+          withLoading(
+            mountAnchor,
+            () => {
+              applyClientFilters();
+              if (externalFilter) {
+                container.dispatchEvent(new CustomEvent("uni:filterchange", { detail: { query: state.query, dateFrom: state.dateFrom, dateTo: state.dateTo, preset: state.activePreset } }));
+              }
+            },
+            { buttons: [btn], isChip: true, label: "⏳ Filtrowanie…", minMs: 150 }
+          );
         });
       }
 
@@ -2109,8 +2233,14 @@
       }
       setUniSearchDirty(false);
       if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
-      applyClientFilters();
-      emitExternalFilter();
+      withLoading(
+        mountAnchor,
+        () => {
+          applyClientFilters();
+          emitExternalFilter();
+        },
+        { buttons: searchBtn ? [searchBtn] : [], label: "⏳ Wyszukiwanie…", minMs: 160 }
+      );
     };
     if (searchBtn) {
       searchBtn.addEventListener("click", commitUniToolbarFilters);
@@ -2146,8 +2276,14 @@
           });
         }
         if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
-        applyClientFilters();
-        emitExternalFilter();
+        withLoading(
+          mountAnchor,
+          () => {
+            applyClientFilters();
+            emitExternalFilter();
+          },
+          { label: "⏳ Resetowanie…", minMs: 140 }
+        );
       });
     }
     if (bulkSelectAllEl) {
@@ -2265,6 +2401,7 @@
       container: "browse-date-presets",
       fromInput: "browse-date-from",
       toInput: "browse-date-to",
+      target: "#browse-tbody",
       presets: DATE_PRESETS,
       onApply: () => B().loadMemoryBrowse && B().loadMemoryBrowse().catch((e) => _toast(e.message, true)),
     });
@@ -2288,6 +2425,7 @@
       container: "bio-l1-date-presets",
       fromInput: "bio-l1-date-from",
       toInput: "bio-l1-date-to",
+      target: "#bio-l1-tbody",
       presets: DATE_PRESETS,
       onApply: () => B().loadBiometricsL1Attribution && B().loadBiometricsL1Attribution().catch((e) => _toast(e.message, true)),
     });
@@ -2303,6 +2441,7 @@
       container: "sent-date-presets",
       fromInput: "sent-date-from",
       toInput: "sent-date-to",
+      target: "#sent-items-tbody",
       presets: DATE_PRESETS,
       onApply: (key) => {
         const daysSel = $id("sent-days");
@@ -3770,6 +3909,7 @@
       container: "prod-clf-dict-date-presets",
       fromInput: "prod-clf-dict-date-from",
       toInput: "prod-clf-dict-date-to",
+      target: "#prod-clf-dict-tbody",
       onApply: () => window.AlfredLedger?.loadProductClassifierDictionary?.(),
     });
     enhanceList({
@@ -4056,6 +4196,8 @@
     syncMultiFilter,
     syncAllMultiFilters,
     initAllMultiFilters,
+    setLoading,
+    withLoading,
     wireExplicitSearchBar,
     extractSortKey,
     attachTableSorting,

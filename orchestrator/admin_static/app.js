@@ -10122,6 +10122,10 @@ async function runSentimentAsyncSearch({ append = false } = {}) {
     moreBtn.disabled = true;
     moreBtn.textContent = "⏳ Ładuję kolejne wyniki…";
   }
+  const loadingHost = !append ? "#sent-items-tbody" : null;
+  if (loadingHost && window.AlfredListKit?.setLoading) {
+    window.AlfredListKit.setLoading(loadingHost, true, { label: "⏳ Przeładowywanie wątków…" });
+  }
   try {
     const data = await apiJson(
       `/api/sentiment/search?${sentQueryString(params, { limit, offset })}`,
@@ -10149,6 +10153,10 @@ async function runSentimentAsyncSearch({ append = false } = {}) {
       statusEl.className = "pill pill-err";
     }
     showToast(`Błąd wyszukiwania sentymentu: ${err.message}`, true);
+  } finally {
+    if (loadingHost && window.AlfredListKit?.setLoading) {
+      window.AlfredListKit.setLoading(loadingHost, false);
+    }
   }
 }
 
@@ -11485,6 +11493,8 @@ document.addEventListener("DOMContentLoaded", () => {
   _wireSearch({
     controls: ["#bio-samples-person-filter", "#bio-samples-search"],
     button: "#btn-bio-samples-search",
+    target: "#bio-samples-tbody",
+    label: "⏳ Filtrowanie próbek…",
     onSearch: renderBiometricsSamplesTable,
   });
   $("#bio-inbox-show-recognized")?.addEventListener("change", () => loadBiometricsInbox());
@@ -11525,6 +11535,8 @@ document.addEventListener("DOMContentLoaded", () => {
   _wireSearch({
     controls: ["#bio-l1-speaker-filter", "#bio-l1-date-from", "#bio-l1-date-to", "#bio-l1-search"],
     button: "#btn-bio-l1-refresh",
+    target: "#bio-l1-tbody",
+    label: "⏳ Wyszukiwanie wypowiedzi L1…",
     onSearch: () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)),
   });
   $("#bio-l1-chk-all")?.addEventListener("change", (e) => {
@@ -12059,10 +12071,15 @@ document.addEventListener("DOMContentLoaded", () => {
       const mid = t.closest("[data-lightbox-msg]").getAttribute("data-lightbox-msg");
       if (mid) openMediaLightbox(mid);
     } else if (t.closest && t.closest("[data-msg-kind-chip]")) {
-      const qv = t.closest("[data-msg-kind-chip]").getAttribute("data-msg-kind-chip") || "";
+      const chip = t.closest("[data-msg-kind-chip]");
+      const qv = chip.getAttribute("data-msg-kind-chip") || "";
       $("#browse-layer").value = "messages";
       $("#browse-q").value = qv;
-      await loadMemoryBrowse();
+      if (window.AlfredListKit?.withLoading) {
+        await window.AlfredListKit.withLoading("#browse-tbody", () => loadMemoryBrowse(), { buttons: [chip], isChip: true, label: "⏳ Filtrowanie…", minMs: 160 });
+      } else {
+        await loadMemoryBrowse();
+      }
     } else if (t.closest && t.closest("[data-goto-tab]")) {
       const tb = t.closest("[data-goto-tab]").getAttribute("data-goto-tab");
       if (tb) switchTab(tb);
@@ -12481,14 +12498,20 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#browse-layer").addEventListener("change", () => {
     try { sessionStorage.setItem("alfred_browse_layer", $("#browse-layer").value); } catch {}
-    loadMemoryBrowse().catch((e) => showToast(e.message, true));
+    if (window.AlfredListKit?.withLoading) {
+      window.AlfredListKit.withLoading("#browse-tbody", () => loadMemoryBrowse(), { label: "⏳ Ładowanie warstwy…", minMs: 160 }).catch((e) => showToast(e.message, true));
+    } else {
+      loadMemoryBrowse().catch((e) => showToast(e.message, true));
+    }
   });
   _wireSearch({
     controls: ["#browse-scope", "#browse-zone", "#browse-date-from", "#browse-date-to", "#browse-q"],
     button: "#btn-browse",
+    target: "#browse-tbody",
+    label: "⏳ Przeszukiwanie pamięci…",
     onSearch: () => {
       try { if ($("#browse-scope")) sessionStorage.setItem("alfred_browse_scope", $("#browse-scope").value); } catch {}
-      loadMemoryBrowse().catch((e) => showToast(e.message, true));
+      return loadMemoryBrowse().catch((e) => showToast(e.message, true));
     },
   });
   $("#btn-browse-batch-clear")?.addEventListener("click", () => {
@@ -12580,6 +12603,8 @@ document.addEventListener("DOMContentLoaded", () => {
   _wireSearch({
     controls: ["#persons-search", "#persons-relation-filter"],
     button: "#btn-persons-search",
+    target: "#persons-tbody",
+    label: "⏳ Filtrowanie katalogu…",
     onSearch: renderPersonsTable,
   });
   $("#btn-person-modal-close")?.addEventListener("click", closePersonModal);
@@ -12634,6 +12659,8 @@ document.addEventListener("DOMContentLoaded", () => {
   _wireSearch({
     controls: ["#contacts-platform-filter", "#contacts-only-unmapped", "#contacts-search"],
     button: "#btn-contacts-search",
+    target: "#contacts-discovery-tbody",
+    label: "⏳ Skanowanie kontaktów…",
     onSearch: () => loadBridgeContactsDiscovery().catch((e) => showToast(e.message, true)),
   });
 
@@ -12961,6 +12988,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const kgMainSearchBar = _wireSearch({
     controls: ["#kg-filter-kind", "#kg-include-vaults", "#kg-filter-q"],
     button: "#btn-kg-search",
+    target: ["#kg-workspace", "#kg-entities-tbody"],
+    label: "⏳ Przeładowywanie Grafu…",
     onSearch: () => loadKG().catch((e) => showToast(e.message, true)),
   });
   $("#btn-kg-reset").addEventListener("click", () => {
@@ -13014,6 +13043,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const bfSelSearchBar = _wireSearch({
     controls: ["#bf-sel-type", "#bf-sel-owner", "#bf-sel-group", "#bf-sel-person", "#bf-sel-q", "#bf-sel-hide-ignored"],
     button: "#btn-bf-sel-search",
+    target: "#bf-sel-tbody",
+    label: "⏳ Filtrowanie czatów…",
     onSearch: () => renderBackfillChatsTable(),
   });
   $("#bf-sel-platform-pills")?.addEventListener("click", (e) => {
@@ -13022,7 +13053,11 @@ document.addEventListener("DOMContentLoaded", () => {
     backfillSelPlatform = btn.getAttribute("data-bf-plat") || "";
     populateBackfillGroupAndPersonSelects();
     bfSelSearchBar.clearDirty();
-    renderBackfillChatsTable();
+    if (window.AlfredListKit?.withLoading) {
+      window.AlfredListKit.withLoading("#bf-sel-tbody", () => renderBackfillChatsTable(), { buttons: [btn], isChip: true, label: "⏳ Filtrowanie…", minMs: 140 });
+    } else {
+      renderBackfillChatsTable();
+    }
   });
   $("#bf-sel-type")?.addEventListener("change", () => {
     const tv = $("#bf-sel-type").value;
@@ -13161,11 +13196,15 @@ document.addEventListener("DOMContentLoaded", () => {
   _wireSearch({
     controls: ["#chat-scopes-filter", "#chat-scopes-platform-filter", "#chat-scopes-owner-filter", "#chat-scopes-scope-filter", "#chat-scopes-type-filter"],
     button: "#btn-chat-scopes-search",
+    target: "#chat-scopes-tbody",
+    label: "⏳ Filtrowanie zakresów…",
     onSearch: renderBridgeChatScopesTable,
   });
   _wireSearch({
     controls: ["#ignored-plat-filter", "#ignored-type-filter", "#ignored-q-filter"],
     button: "#btn-ignored-search",
+    target: "#ignored-chats-tbody",
+    label: "⏳ Filtrowanie ignorowanych…",
     onSearch: renderIgnoredChatsTable,
   });
   $("#btn-ignored-goto-catalog")?.addEventListener("click", () => switchSectionSubtab("bridges", "backfill"));
@@ -13555,13 +13594,27 @@ document.addEventListener("DOMContentLoaded", () => {
       "#sent-q",
     ],
     buttons: ["#btn-sent-search", "#btn-sent-threads-search"],
+    target: ["#sent-items-tbody", ".sent-narrative-card", "#sent-kpi-grid"],
+    label: "⏳ Analizowanie sentymentu…",
     onSearch: () => triggerSentimentFilterUpdate(),
   });
 
-  const triggerSentimentFilterUpdate = () => {
+  const triggerSentimentFilterUpdate = (chipBtn = null) => {
     sentSearchBar.clearDirty();
-    runSentimentAsyncSearch({ append: false });
-    loadSentimentTab({ skipSearchReset: true }).catch((err) => showToast(err.message, true));
+    const runBoth = () =>
+      Promise.all([
+        runSentimentAsyncSearch({ append: false }),
+        loadSentimentTab({ skipSearchReset: true }).catch((err) => showToast(err.message, true)),
+      ]);
+    if (window.AlfredListKit?.withLoading) {
+      return window.AlfredListKit.withLoading([".sent-narrative-card", "#sent-kpi-grid"], runBoth, {
+        buttons: chipBtn ? [chipBtn] : [],
+        isChip: Boolean(chipBtn),
+        label: "⏳ Przeładowywanie analizy…",
+        minMs: 180,
+      });
+    }
+    return runBoth();
   };
   $("#sent-sort")?.addEventListener("change", () => {
     sentimentHeaderSortOverride = "";
@@ -13587,13 +13640,13 @@ document.addEventListener("DOMContentLoaded", () => {
     sentimentActiveCat = btn.getAttribute("data-sent-cat") || "all";
     if ($("#sent-chat")) $("#sent-chat").value = "";
     if (window.AlfredListKit?.syncMultiFilter) window.AlfredListKit.syncMultiFilter("#sent-chat");
-    triggerSentimentFilterUpdate();
+    triggerSentimentFilterUpdate(btn);
   });
   $("#sent-view-pills")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-sent-view]");
     if (!btn) return;
     sentimentActiveView = btn.getAttribute("data-sent-view") || "threads";
-    triggerSentimentFilterUpdate();
+    triggerSentimentFilterUpdate(btn);
   });
   $("#sent-days")?.addEventListener("change", () => {
     if ($("#sent-date-from")) $("#sent-date-from").value = "";
@@ -13839,6 +13892,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const logFilterSearchBar = _wireSearch({
     controls: ["#log-filter"],
     button: "#btn-log-filter-search",
+    target: "#docker-logs-pre",
+    label: "⏳ Filtrowanie logów…",
     onSearch: () => {
       try { sessionStorage.setItem("alfred_log_filter", $("#log-filter")?.value || ""); } catch {}
       renderFilteredDockerLogs();
@@ -13847,11 +13902,13 @@ document.addEventListener("DOMContentLoaded", () => {
   const logFetchSearchBar = _wireSearch({
     controls: ["#log-service", "#log-tail"],
     button: "#btn-load-logs",
+    target: "#docker-logs-pre",
+    label: "⏳ Pobieranie logów…",
     onSearch: () => {
       logFilterSearchBar.clearDirty();
       dockerLogsRawCache = "";
       try { sessionStorage.setItem("alfred_log_filter", $("#log-filter")?.value || ""); } catch {}
-      loadDockerLogs().catch((e) => showToast(e.message, true));
+      return loadDockerLogs().catch((e) => showToast(e.message, true));
     },
   });
   $("#log-autotail")?.addEventListener("change", () => {

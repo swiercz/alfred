@@ -2718,6 +2718,8 @@
       window.AlfredListKit.wireExplicitSearchBar({
         controls: ["#router-ex-q", "#router-ex-label"],
         button: "#btn-router-ex-search",
+        target: "#router-ex-tbody",
+        label: "⏳ Wyszukiwanie przykładów…",
         onSearch: () => ws.loadRouterExamples(),
       });
     } else {
@@ -2794,6 +2796,8 @@
       window.AlfredListKit.wireExplicitSearchBar({
         controls: ["#agent-prop-filter-agent", "#agent-prop-filter-kind", "#agent-prop-filter-scope"],
         button: "#btn-agent-prop-search",
+        target: "#agent-proposals-list",
+        label: "⏳ Filtrowanie propozycji…",
         onSearch: () => ws.renderAgentProposalsList(),
       });
     } else {
@@ -2815,6 +2819,8 @@
       window.AlfredListKit.wireExplicitSearchBar({
         controls: ["#admin-jobs-hist-filter", "#admin-jobs-hist-model"],
         button: "#btn-admin-jobs-hist-search",
+        target: "#admin-recent-jobs-tbody",
+        label: "⏳ Filtrowanie historii…",
         onSearch: applyJobsHistFilter,
       });
     } else {
@@ -2855,6 +2861,8 @@
       window.AlfredListKit.wireExplicitSearchBar({
         controls: ["#sent-learn-q", "#sent-learn-filter-lbl"],
         button: "#btn-sent-learn-search",
+        target: "#sent-learn-tbody",
+        label: "⏳ Wyszukiwanie przykładów…",
         onSearch: () => ws.loadSentimentLearning(),
       });
     } else {
@@ -2928,6 +2936,8 @@
       window.AlfredListKit.wireExplicitSearchBar({
         controls: ["#cal-ev-filter-cal", "#cal-ev-filter-days", "#cal-ev-filter-bucket", "#cal-ev-filter-person"],
         button: "#btn-cal-ev-search",
+        target: "#cal-events-tbody",
+        label: "⏳ Ładowanie wydarzeń…",
         onSearch: () => ws.loadCalendarEvents(),
       });
     } else {
@@ -2951,6 +2961,8 @@
       ? window.AlfredListKit.wireExplicitSearchBar({
           controls: ["#kg-date-from", "#kg-date-to", "#kg-ego-isolate", "#kg-ego-hops"],
           button: "#btn-kg-time-search",
+          target: "#kg-workspace",
+          label: "⏳ Filtrowanie Grafu…",
           onSearch: _applyKgFiltersNow,
         })
       : { clearDirty: () => {} };

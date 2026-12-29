@@ -4281,3 +4281,83 @@ th.uni-sortable-th.is-sort-desc .uni-sort-ind {
 tr.uni-sort-group-hidden {
   display: none !important;
 }
+
+/* =========================================================================
+   VISUAL LOADING FEEDBACK FOR FILTERS, SEARCH, PILLS & SORTING
+   (Pure CSS pseudo-elements — zero DOM mutations, GPU-light)
+   ========================================================================= */
+@keyframes uniShimmerBar {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@keyframes uniLoadingPulse {
+  0%, 100% { opacity: 1; transform: translateX(-50%) scale(1); }
+  50% { opacity: 0.88; transform: translateX(-50%) scale(0.985); }
+}
+@keyframes uniSpin {
+  to { transform: rotate(360deg); }
+}
+.uni-is-loading {
+  position: relative !important;
+  min-height: 44px;
+}
+.uni-is-loading > table,
+.uni-is-loading > div,
+.uni-is-loading > pre,
+.uni-is-loading > ul {
+  opacity: 0.42;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+.uni-is-loading::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 25;
+  pointer-events: none;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.12) 0%, #38bdf8 35%, #818cf8 65%, rgba(56, 189, 248, 0.12) 100%);
+  background-size: 200% 100%;
+  animation: uniShimmerBar 1.05s linear infinite;
+}
+.uni-is-loading::after {
+  content: attr(data-uni-loading-label);
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  pointer-events: none;
+  padding: 5px 13px;
+  border-radius: 999px;
+  background: #0f172a;
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  color: #e0f2fe;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 8px 24px rgba(2, 6, 23, 0.72);
+  animation: uniLoadingPulse 1.1s ease-in-out infinite;
+}
+.btn-is-loading,
+.chip-is-loading {
+  position: relative;
+  opacity: 0.88;
+  cursor: progress !important;
+}
+.btn-is-loading::before,
+.chip-is-loading::before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 6px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  vertical-align: -1px;
+  animation: uniSpin 0.65s linear infinite;
+}

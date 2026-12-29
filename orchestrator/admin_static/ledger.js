@@ -360,7 +360,7 @@
     }
     syncOverviewPeriodControls();
     highlightOverviewPreset(preset);
-    loadExpensesOverviewOnly();
+    return loadExpensesOverviewOnly();
   }
 
   function buildOverviewPeriodParams(qs) {
@@ -2107,6 +2107,8 @@
     _wireExplicit({
       controls: ["#shop-filter-status", "#shop-filter-cat", "#shop-filter-store", "#shop-filter-scope"],
       button: "#btn-shop-filter-search",
+      target: "#shopping-items-tbody",
+      label: "⏳ Filtrowanie listy zakupów…",
       onSearch: () => loadShoppingTab(),
     });
 
@@ -2134,6 +2136,8 @@
     const expOvSearchBar = _wireExplicit({
       controls: ["#exp-ov-period-mode", "#exp-month-picker", "#exp-year-picker", "#exp-ov-date-from", "#exp-ov-date-to", "#exp-filter-scope"],
       button: "#btn-exp-ov-search",
+      target: ["#exp-kpi-cards", "#exp-categories-bars", "#exp-basket-analytics-box"],
+      label: "⏳ Przeliczanie podsumowania…",
       onSearch: () => loadExpensesOverviewOnly(),
     });
 
@@ -2141,7 +2145,15 @@
       const btn = e.target.closest("[data-exp-preset]");
       if (!btn) return;
       expOvSearchBar.clearDirty();
-      applyOverviewPreset(btn.dataset.expPreset);
+      if (window.AlfredListKit?.withLoading) {
+        window.AlfredListKit.withLoading(
+          ["#exp-kpi-cards", "#exp-categories-bars", "#exp-basket-analytics-box"],
+          () => applyOverviewPreset(btn.dataset.expPreset),
+          { buttons: [btn], isChip: true, label: "⏳ Przeliczanie okresu…", minMs: 180 }
+        );
+      } else {
+        applyOverviewPreset(btn.dataset.expPreset);
+      }
     });
 
     $("#btn-exp-month-prev")?.addEventListener("click", () => {
@@ -2152,7 +2164,11 @@
         syncOverviewPeriodControls();
         highlightOverviewPreset(el.value === shiftMonthIso(currentMonthIso(), -1) ? "prev_month" : el.value === currentMonthIso() ? "cur_month" : "");
         expOvSearchBar.clearDirty();
-        loadExpensesOverviewOnly();
+        if (window.AlfredListKit?.withLoading) {
+          window.AlfredListKit.withLoading(["#exp-kpi-cards", "#exp-categories-bars", "#exp-basket-analytics-box"], () => loadExpensesOverviewOnly(), { buttons: ["#btn-exp-month-prev"], label: "⏳ Przeładowywanie…", minMs: 160 });
+        } else {
+          loadExpensesOverviewOnly();
+        }
       }
     });
     $("#btn-exp-month-next")?.addEventListener("click", () => {
@@ -2163,7 +2179,11 @@
         syncOverviewPeriodControls();
         highlightOverviewPreset(el.value === currentMonthIso() ? "cur_month" : el.value === shiftMonthIso(currentMonthIso(), -1) ? "prev_month" : "");
         expOvSearchBar.clearDirty();
-        loadExpensesOverviewOnly();
+        if (window.AlfredListKit?.withLoading) {
+          window.AlfredListKit.withLoading(["#exp-kpi-cards", "#exp-categories-bars", "#exp-basket-analytics-box"], () => loadExpensesOverviewOnly(), { buttons: ["#btn-exp-month-next"], label: "⏳ Przeładowywanie…", minMs: 160 });
+        } else {
+          loadExpensesOverviewOnly();
+        }
       }
     });
     $("#btn-exp-year-prev")?.addEventListener("click", () => {
@@ -2175,7 +2195,11 @@
         syncOverviewPeriodControls();
         highlightOverviewPreset(Number(el.value) === new Date().getFullYear() - 1 ? "prev_year" : Number(el.value) === new Date().getFullYear() ? "cur_year" : "");
         expOvSearchBar.clearDirty();
-        loadExpensesOverviewOnly();
+        if (window.AlfredListKit?.withLoading) {
+          window.AlfredListKit.withLoading(["#exp-kpi-cards", "#exp-categories-bars", "#exp-basket-analytics-box"], () => loadExpensesOverviewOnly(), { buttons: ["#btn-exp-year-prev"], label: "⏳ Przeładowywanie…", minMs: 160 });
+        } else {
+          loadExpensesOverviewOnly();
+        }
       }
     });
     $("#btn-exp-year-next")?.addEventListener("click", () => {
@@ -2187,7 +2211,11 @@
         syncOverviewPeriodControls();
         highlightOverviewPreset(Number(el.value) === new Date().getFullYear() ? "cur_year" : Number(el.value) === new Date().getFullYear() - 1 ? "prev_year" : "");
         expOvSearchBar.clearDirty();
-        loadExpensesOverviewOnly();
+        if (window.AlfredListKit?.withLoading) {
+          window.AlfredListKit.withLoading(["#exp-kpi-cards", "#exp-categories-bars", "#exp-basket-analytics-box"], () => loadExpensesOverviewOnly(), { buttons: ["#btn-exp-year-next"], label: "⏳ Przeładowywanie…", minMs: 160 });
+        } else {
+          loadExpensesOverviewOnly();
+        }
       }
     });
 
@@ -2195,11 +2223,15 @@
     _wireExplicit({
       controls: ["#exp-single-filter-scope", "#exp-filter-cat", "#exp-filter-payer", "#exp-filter-ben", "#exp-filter-source"],
       button: "#btn-exp-single-search",
+      target: "#expenses-single-tbody",
+      label: "⏳ Wyszukiwanie wydatków…",
       onSearch: () => loadSingleExpensesOnly(),
     });
     _wireExplicit({
       controls: ["#rec-filter-payer", "#rec-filter-ben", "#rec-filter-type"],
       button: "#btn-rec-filter-search",
+      target: "#expenses-recurring-tbody",
+      label: "⏳ Filtrowanie rachunków…",
       onSearch: () => {
         if (expensesCache) renderRecurringExpensesTable(expensesCache);
       },
@@ -2879,6 +2911,8 @@
       window.AlfredListKit.wireExplicitSearchBar({
         controls: ["#er-filter-q", "#er-filter-provider", "#er-filter-status"],
         button: "#btn-er-filter-search",
+        target: "#ereceipts-accounts-list",
+        label: "⏳ Filtrowanie kont…",
         onSearch: renderFilteredEReceiptAccounts,
       });
     } else {
@@ -3616,6 +3650,8 @@
       window.AlfredListKit.wireExplicitSearchBar({
         controls: ["#pantry-filter-urgency", "#pantry-filter-q"],
         button: "#btn-pantry-filter-search",
+        target: "#pantry-products-tbody",
+        label: "⏳ Filtrowanie spiżarni…",
         onSearch: () => _renderPantryTable(false),
       });
     } else {
@@ -3625,7 +3661,11 @@
     $("#pantry-products-tbody")?.addEventListener("uni:sortchange", (e) => {
       const d = e.detail || {};
       pantrySort = { dataColIndex: Number(d.dataColIndex ?? -1), dir: String(d.dir || "") };
-      _renderPantryTable(false);
+      if (window.AlfredListKit?.withLoading) {
+        window.AlfredListKit.withLoading("#pantry-products-tbody", () => _renderPantryTable(false), { label: "⏳ Sortowanie…", minMs: 140 });
+      } else {
+        _renderPantryTable(false);
+      }
     });
     $("#expenses-single-tbody")?.addEventListener("uni:filterchange", () => {
       expensesSingleRenderLimit = EXP_SINGLE_CHUNK;
@@ -3635,14 +3675,22 @@
       const d = e.detail || {};
       expensesSingleSort = { dataColIndex: Number(d.dataColIndex ?? -1), dir: String(d.dir || "") };
       expensesSingleRenderLimit = EXP_SINGLE_CHUNK;
-      _paintSingleExpensesChunk();
+      if (window.AlfredListKit?.withLoading) {
+        window.AlfredListKit.withLoading("#expenses-single-tbody", () => _paintSingleExpensesChunk(), { label: "⏳ Sortowanie…", minMs: 140 });
+      } else {
+        _paintSingleExpensesChunk();
+      }
     });
     $("#prod-clf-dict-tbody")?.addEventListener("uni:sortchange", (e) => {
       const d = e.detail || {};
       const colKeys = ["name", "merchant", "seen", "updated", "category"];
       const key = colKeys[Number(d.dataColIndex ?? -1)] || "";
       prodClfDictState.sort = key && d.dir ? `${key}_${d.dir}` : "";
-      loadProductClassifierDictionary({ append: false });
+      if (window.AlfredListKit?.withLoading) {
+        window.AlfredListKit.withLoading("#prod-clf-dict-tbody", () => loadProductClassifierDictionary({ append: false }), { label: "⏳ Sortowanie słownika…", minMs: 160 });
+      } else {
+        loadProductClassifierDictionary({ append: false });
+      }
     });
 
     const _applyPantryPropFilter = () => {
@@ -3650,11 +3698,19 @@
       if (!box) return;
       const inp = box.querySelector(".pantry-prop-filter-q");
       const btn = box.querySelector(".pantry-prop-filter-apply");
+      const itemsEl = box.querySelector(".pantry-prop-items") || box;
       if (btn) btn.classList.remove("btn-search-dirty");
-      const q = (inp?.value || "").trim().toLowerCase();
-      box.querySelectorAll(".pantry-prop-items > .home-att-row").forEach((row) => {
-        row.classList.toggle("uni-row-hidden", Boolean(q && !String(row.dataset.panPropHay || "").includes(q)));
-      });
+      const run = () => {
+        const q = (inp?.value || "").trim().toLowerCase();
+        box.querySelectorAll(".pantry-prop-items > .home-att-row").forEach((row) => {
+          row.classList.toggle("uni-row-hidden", Boolean(q && !String(row.dataset.panPropHay || "").includes(q)));
+        });
+      };
+      if (window.AlfredListKit?.withLoading) {
+        window.AlfredListKit.withLoading(itemsEl, run, { buttons: btn ? [btn] : [], label: "⏳ Filtrowanie…", minMs: 140 });
+      } else {
+        run();
+      }
     };
     $("#pantry-proposals-box")?.addEventListener("input", (e) => {
       const inp = e.target.closest(".pantry-prop-filter-q");
@@ -3846,6 +3902,8 @@
       window.AlfredListKit.wireExplicitSearchBar({
         controls: ["#exp-basket-group", "#exp-basket-merchant"],
         button: "#btn-exp-basket-search",
+        target: "#exp-basket-analytics-box",
+        label: "⏳ Filtrowanie koszyka…",
         onSearch: () => {
           const an = expensesCache?.analytics || {};
           renderExpensesBasketSection(an.items_analytics || null, an.period_label || an.month || "");
@@ -3862,6 +3920,8 @@
       ? window.AlfredListKit.wireExplicitSearchBar({
           controls: ["#shop-an-group", "#shop-an-merchant", "#shop-an-scope", "#shop-an-date-from", "#shop-an-date-to"],
           button: "#btn-shop-an-search",
+          target: "#shop-an-content",
+          label: "⏳ Analizowanie koszyka…",
           onSearch: () => {
             const df = ($("#shop-an-date-from")?.value || "").trim();
             const dtVal = ($("#shop-an-date-to")?.value || "").trim();
@@ -3876,7 +3936,7 @@
                 b.classList.add("btn-secondary");
               });
             }
-            loadShoppingAnalyticsPanel();
+            return loadShoppingAnalyticsPanel();
           },
         })
       : { clearDirty: () => {} };
@@ -3885,12 +3945,20 @@
       btn.addEventListener("click", () => {
         shopAnSearchBar.clearDirty();
         applyShoppingAnalyticsPreset(btn.dataset.shopAnPreset || "all");
-        loadShoppingAnalyticsPanel();
+        if (window.AlfredListKit?.withLoading) {
+          window.AlfredListKit.withLoading("#shop-an-content", () => loadShoppingAnalyticsPanel(), { buttons: [btn], isChip: true, label: "⏳ Przeliczanie okresu…", minMs: 180 });
+        } else {
+          loadShoppingAnalyticsPanel();
+        }
       });
     });
     $("#btn-shop-an-refresh")?.addEventListener("click", () => {
       shopAnSearchBar.clearDirty();
-      loadShoppingAnalyticsPanel();
+      if (window.AlfredListKit?.withLoading) {
+        window.AlfredListKit.withLoading("#shop-an-content", () => loadShoppingAnalyticsPanel(), { buttons: ["#btn-shop-an-refresh"], label: "⏳ Odświeżanie…", minMs: 160 });
+      } else {
+        loadShoppingAnalyticsPanel();
+      }
     });
 
     // Product Classifier (Local ML + Batched Gemini Teacher) events
@@ -3920,6 +3988,8 @@
       window.AlfredListKit.wireExplicitSearchBar({
         controls: ["#prod-clf-dict-q", "#prod-clf-dict-src", "#prod-clf-dict-cat", "#prod-clf-dict-merch", "#prod-clf-dict-date-from", "#prod-clf-dict-date-to"],
         button: "#btn-prod-clf-dict-search",
+        target: "#prod-clf-dict-tbody",
+        label: "⏳ Przeszukiwanie słownika…",
         onSearch: () => loadProductClassifierDictionary(),
       });
     } else {
@@ -3944,7 +4014,11 @@
         applyFiltBtn.classList.remove("btn-search-dirty");
         const ctxKey = applyFiltBtn.dataset.basketCtx || "shopping";
         const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
-        applyBasketItemsFilter(containerEl, ctxKey);
+        if (window.AlfredListKit?.withLoading) {
+          window.AlfredListKit.withLoading(containerEl, () => applyBasketItemsFilter(containerEl, ctxKey), { buttons: [applyFiltBtn], label: "⏳ Filtrowanie pozycji…", minMs: 150 });
+        } else {
+          applyBasketItemsFilter(containerEl, ctxKey);
+        }
         return;
       }
       const moreBtn = e.target?.closest?.(".basket-lazy-more, .basket-lazy-all");

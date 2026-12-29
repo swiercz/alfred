@@ -2007,6 +2007,8 @@
       ? window.AlfredListKit.wireExplicitSearchBar({
           controls: ["#inbox-f-date-from", "#inbox-f-date-to", "#inbox-f-scope", "#inbox-f-category", "#inbox-f-date-src", "#inbox-f-conf", "#inbox-f-q"],
           button: "#btn-inbox-filter-apply",
+          target: "#inbox-unconf-list",
+          label: "⏳ Wyszukiwanie faktów L3…",
           onSearch: () => ext.loadKnowledgeInbox(),
         })
       : { clearDirty: () => {} };
@@ -2328,7 +2330,13 @@
       const logChip = t.closest?.("[data-quick-log-svc]");
       if (logChip) {
         dockerLogsRawCache = "";
-        loadDockerLogs(logChip.dataset.quickLogSvc).catch((err) => showToast(err.message, true));
+        $("#btn-load-logs")?.classList.remove("btn-search-dirty");
+        const runLog = () => loadDockerLogs(logChip.dataset.quickLogSvc).catch((err) => showToast(err.message, true));
+        if (window.AlfredListKit?.withLoading) {
+          window.AlfredListKit.withLoading("#docker-logs-pre", runLog, { buttons: [logChip], isChip: true, label: "⏳ Pobieranie logów…", minMs: 160 });
+        } else {
+          runLog();
+        }
         return;
       }
 
@@ -2532,7 +2540,11 @@
           el.classList.toggle("is-active", el.dataset.inboxDatePreset === p);
         });
         $("#btn-inbox-filter-apply")?.classList.remove("btn-search-dirty");
-        ext.loadKnowledgeInbox();
+        if (window.AlfredListKit?.withLoading) {
+          window.AlfredListKit.withLoading("#inbox-unconf-list", () => ext.loadKnowledgeInbox(), { buttons: [inbDatePreset], isChip: true, label: "⏳ Filtrowanie faktów…", minMs: 160 });
+        } else {
+          ext.loadKnowledgeInbox();
+        }
         return;
       }
 

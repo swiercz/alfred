@@ -431,6 +431,13 @@ class TestAdminStaticJs(unittest.TestCase):
         self.assertIn("uni:sortchange", led_src)
         self.assertIn("uni:sortchange", app_src)
 
+        # 7. Visual loading feedback during filter / search / quick-pill / sort transitions
+        self.assertIn("function setLoading(", lk_src)
+        self.assertIn("function withLoading(", lk_src)
+        self.assertIn(".uni-is-loading", css_src)
+        self.assertIn(".btn-is-loading", css_src)
+        self.assertIn(".chip-is-loading", css_src)
+
 
 if __name__ == "__main__":
     unittest.main()
