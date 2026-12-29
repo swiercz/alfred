@@ -47,6 +47,7 @@
         <div class="nav-group-label">Źródła i Integracje</div>
         <button class="nav-btn" data-tab="bridges"><span class="nav-lbl">📱 Komunikatory</span><span class="nav-badge nav-badge-err hidden" id="nav-badge-bridges">!</span></button>
         <button class="nav-btn" data-tab="calendars"><span class="nav-lbl">📅 Kalendarze</span><span class="nav-badge hidden" id="nav-badge-calendars">0</span></button>
+        <button class="nav-btn" data-tab="accounts"><span class="nav-lbl">🔗 Połączone konta</span><span class="nav-badge hidden" id="nav-badge-accounts">0</span></button>
 
         <div class="nav-group-label">System</div>
         <button class="nav-btn" data-tab="system"><span class="nav-lbl">⚙️ System i Administracja</span></button>
@@ -1078,7 +1079,6 @@
           <button type="button" class="subtab-btn" data-subtab="single">🛒 Zakupy i wydatki</button>
           <button type="button" class="subtab-btn" data-subtab="recurring">🧾 Opłaty</button>
           <button type="button" class="subtab-btn" data-subtab="vehicles">🚗 Pojazdy</button>
-          <button type="button" class="subtab-btn" data-subtab="ereceipts">🏪 E-Paragony (Lidl / Biedronka)</button>
         </div>
 
         <div id="subpanel-expenses-overview" class="subpanel active">
@@ -1437,8 +1437,9 @@
                 <h2>🛒 Zakupy i wydatki</h2>
                 <div class="muted-note mt-4">Paragony, e-paragony (Lidl / Biedronka), <strong>faktury</strong>, <strong>potwierdzenia płatności</strong> i inne zakupy. Kliknij <strong>✏️</strong>, aby edytować dowolny wpis lub przenieść go do Opłat / Pojazdów.</div>
               </div>
-              <div class="btn-row" style="gap:6px">
+              <div class="btn-row" style="gap:6px;flex-wrap:wrap">
                 <button type="button" class="btn btn-primary btn-sm" data-goto-exp-add="purchases">➕ Dodaj wydatek / Skan</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-goto-tab="accounts/list" title="Zarządzaj podłączonymi kontami (Lidl, Biedronka, Rossmann, myORLEN) i backfill">🔗 Połączone konta →</button>
                 <button type="button" id="btn-exp-export-csv-single" class="btn btn-secondary btn-sm">⬇️ Eksport CSV</button>
               </div>
             </div>
@@ -1549,6 +1550,7 @@
                 <button type="button" class="btn btn-secondary btn-sm" data-goto-exp-add="bill_onetime">➕ Jednorazowa opłata / Skan</button>
                 <button type="button" id="btn-rec-backfill-open" class="btn btn-secondary btn-sm" title="Zaksięguj wybrane stałe opłaty wstecz za wybrany zakres dat (bez duplikatów)">📅 Zaksięguj stałe wstecz</button>
                 <button type="button" id="btn-rec-materialize" class="btn btn-secondary btn-sm">⚡ Nalicz należne stałe teraz</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-goto-tab="accounts/list" title="Podłącz eBOK myORLEN (Gaz) i inne konta rachunków">🔗 Połączone konta →</button>
               </div>
             </div>
 
@@ -1721,352 +1723,6 @@
               </div>
             </div>
             <div id="vehicles-recurring-list" class="kv-list mt-8"></div>
-          </div>
-        </div>
-
-        <div id="subpanel-expenses-ereceipts" class="subpanel">
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>🏪 Automatyczne E-Paragony i Rachunki — Lidl, Biedronka, Rossmann &amp; myORLEN</h2>
-                <div class="muted-note mt-4">Podłącz konta <strong>Lidl Plus (PL)</strong>, <strong>Moja Biedronka</strong>, <strong>Rossmann PL</strong> oraz <strong>eBOK myORLEN (Gaz)</strong> dla domowników. Alfred automatycznie pobiera paragony i faktury za gaz, wiąże rachunki za gaz z istniejącymi lub dodanymi później <strong>Opłatami zmiennymi</strong>, deduplikuje względem OCR i wpisów ręcznych oraz archiwizuje oryginały (JSON/PDF) w <code>/data/assets/receipts/</code>.</div>
-              </div>
-              <div class="btn-row">
-                <select id="er-sync-days" class="select-sm" title="Zakres czasowy historii (backfill) dla zaznaczonych kont e-paragonów">
-                  <option value="30">📅 Ostatnie 30 dni</option>
-                  <option value="90" selected>📅 Ostatnie 90 dni</option>
-                  <option value="180">📅 Ostatnie 6 miesięcy</option>
-                  <option value="365">📅 Ostatni rok (12 mies.)</option>
-                  <option value="730">📅 Ostatnie 2 lata</option>
-                  <option value="0">🗄️ Cała dostępna historia</option>
-                </select>
-                <button type="button" id="btn-ereceipts-sync-all" class="btn btn-primary btn-sm">🔄 Backfill zaznaczonych</button>
-                <button type="button" id="btn-ereceipts-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
-              </div>
-            </div>
-            <div class="btn-row mt-8" style="flex-wrap:wrap;gap:6px;align-items:center">
-              <input type="text" id="er-filter-q" class="input-sm" placeholder="🔎 Filtruj konta (nazwa, domownik, tryb, e-mail)…" style="min-width:200px;flex:1" />
-              <select id="er-filter-provider" class="select-sm" title="Filtruj po sieci sklepów">
-                <option value="">🏪 Wszystkie sieci</option>
-                <option value="lidl">🟡 Lidl Plus</option>
-                <option value="biedronka">🐞 Moja Biedronka</option>
-                <option value="rossmann">💄 Rossmann PL</option>
-                <option value="myorlen">🔥 eBOK myORLEN (Gaz)</option>
-              </select>
-              <select id="er-filter-status" class="select-sm" title="Filtruj po statusie konta">
-                <option value="">Wszystkie statusy</option>
-                <option value="connected">🟢 Połączono</option>
-                <option value="needs_reauth">🟡 Wymaga odnowienia</option>
-                <option value="error">🔴 Błąd</option>
-                <option value="disabled">⏸️ Auto-sync wyłączony</option>
-              </select>
-              <button type="button" id="btn-er-filter-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
-              <span id="er-filter-count" class="pill pill-muted">0 kont</span>
-            </div>
-            <div id="er-backfill-toolbar" class="quick-prompts mt-8 hidden" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
-              <div class="quick-prompts" style="gap:6px;flex-wrap:wrap">
-                <span class="muted-note" style="font-size:12px">Zaznacz:</span>
-                <button type="button" class="chip" data-er-sel-preset="all">☑️ Wszystkie widoczne</button>
-                <button type="button" class="chip" data-er-sel-preset="lidl">🟡 Tylko Lidl</button>
-                <button type="button" class="chip" data-er-sel-preset="biedronka">🐞 Tylko Biedronka</button>
-                <button type="button" class="chip" data-er-sel-preset="rossmann">💄 Tylko Rossmann</button>
-                <button type="button" class="chip" data-er-sel-preset="myorlen">🔥 Tylko myORLEN</button>
-                <button type="button" class="chip" data-er-sel-preset="none">☐ Odznacz</button>
-                <span id="er-selected-count-pill" class="pill pill-blue">Zaznaczono: 0</span>
-              </div>
-              <div class="btn-row" style="gap:6px;flex-wrap:wrap">
-                <button type="button" class="btn btn-secondary btn-xs" data-er-bulk-act="enable" title="Włącz automatyczną synchronizację dla zaznaczonych kont">▶️ Włącz auto-sync</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-er-bulk-act="disable" title="Wyłącz automatyczną synchronizację dla zaznaczonych kont">⏸️ Wyłącz auto-sync</button>
-                <button type="button" class="btn btn-danger btn-xs" data-er-bulk-act="delete" title="Usuń zaznaczone konta e-paragonów (pobrane wydatki pozostaną)">🗑️ Usuń zaznaczone</button>
-              </div>
-            </div>
-            <div id="ereceipts-sync-banner" class="mt-8"></div>
-            <div id="ereceipts-accounts-list" class="grid-2 mt-12" style="gap:10px">
-              <div class="muted-note">Ładowanie połączonych kont e-paragonów…</div>
-            </div>
-          </div>
-
-          <div class="card mt-12">
-            <div class="card-header">
-              <div>
-                <h2 id="er-form-heading">➕ Podłącz lub edytuj konto Lidl / Biedronka / Rossmann / myORLEN</h2>
-                <div class="muted-note mt-4">Obsługiwane są 4 tryby: <strong>Logowanie bezpośrednie</strong> (Rossmann PL oraz eBOK myORLEN / OrlenID + ew. kod SMS — zapisywana jest wyłącznie sesja/token, nigdy hasło), <strong>OAuth2 PKCE</strong> (Lidl Plus / Biedronka), <strong>Token sesyjny / API</strong> oraz <strong>Automatyczna skrzynka IMAP</strong>.</div>
-              </div>
-              <button type="button" id="btn-er-form-reset" class="btn btn-secondary btn-sm hidden">✖ Anuluj edycję</button>
-            </div>
-
-            <form id="er-account-form" class="mt-12">
-              <input type="hidden" id="er-acc-id" value="" />
-              <input type="hidden" id="er-oauth-state" value="" />
-              <div class="controls-grid">
-                <label>
-                  Sieć / Dostawca
-                  <select id="er-provider">
-                    <option value="lidl">🟡 Lidl Plus (PL)</option>
-                    <option value="biedronka">🐞 Moja Biedronka</option>
-                    <option value="rossmann">💄 Rossmann PL (Klub Rossmann)</option>
-                    <option value="myorlen">🔥 eBOK myORLEN (Gaz / PGNiG)</option>
-                  </select>
-                </label>
-                <label>
-                  Tryb połączenia
-                  <select id="er-auth-mode">
-                    <option value="oauth_token">🔐 OAuth2 PKCE / Refresh Token (Lidl Plus / Biedronka)</option>
-                    <option value="credentials">🔑 Logowanie e-mail + hasło → sesja (Rossmann PL / eBOK myORLEN)</option>
-                    <option value="imap_email">📧 Automatyczna skrzynka IMAP (wszystkie sieci)</option>
-                    <option value="session_token">🪙 Token sesyjny Bearer / AuthToken / własny endpoint API</option>
-                  </select>
-                </label>
-                <label>
-                  Nazwa konta
-                  <input type="text" id="er-label" placeholder="np. Lidl Plus — Przemek" />
-                </label>
-                <label>
-                  Domyślny płatnik (właściciel konta)
-                  <select id="er-owner">
-                    <option value="przemek">👤 Przemek</option>
-                    <option value="marta">👤 Marta</option>
-                  </select>
-                </label>
-                <label>
-                  Domyślne „Dotyczy”
-                  <select id="er-beneficiary">
-                    <option value="wspolne">👥 Wspólne</option>
-                    <option value="dom">🏠 Dom</option>
-                    <option value="romek">🧒 Romek</option>
-                    <option value="przemek">👤 Przemek</option>
-                    <option value="marta">👤 Marta</option>
-                  </select>
-                </label>
-                <label>
-                  Zakres pamięci / wydatków
-                  <select id="er-scope">
-                    <option value="HOUSEHOLD">🏠 Wspólne (HOUSEHOLD)</option>
-                    <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
-                    <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
-                  </select>
-                </label>
-                <label>
-                  Auto-synchronizacja co (min)
-                  <input type="number" id="er-interval" min="5" max="1440" value="60" />
-                </label>
-              </div>
-
-              <div class="controls-toggles mt-8">
-                <label class="chk"><input type="checkbox" id="er-enabled" checked /> ✅ Aktywna automatyczna synchronizacja w tle</label>
-                <label class="chk" title="Automatycznie oznacza na Liście zakupów produkty znalezione na nowym e-paragonie"><input type="checkbox" id="er-auto-shop" /> 🛒 Odhaczaj kupione pozycje z Listy zakupów</label>
-              </div>
-
-              <!-- Mode A: OAuth2 PKCE / Refresh Token -->
-              <div id="er-mode-oauth" class="subcard mt-12">
-                <div class="dbg-sec-title">🔐 Krok 1: Logowanie OAuth2 PKCE w Twojej przeglądarce (lub wklej gotowy Refresh Token)</div>
-                <div class="muted-note mt-4" id="er-oauth-help">Kliknij przycisk poniżej, aby wygenerować oficjalny link logowania Lidl Plus. Zaloguj się (w tym ew. kod SMS). Po udanym zalogowaniu Lidl przekierowuje na adres aplikacji mobilnej <code>com.lidlplus.app://callback?code=…</code>, którego przeglądarka na komputerze nie otworzy — <strong>w Safari komunikat „Safari cannot open the page because the address is invalid” oznacza, że logowanie się UDAŁO!</strong> Wklej poniżej link, nagłówek <code>Location:</code> z Safari albo komunikat z Konsoli Chrome.</div>
-                <details class="mt-4" style="font-size:12px">
-                  <summary style="cursor:pointer;color:var(--accent)">🍏 Instrukcja dla Safari (macOS) i Chrome/Firefox — jak skopiować <code>code=…</code></summary>
-                  <div class="muted-note mt-4" style="line-height:1.5">
-                    <div><strong>Opcja 1 (najszybsza — Chrome / Brave / Edge / Firefox):</strong> Kliknij <em>„📋 Kopiuj link logowania”</em>, wklej go w Chrome, otwórz Konsolę (<code>⌥⌘J</code>) i zaloguj się. W Konsoli pojawi się linia <code>Failed to launch 'com.lidlplus.app://callback?code=…'</code> — skopiuj całą tę linię i wklej w pole poniżej.</div>
-                    <div class="mt-4"><strong>Opcja 2 (w Safari na macOS):</strong> Kliknij <em>„📋 Kopiuj link logowania”</em>, otwórz nową pustą kartę w Safari, wciśnij <code>⌥⌘I</code> → zakładka <strong>Sieć (Network)</strong> (włącz <em>Zachowaj dziennik / Preserve Log</em>), wklej link i zaloguj się. Gdy pojawi się komunikat <em>„Safari cannot open the page…”</em>, w zakładce <strong>Sieć</strong> kliknij ostatni wpis <code>callback</code> (status <code>302</code>) → <strong>Nagłówki</strong> → skopiuj <code>Location: com.lidlplus.app://callback?code=…</code> i wklej poniżej.</div>
-                  </div>
-                </details>
-                <div class="btn-row mt-8" style="flex-wrap:wrap">
-                  <button type="button" id="btn-er-oauth-init" class="btn btn-secondary btn-sm">🔗 Wygeneruj link logowania OAuth2 PKCE</button>
-                  <a id="er-oauth-link" class="btn btn-primary btn-sm hidden" target="_blank" rel="noopener">🌐 Otwórz stronę logowania →</a>
-                  <button type="button" id="btn-er-oauth-copy" class="btn btn-secondary btn-sm hidden" title="Skopiuj link, aby otworzyć w nowej karcie z Inspektorem Sieci (Safari ⌥⌘I) lub w Chrome">📋 Kopiuj link logowania</button>
-                </div>
-                <div class="controls-grid mt-8">
-                  <label>
-                    Link zwrotny (<code>…?code=…</code>) lub kod OAuth
-                    <input type="text" id="er-oauth-code" placeholder="com.lidlplus.app://callback?code=…" />
-                  </label>
-                  <label>
-                    Lub bezpośrednio wklej <code>refresh_token</code>
-                    <input type="password" id="er-refresh-token" placeholder="Opcjonalnie — zapisze bez kroku PKCE" autocomplete="off" />
-                  </label>
-                </div>
-                <div class="btn-row mt-8">
-                  <button type="button" id="btn-er-oauth-complete" class="btn btn-primary btn-sm">🔐 Wymień kod OAuth i połącz konto</button>
-                </div>
-              </div>
-
-              <!-- Mode B: Session / Bearer Token + Custom API Endpoint -->
-              <div id="er-mode-session" class="subcard mt-12 hidden">
-                <div class="dbg-sec-title">🔑 Token sesyjny Bearer / Refresh Token + opcjonalny endpoint API</div>
-                <div class="muted-note mt-4">Przydatne zwłaszcza dla <strong>Moja Biedronka</strong>, gdy token sesyjny pobierasz z aplikacji / przeglądarki lub chcesz wskazać aktualny adres API e-paragonów.</div>
-                <div class="controls-grid mt-8">
-                  <label>
-                    Access Token (Bearer)
-                    <input type="password" id="er-access-token" placeholder="eyJhbGciOi…" autocomplete="off" />
-                  </label>
-                  <label>
-                    Refresh Token (opcjonalnie)
-                    <input type="password" id="er-sess-refresh-token" placeholder="opcjonalny refresh_token" autocomplete="off" />
-                  </label>
-                  <label>
-                    API Base URL (opcjonalnie)
-                    <input type="text" id="er-api-base" placeholder="https://api.prod.biedronka.cloud" />
-                  </label>
-                  <label>
-                    Ścieżka listy paragonów (opcjonalnie)
-                    <input type="text" id="er-receipts-ep" placeholder="/api/v2/receipts" />
-                  </label>
-                  <label>
-                    Nagłówek Cookie (opcjonalnie)
-                    <input type="password" id="er-cookie" placeholder="opcjonalne cookie sesji" autocomplete="off" />
-                  </label>
-                  <label>
-                    Wersja aplikacji (Lidl Plus)
-                    <input type="text" id="er-app-version" placeholder="17.20.1" />
-                  </label>
-                </div>
-              </div>
-
-              <!-- Mode D: Rossmann PL Direct Auth V5 Login (stores ONLY rotating JWT, never plaintext password) -->
-              <div id="er-mode-rossmann" class="subcard mt-12 hidden">
-                <div class="dbg-sec-title">💄 Logowanie do konta Rossmann PL / Klub Rossmann</div>
-                <div class="muted-note mt-4">Podaj e-mail i hasło z <code>rossmann.pl</code>. Alfred zaloguje się przez oficjalne API Auth V5 (<code>POST /auth/token</code>), pobierze i <strong>zapisze wyłącznie odświeżany token JWT</strong> (hasło <strong>nie jest</strong> zapisywane w bazie) oraz od razu zsynchronizuje zakupy stacjonarne i online. Alternatywnie w trybie <em>Token sesyjny Bearer</em> możesz wkleić sam JWT z przeglądarki.</div>
-                <div class="controls-grid mt-8">
-                  <label>
-                    Login / e-mail Rossmann
-                    <input type="email" id="er-rossmann-user" placeholder="twoj.email@domena.pl" autocomplete="username" />
-                  </label>
-                  <label>
-                    Hasło Rossmann (jednorazowe — nie zapisujemy)
-                    <input type="password" id="er-rossmann-pass" placeholder="••••••••" autocomplete="current-password" />
-                  </label>
-                  <label>
-                    Bazowy URL API (opcjonalnie)
-                    <input type="text" id="er-rossmann-base" placeholder="https://www.rossmann.pl" />
-                  </label>
-                </div>
-                <div class="btn-row mt-8">
-                  <button type="button" id="btn-er-rossmann-login" class="btn btn-primary btn-sm">🔐 Zaloguj do Rossmann PL i połącz konto</button>
-                </div>
-              </div>
-
-              <!-- Mode E: eBOK myORLEN (PGNiG Gaz) Direct Login / OrlenID SSO + Optional SMS MFA -->
-              <div id="er-mode-myorlen" class="subcard mt-12 hidden">
-                <div class="dbg-sec-title">🔥 Logowanie do eBOK myORLEN (Gaz / dawne PGNiG eBOK)</div>
-                <div class="muted-note mt-4">Podaj e-mail (lub numer klienta) oraz hasło z <code>ebok.myorlen.pl</code>. Alfred obsługuje zarówno klasyczne konto eBOK, jak i <strong>OrlenID (z opcjonalnym kodem SMS)</strong>. Hasło <strong>nie jest zapisywane</strong> — zapamiętywana jest wyłącznie odświeżana sesja (token / cookies). Pobrane faktury trafiają bezpośrednio do sekcji <strong>Opłaty</strong> i automatycznie łączą się z istniejącą (lub dodaną później) opłatą zmienną za gaz!</div>
-                <input type="hidden" id="er-myorlen-mfa-state" value="" />
-                <div class="controls-grid mt-8">
-                  <label>
-                    Login / e-mail lub nr klienta eBOK
-                    <input type="text" id="er-myorlen-user" placeholder="twoj.email@domena.pl" autocomplete="username" />
-                  </label>
-                  <label>
-                    Hasło eBOK / OrlenID (jednorazowe — nie zapisujemy)
-                    <input type="password" id="er-myorlen-pass" placeholder="••••••••" autocomplete="current-password" />
-                  </label>
-                  <label>
-                    Metoda logowania
-                    <select id="er-myorlen-login-mode">
-                      <option value="auto">🔄 Auto (klasyczne eBOK → OrlenID)</option>
-                      <option value="classic">🔑 Klasyczne logowanie eBOK</option>
-                      <option value="orlenid">🛡️ OrlenID SSO (Keycloak / SMS)</option>
-                    </select>
-                  </label>
-                  <label>
-                    Powiąż z opłatą (Opłaty zmienne)
-                    <select id="er-myorlen-linked-rec">
-                      <option value="">🔍 Auto-dopasuj opłatę „Gaz / PGNiG / myORLEN” (także dodaną później)</option>
-                    </select>
-                  </label>
-                  <label>
-                    Nr umowy (opcjonalnie — gdy masz kilka umów)
-                    <input type="text" id="er-myorlen-agreement" placeholder="zostaw puste = wszystkie umowy" />
-                  </label>
-                  <label>
-                    Bazowy URL eBOK (opcjonalnie)
-                    <input type="text" id="er-myorlen-base" placeholder="https://ebok.myorlen.pl" />
-                  </label>
-                </div>
-                <div class="controls-toggles mt-8">
-                  <label class="chk"><input type="checkbox" id="er-myorlen-forecasts" checked /> 📊 Pobieraj również faktury prognozowe (oprócz rozliczeniowych)</label>
-                </div>
-                <div class="btn-row mt-8">
-                  <button type="button" id="btn-er-myorlen-login" class="btn btn-primary btn-sm">🔥 Zaloguj do eBOK myORLEN i połącz konto</button>
-                </div>
-                <div id="er-myorlen-mfa-box" class="subcard mt-8 hidden" style="border-color:rgba(245,158,11,0.5)">
-                  <div class="dbg-sec-title">📲 Kod weryfikacyjny SMS / OTP (OrlenID)</div>
-                  <div class="muted-note mt-4" id="er-myorlen-mfa-msg">Wpisz kod SMS wysłany przez OrlenID, aby dokończyć połączenie konta.</div>
-                  <div class="btn-row mt-8" style="align-items:center">
-                    <input type="text" id="er-myorlen-mfa-code" placeholder="np. 123456" autocomplete="one-time-code" style="max-width:180px" />
-                    <button type="button" id="btn-er-myorlen-mfa-confirm" class="btn btn-primary btn-sm">✅ Potwierdź kod SMS i połącz</button>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Mode C: Automatic IMAP Email Inbox -->
-              <div id="er-mode-imap" class="subcard mt-12 hidden">
-                <div class="dbg-sec-title">📧 Automatyczne pobieranie e-paragonów ze skrzynki IMAP (SSL/TLS)</div>
-                <div class="muted-note mt-4">Najbardziej niezawodna metoda dla <strong>Moja Biedronka</strong> (i Lidla): włącz wysyłkę e-paragonów na e-mail lub regułę przekierowania do osobnego folderu (np. <code>E-paragony</code>) i podaj dane IMAP (dla Gmaila użyj <em>Hasła aplikacji</em>). Alfred automatycznie parsuje załączniki <code>.json</code>, <code>.html</code> i obrazy paragonów.</div>
-                <div class="controls-grid mt-8">
-                  <label>
-                    Serwer IMAP
-                    <input type="text" id="er-imap-host" placeholder="imap.gmail.com" />
-                  </label>
-                  <label>
-                    Port TLS
-                    <input type="number" id="er-imap-port" value="993" min="1" max="65535" />
-                  </label>
-                  <label>
-                    Adres e-mail / login
-                    <input type="email" id="er-imap-user" placeholder="twoj.email@gmail.com" autocomplete="off" />
-                  </label>
-                  <label>
-                    Hasło aplikacji (App Password)
-                    <input type="password" id="er-imap-pass" placeholder="•••• •••• •••• ••••" autocomplete="new-password" />
-                  </label>
-                  <label>
-                    Folder IMAP
-                    <input type="text" id="er-imap-folder" value="INBOX" placeholder="INBOX lub E-paragony" />
-                  </label>
-                </div>
-              </div>
-
-              <div class="btn-row mt-12">
-                <button type="submit" id="btn-er-save" class="btn btn-primary btn-sm">💾 Zapisz konto e-paragonów</button>
-              </div>
-              <div id="er-form-status" class="mt-8"></div>
-            </form>
-          </div>
-
-          <div class="card mt-12">
-            <div class="card-header">
-              <div>
-                <h2>📥 Szybki import plików e-paragonów (JSON / HTML z Biedronki, Lidla, Rossmanna lub e-Paragony MF)</h2>
-                <div class="muted-note mt-4">Aplikacje <strong>Moja Biedronka</strong>, <strong>Lidl Plus</strong> oraz klient <strong>Rossmann PL</strong> pozwalają pobrać e-paragon lub historię jako plik <code>.json</code> albo <code>.html</code>. Przeciągnij tu jeden lub wiele plików naraz — Alfred odczyta wszystkie pozycje z wagą/sztukami i uniknie duplikatów.</div>
-              </div>
-            </div>
-            <div class="btn-row mt-8" style="flex-wrap:wrap;align-items:center">
-              <select id="er-imp-provider" style="width:180px">
-                <option value="">🔍 Auto-wykryj sieć</option>
-                <option value="biedronka">🐞 Moja Biedronka</option>
-                <option value="lidl">🟡 Lidl Plus</option>
-                <option value="rossmann">💄 Rossmann PL</option>
-                <option value="myorlen">🔥 eBOK myORLEN (Gaz)</option>
-              </select>
-              <select id="er-imp-payer" style="width:130px">
-                <option value="przemek">Płatnik: Przemek</option>
-                <option value="marta">Płatnik: Marta</option>
-              </select>
-              <select id="er-imp-ben" style="width:140px">
-                <option value="wspolne">👥 Wspólne</option>
-                <option value="dom">🏠 Dom</option>
-                <option value="romek">🧒 Romek</option>
-                <option value="przemek">👤 Przemek</option>
-                <option value="marta">👤 Marta</option>
-              </select>
-              <select id="er-imp-scope" style="width:135px">
-                <option value="HOUSEHOLD">🏠 HOUSEHOLD</option>
-                <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Przemek</option>
-                <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Marta</option>
-              </select>
-              <label class="chk"><input type="checkbox" id="er-imp-autoshop" /> 🛒 Odhacz z zakupów</label>
-              <input type="file" id="er-imp-files" accept=".json,.html,.htm,.txt,application/json,text/html" multiple style="display:none" />
-              <button type="button" id="btn-er-imp-browse" class="btn btn-primary btn-sm">📂 Wybierz pliki JSON / HTML…</button>
-            </div>
-            <div id="er-imp-status" class="mt-8"></div>
           </div>
         </div>
       </section>
@@ -4490,6 +4146,375 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 8c: POŁĄCZONE KONTA (SKLEPY, E-PARAGONY, MEDIA I RACHUNKI)
+           ================================================================= -->
+      <section id="tab-accounts" class="tab-panel">
+        <div class="subtab-bar section-subtabs" data-subtab-group="accounts">
+          <button type="button" class="subtab-btn active" data-subtab="list">🔗 Konta i Backfill</button>
+          <button type="button" class="subtab-btn" data-subtab="connect">➕ Podłącz / Edytuj konto</button>
+          <button type="button" class="subtab-btn" data-subtab="import">📥 Import plików</button>
+        </div>
+
+        <div id="subpanel-accounts-list" class="subpanel active">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🔗 Połączone konta — Sklepy, E-Paragony i Media</h2>
+                <div class="muted-note mt-4">Zarządzaj kontami <strong>Lidl Plus</strong>, <strong>Moja Biedronka</strong>, <strong>Rossmann PL</strong> oraz <strong>eBOK myORLEN (Gaz)</strong> dla domowników. Sklepy zasilają <strong>Zakupy, Spiżarnię i Wydatki</strong>, a dostawcy mediów (myORLEN) integrują się z <strong>Opłatami zmiennymi</strong>. Oryginały (JSON/PDF) zapisywane są lokalnie w <code>/data/assets/receipts/</code>.</div>
+              </div>
+              <div class="btn-row" style="flex-wrap:wrap;gap:6px">
+                <button type="button" class="btn btn-primary btn-sm" data-goto-tab="accounts/connect">➕ Podłącz konto</button>
+                <select id="er-sync-days" class="select-sm" title="Zakres czasowy historii (backfill) dla zaznaczonych połączonych kont">
+                  <option value="30">📅 Ostatnie 30 dni</option>
+                  <option value="90" selected>📅 Ostatnie 90 dni</option>
+                  <option value="180">📅 Ostatnie 6 miesięcy</option>
+                  <option value="365">📅 Ostatni rok (12 mies.)</option>
+                  <option value="730">📅 Ostatnie 2 lata</option>
+                  <option value="0">🗄️ Cała dostępna historia</option>
+                </select>
+                <button type="button" id="btn-ereceipts-sync-all" class="btn btn-secondary btn-sm">🔄 Backfill zaznaczonych</button>
+                <button type="button" id="btn-ereceipts-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+              </div>
+            </div>
+            <div class="btn-row mt-8" style="flex-wrap:wrap;gap:6px;align-items:center">
+              <input type="text" id="er-filter-q" class="input-sm" placeholder="🔎 Filtruj konta (nazwa, domownik, tryb, e-mail)…" style="min-width:200px;flex:1" />
+              <select id="er-filter-provider" class="select-sm" title="Filtruj po dostawcy">
+                <option value="">🔗 Wszyscy dostawcy</option>
+                <option value="lidl">🟡 Lidl Plus</option>
+                <option value="biedronka">🐞 Moja Biedronka</option>
+                <option value="rossmann">💄 Rossmann PL</option>
+                <option value="myorlen">🔥 eBOK myORLEN (Gaz)</option>
+              </select>
+              <select id="er-filter-status" class="select-sm" title="Filtruj po statusie konta">
+                <option value="">Wszystkie statusy</option>
+                <option value="connected">🟢 Połączono</option>
+                <option value="needs_reauth">🟡 Wymaga odnowienia</option>
+                <option value="error">🔴 Błąd</option>
+                <option value="disabled">⏸️ Auto-sync wyłączony</option>
+              </select>
+              <button type="button" id="btn-er-filter-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
+              <span id="er-filter-count" class="pill pill-muted">0 kont</span>
+            </div>
+            <div id="er-backfill-toolbar" class="quick-prompts mt-8 hidden" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
+              <div class="quick-prompts" style="gap:6px;flex-wrap:wrap">
+                <span class="muted-note" style="font-size:12px">Zaznacz:</span>
+                <button type="button" class="chip" data-er-sel-preset="all">☑️ Wszystkie widoczne</button>
+                <button type="button" class="chip" data-er-sel-preset="lidl">🟡 Tylko Lidl</button>
+                <button type="button" class="chip" data-er-sel-preset="biedronka">🐞 Tylko Biedronka</button>
+                <button type="button" class="chip" data-er-sel-preset="rossmann">💄 Tylko Rossmann</button>
+                <button type="button" class="chip" data-er-sel-preset="myorlen">🔥 Tylko myORLEN</button>
+                <button type="button" class="chip" data-er-sel-preset="none">☐ Odznacz</button>
+                <span id="er-selected-count-pill" class="pill pill-blue">Zaznaczono: 0</span>
+              </div>
+              <div class="btn-row" style="gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn btn-secondary btn-xs" data-er-bulk-act="enable" title="Włącz automatyczną synchronizację dla zaznaczonych kont">▶️ Włącz auto-sync</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-er-bulk-act="disable" title="Wyłącz automatyczną synchronizację dla zaznaczonych kont">⏸️ Wyłącz auto-sync</button>
+                <button type="button" class="btn btn-danger btn-xs" data-er-bulk-act="delete" title="Usuń zaznaczone połączone konta (pobrane wydatki pozostaną)">🗑️ Usuń zaznaczone</button>
+              </div>
+            </div>
+            <div id="ereceipts-sync-banner" class="mt-8"></div>
+            <div id="ereceipts-accounts-list" class="grid-2 mt-12" style="gap:10px">
+              <div class="muted-note">Ładowanie połączonych kont…</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="subpanel-accounts-connect" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 id="er-form-heading">➕ Podłącz lub edytuj konto Lidl / Biedronka / Rossmann / myORLEN</h2>
+                <div class="muted-note mt-4">Obsługiwane są 4 tryby: <strong>Logowanie bezpośrednie</strong> (Rossmann PL oraz eBOK myORLEN / OrlenID + ew. kod SMS — zapisywana jest wyłącznie sesja/token, nigdy hasło), <strong>OAuth2 PKCE</strong> (Lidl Plus / Biedronka), <strong>Token sesyjny / API</strong> oraz <strong>Automatyczna skrzynka IMAP</strong>.</div>
+              </div>
+              <div class="btn-row" style="gap:6px">
+                <button type="button" class="btn btn-secondary btn-sm" data-goto-tab="accounts/list">← Wróć do listy kont</button>
+                <button type="button" id="btn-er-form-reset" class="btn btn-secondary btn-sm hidden">✖ Anuluj edycję</button>
+              </div>
+            </div>
+
+            <form id="er-account-form" class="mt-12">
+              <input type="hidden" id="er-acc-id" value="" />
+              <input type="hidden" id="er-oauth-state" value="" />
+              <div class="controls-grid">
+                <label>
+                  Sieć / Dostawca
+                  <select id="er-provider">
+                    <optgroup label="🛒 Sklepy i zakupy">
+                      <option value="lidl">🟡 Lidl Plus (PL)</option>
+                      <option value="biedronka">🐞 Moja Biedronka</option>
+                      <option value="rossmann">💄 Rossmann PL (Klub Rossmann)</option>
+                    </optgroup>
+                    <optgroup label="⚡ Media i rachunki">
+                      <option value="myorlen">🔥 eBOK myORLEN (Gaz / PGNiG)</option>
+                    </optgroup>
+                  </select>
+                </label>
+                <label>
+                  Tryb połączenia
+                  <select id="er-auth-mode">
+                    <option value="oauth_token">🔐 OAuth2 PKCE / Refresh Token (Lidl Plus / Biedronka)</option>
+                    <option value="credentials">🔑 Logowanie e-mail + hasło → sesja (Rossmann PL / eBOK myORLEN)</option>
+                    <option value="imap_email">📧 Automatyczna skrzynka IMAP (wszystkie sieci)</option>
+                    <option value="session_token">🪙 Token sesyjny Bearer / AuthToken / własny endpoint API</option>
+                  </select>
+                </label>
+                <label>
+                  Nazwa konta
+                  <input type="text" id="er-label" placeholder="np. Lidl Plus — Przemek" />
+                </label>
+                <label>
+                  Domyślny płatnik (właściciel konta)
+                  <select id="er-owner">
+                    <option value="przemek">👤 Przemek</option>
+                    <option value="marta">👤 Marta</option>
+                  </select>
+                </label>
+                <label>
+                  Domyślne „Dotyczy”
+                  <select id="er-beneficiary">
+                    <option value="wspolne">👥 Wspólne</option>
+                    <option value="dom">🏠 Dom</option>
+                    <option value="romek">🧒 Romek</option>
+                    <option value="przemek">👤 Przemek</option>
+                    <option value="marta">👤 Marta</option>
+                  </select>
+                </label>
+                <label>
+                  Zakres pamięci / wydatków
+                  <select id="er-scope">
+                    <option value="HOUSEHOLD">🏠 Wspólne (HOUSEHOLD)</option>
+                    <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
+                    <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
+                  </select>
+                </label>
+                <label>
+                  Auto-synchronizacja co (min)
+                  <input type="number" id="er-interval" min="5" max="1440" value="60" />
+                </label>
+              </div>
+
+              <div class="controls-toggles mt-8">
+                <label class="chk"><input type="checkbox" id="er-enabled" checked /> ✅ Aktywna automatyczna synchronizacja w tle</label>
+                <label class="chk" title="Automatycznie oznacza na Liście zakupów produkty znalezione na nowym e-paragonie"><input type="checkbox" id="er-auto-shop" /> 🛒 Odhaczaj kupione pozycje z Listy zakupów</label>
+              </div>
+
+              <!-- Mode A: OAuth2 PKCE / Refresh Token -->
+              <div id="er-mode-oauth" class="subcard mt-12">
+                <div class="dbg-sec-title">🔐 Krok 1: Logowanie OAuth2 PKCE w Twojej przeglądarce (lub wklej gotowy Refresh Token)</div>
+                <div class="muted-note mt-4" id="er-oauth-help">Kliknij przycisk poniżej, aby wygenerować oficjalny link logowania Lidl Plus. Zaloguj się (w tym ew. kod SMS). Po udanym zalogowaniu Lidl przekierowuje na adres aplikacji mobilnej <code>com.lidlplus.app://callback?code=…</code>, którego przeglądarka na komputerze nie otworzy — <strong>w Safari komunikat „Safari cannot open the page because the address is invalid” oznacza, że logowanie się UDAŁO!</strong> Wklej poniżej link, nagłówek <code>Location:</code> z Safari albo komunikat z Konsoli Chrome.</div>
+                <details class="mt-4" style="font-size:12px">
+                  <summary style="cursor:pointer;color:var(--accent)">🍏 Instrukcja dla Safari (macOS) i Chrome/Firefox — jak skopiować <code>code=…</code></summary>
+                  <div class="muted-note mt-4" style="line-height:1.5">
+                    <div><strong>Opcja 1 (najszybsza — Chrome / Brave / Edge / Firefox):</strong> Kliknij <em>„📋 Kopiuj link logowania”</em>, wklej go w Chrome, otwórz Konsolę (<code>⌥⌘J</code>) i zaloguj się. W Konsoli pojawi się linia <code>Failed to launch 'com.lidlplus.app://callback?code=…'</code> — skopiuj całą tę linię i wklej w pole poniżej.</div>
+                    <div class="mt-4"><strong>Opcja 2 (w Safari na macOS):</strong> Kliknij <em>„📋 Kopiuj link logowania”</em>, otwórz nową pustą kartę w Safari, wciśnij <code>⌥⌘I</code> → zakładka <strong>Sieć (Network)</strong> (włącz <em>Zachowaj dziennik / Preserve Log</em>), wklej link i zaloguj się. Gdy pojawi się komunikat <em>„Safari cannot open the page…”</em>, w zakładce <strong>Sieć</strong> kliknij ostatni wpis <code>callback</code> (status <code>302</code>) → <strong>Nagłówki</strong> → skopiuj <code>Location: com.lidlplus.app://callback?code=…</code> i wklej poniżej.</div>
+                  </div>
+                </details>
+                <div class="btn-row mt-8" style="flex-wrap:wrap">
+                  <button type="button" id="btn-er-oauth-init" class="btn btn-secondary btn-sm">🔗 Wygeneruj link logowania OAuth2 PKCE</button>
+                  <a id="er-oauth-link" class="btn btn-primary btn-sm hidden" target="_blank" rel="noopener">🌐 Otwórz stronę logowania →</a>
+                  <button type="button" id="btn-er-oauth-copy" class="btn btn-secondary btn-sm hidden" title="Skopiuj link, aby otworzyć w nowej karcie z Inspektorem Sieci (Safari ⌥⌘I) lub w Chrome">📋 Kopiuj link logowania</button>
+                </div>
+                <div class="controls-grid mt-8">
+                  <label>
+                    Link zwrotny (<code>…?code=…</code>) lub kod OAuth
+                    <input type="text" id="er-oauth-code" placeholder="com.lidlplus.app://callback?code=…" />
+                  </label>
+                  <label>
+                    Lub bezpośrednio wklej <code>refresh_token</code>
+                    <input type="password" id="er-refresh-token" placeholder="Opcjonalnie — zapisze bez kroku PKCE" autocomplete="off" />
+                  </label>
+                </div>
+                <div class="btn-row mt-8">
+                  <button type="button" id="btn-er-oauth-complete" class="btn btn-primary btn-sm">🔐 Wymień kod OAuth i połącz konto</button>
+                </div>
+              </div>
+
+              <!-- Mode B: Session / Bearer Token + Custom API Endpoint -->
+              <div id="er-mode-session" class="subcard mt-12 hidden">
+                <div class="dbg-sec-title">🔑 Token sesyjny Bearer / AuthToken + opcjonalny endpoint API</div>
+                <div class="muted-note mt-4">Przydatne zwłaszcza dla <strong>Moja Biedronka</strong> i <strong>Lidl Plus</strong>, gdy token sesyjny pobierasz z aplikacji / przeglądarki lub chcesz wskazać aktualny adres API.</div>
+                <div class="controls-grid mt-8">
+                  <label>
+                    Access Token (Bearer / AuthToken)
+                    <input type="password" id="er-access-token" placeholder="eyJhbGciOi…" autocomplete="off" />
+                  </label>
+                  <label>
+                    Refresh Token (opcjonalnie)
+                    <input type="password" id="er-sess-refresh-token" placeholder="opcjonalny refresh_token" autocomplete="off" />
+                  </label>
+                  <label>
+                    API Base URL (opcjonalnie)
+                    <input type="text" id="er-api-base" placeholder="https://api.prod.biedronka.cloud" />
+                  </label>
+                  <label>
+                    Ścieżka listy paragonów (opcjonalnie)
+                    <input type="text" id="er-receipts-ep" placeholder="/api/v2/receipts" />
+                  </label>
+                  <label>
+                    Nagłówek Cookie (opcjonalnie)
+                    <input type="password" id="er-cookie" placeholder="opcjonalne cookie sesji" autocomplete="off" />
+                  </label>
+                  <label>
+                    Wersja aplikacji (Lidl Plus)
+                    <input type="text" id="er-app-version" placeholder="17.20.1" />
+                  </label>
+                </div>
+              </div>
+
+              <!-- Mode D: Rossmann PL Direct Auth V5 Login (stores ONLY rotating JWT, never plaintext password) -->
+              <div id="er-mode-rossmann" class="subcard mt-12 hidden">
+                <div class="dbg-sec-title">💄 Logowanie do konta Rossmann PL / Klub Rossmann</div>
+                <div class="muted-note mt-4">Podaj e-mail i hasło z <code>rossmann.pl</code>. Alfred zaloguje się przez oficjalne API Auth V5 (<code>POST /auth/token</code>), pobierze i <strong>zapisze wyłącznie odświeżany token JWT</strong> (hasło <strong>nie jest</strong> zapisywane w bazie) oraz od razu zsynchronizuje zakupy stacjonarne i online. Alternatywnie w trybie <em>Token sesyjny Bearer</em> możesz wkleić sam JWT z przeglądarki.</div>
+                <div class="controls-grid mt-8">
+                  <label>
+                    Login / e-mail Rossmann
+                    <input type="email" id="er-rossmann-user" placeholder="twoj.email@domena.pl" autocomplete="username" />
+                  </label>
+                  <label>
+                    Hasło Rossmann (jednorazowe — nie zapisujemy)
+                    <input type="password" id="er-rossmann-pass" placeholder="••••••••" autocomplete="current-password" />
+                  </label>
+                  <label>
+                    Bazowy URL API (opcjonalnie)
+                    <input type="text" id="er-rossmann-base" placeholder="https://www.rossmann.pl" />
+                  </label>
+                </div>
+                <div class="btn-row mt-8">
+                  <button type="button" id="btn-er-rossmann-login" class="btn btn-primary btn-sm">🔐 Zaloguj do Rossmann PL i połącz konto</button>
+                </div>
+              </div>
+
+              <!-- Mode E: eBOK myORLEN (PGNiG Gaz) Direct Login / OrlenID SSO + Optional SMS MFA -->
+              <div id="er-mode-myorlen" class="subcard mt-12 hidden">
+                <div class="dbg-sec-title">🔥 Logowanie do eBOK myORLEN (Gaz / dawne PGNiG eBOK)</div>
+                <div class="muted-note mt-4">Podaj e-mail (lub numer klienta) oraz hasło z <code>ebok.myorlen.pl</code>. Alfred obsługuje zarówno klasyczne konto eBOK, jak i <strong>OrlenID (z opcjonalnym kodem SMS)</strong>. Hasło <strong>nie jest zapisywane</strong> — zapamiętywana jest wyłącznie odświeżana sesja (token / cookies). Pobrane faktury trafiają bezpośrednio do sekcji <strong>Opłaty</strong> i automatycznie łączą się z istniejącą (lub dodaną później) opłatą zmienną za gaz!</div>
+                <input type="hidden" id="er-myorlen-mfa-state" value="" />
+                <div class="controls-grid mt-8">
+                  <label>
+                    Login / e-mail lub nr klienta eBOK
+                    <input type="text" id="er-myorlen-user" placeholder="twoj.email@domena.pl" autocomplete="username" />
+                  </label>
+                  <label>
+                    Hasło eBOK / OrlenID (jednorazowe — nie zapisujemy)
+                    <input type="password" id="er-myorlen-pass" placeholder="••••••••" autocomplete="current-password" />
+                  </label>
+                  <label>
+                    Metoda logowania
+                    <select id="er-myorlen-login-mode">
+                      <option value="auto">🔄 Auto (klasyczne eBOK → OrlenID)</option>
+                      <option value="classic">🔑 Klasyczne logowanie eBOK</option>
+                      <option value="orlenid">🛡️ OrlenID SSO (Keycloak / SMS)</option>
+                    </select>
+                  </label>
+                  <label>
+                    Powiąż z opłatą (Opłaty zmienne)
+                    <select id="er-myorlen-linked-rec">
+                      <option value="">🔍 Auto-dopasuj opłatę „Gaz / PGNiG / myORLEN” (także dodaną później)</option>
+                    </select>
+                  </label>
+                  <label>
+                    Nr umowy (opcjonalnie — gdy masz kilka umów)
+                    <input type="text" id="er-myorlen-agreement" placeholder="zostaw puste = wszystkie umowy" />
+                  </label>
+                  <label>
+                    Bazowy URL eBOK (opcjonalnie)
+                    <input type="text" id="er-myorlen-base" placeholder="https://ebok.myorlen.pl" />
+                  </label>
+                </div>
+                <div class="controls-toggles mt-8">
+                  <label class="chk"><input type="checkbox" id="er-myorlen-forecasts" checked /> 📊 Pobieraj również faktury prognozowe (oprócz rozliczeniowych)</label>
+                </div>
+                <div class="btn-row mt-8">
+                  <button type="button" id="btn-er-myorlen-login" class="btn btn-primary btn-sm">🔥 Zaloguj do eBOK myORLEN i połącz konto</button>
+                </div>
+                <div id="er-myorlen-mfa-box" class="subcard mt-8 hidden" style="border-color:rgba(245,158,11,0.5)">
+                  <div class="dbg-sec-title">📲 Kod weryfikacyjny SMS / OTP (OrlenID)</div>
+                  <div class="muted-note mt-4" id="er-myorlen-mfa-msg">Wpisz kod SMS wysłany przez OrlenID, aby dokończyć połączenie konta.</div>
+                  <div class="btn-row mt-8" style="align-items:center">
+                    <input type="text" id="er-myorlen-mfa-code" placeholder="np. 123456" autocomplete="one-time-code" style="max-width:180px" />
+                    <button type="button" id="btn-er-myorlen-mfa-confirm" class="btn btn-primary btn-sm">✅ Potwierdź kod SMS i połącz</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Mode C: Automatic IMAP Email Inbox -->
+              <div id="er-mode-imap" class="subcard mt-12 hidden">
+                <div class="dbg-sec-title">📧 Automatyczne pobieranie e-paragonów i faktur ze skrzynki IMAP (SSL/TLS)</div>
+                <div class="muted-note mt-4">Niezawodna metoda dla <strong>Moja Biedronka</strong>, Lidla, Rossmanna i e-faktur: włącz wysyłkę dokumentów na e-mail lub regułę przekierowania do osobnego folderu (np. <code>E-paragony</code>) i podaj dane IMAP (dla Gmaila użyj <em>Hasła aplikacji</em>). Alfred automatycznie parsuje załączniki <code>.json</code>, <code>.html</code> i obrazy paragonów.</div>
+                <div class="controls-grid mt-8">
+                  <label>
+                    Serwer IMAP
+                    <input type="text" id="er-imap-host" placeholder="imap.gmail.com" />
+                  </label>
+                  <label>
+                    Port TLS
+                    <input type="number" id="er-imap-port" value="993" min="1" max="65535" />
+                  </label>
+                  <label>
+                    Adres e-mail / login
+                    <input type="email" id="er-imap-user" placeholder="twoj.email@gmail.com" autocomplete="off" />
+                  </label>
+                  <label>
+                    Hasło aplikacji (App Password)
+                    <input type="password" id="er-imap-pass" placeholder="•••• •••• •••• ••••" autocomplete="new-password" />
+                  </label>
+                  <label>
+                    Folder IMAP
+                    <input type="text" id="er-imap-folder" value="INBOX" placeholder="INBOX lub E-paragony" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="btn-row mt-12">
+                <button type="submit" id="btn-er-save" class="btn btn-primary btn-sm">💾 Zapisz konto</button>
+              </div>
+              <div id="er-form-status" class="mt-8"></div>
+            </form>
+          </div>
+        </div>
+
+        <div id="subpanel-accounts-import" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>📥 Import plików e-paragonów i faktur (JSON / HTML — Lidl, Biedronka, Rossmann, myORLEN, e-Paragony MF)</h2>
+                <div class="muted-note mt-4">Aplikacje <strong>Moja Biedronka</strong>, <strong>Lidl Plus</strong>, klient <strong>Rossmann PL</strong> oraz <strong>eBOK myORLEN</strong> pozwalają pobrać paragony lub historię faktur jako plik <code>.json</code> albo <code>.html</code>. Wybierz jeden lub wiele plików naraz — Alfred odczyta pozycje z wagą/sztukami i uniknie duplikatów.</div>
+              </div>
+            </div>
+            <div class="btn-row mt-8" style="flex-wrap:wrap;align-items:center">
+              <select id="er-imp-provider" style="width:180px">
+                <option value="">🔍 Auto-wykryj dostawcę</option>
+                <option value="biedronka">🐞 Moja Biedronka</option>
+                <option value="lidl">🟡 Lidl Plus</option>
+                <option value="rossmann">💄 Rossmann PL</option>
+                <option value="myorlen">🔥 eBOK myORLEN (Gaz)</option>
+              </select>
+              <select id="er-imp-payer" style="width:130px">
+                <option value="przemek">Płatnik: Przemek</option>
+                <option value="marta">Płatnik: Marta</option>
+              </select>
+              <select id="er-imp-ben" style="width:140px">
+                <option value="wspolne">👥 Wspólne</option>
+                <option value="dom">🏠 Dom</option>
+                <option value="romek">🧒 Romek</option>
+                <option value="przemek">👤 Przemek</option>
+                <option value="marta">👤 Marta</option>
+              </select>
+              <select id="er-imp-scope" style="width:135px">
+                <option value="HOUSEHOLD">🏠 HOUSEHOLD</option>
+                <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Przemek</option>
+                <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Marta</option>
+              </select>
+              <label class="chk"><input type="checkbox" id="er-imp-autoshop" /> 🛒 Odhacz z zakupów</label>
+              <input type="file" id="er-imp-files" accept=".json,.html,.htm,.txt,application/json,text/html" multiple style="display:none" />
+              <button type="button" id="btn-er-imp-browse" class="btn btn-primary btn-sm">📂 Wybierz pliki JSON / HTML…</button>
+            </div>
+            <div id="er-imp-status" class="mt-8"></div>
           </div>
         </div>
       </section>

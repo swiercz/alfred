@@ -445,6 +445,10 @@ class TestAdminStaticJs(unittest.TestCase):
         for dom_id in (
             "subpanel-expenses-add",
             "subpanel-expenses-vehicles",
+            "tab-accounts",
+            "subpanel-accounts-list",
+            "subpanel-accounts-connect",
+            "subpanel-accounts-import",
             "exp-add-mode-bar",
             "exp-receipt-autocat",
             "exp-receipt-target-section",
@@ -457,6 +461,10 @@ class TestAdminStaticJs(unittest.TestCase):
             "vehicle-edit-modal",
         ):
             self.assertIn(f'id="{dom_id}"', html_src, f"Missing new expenses element #{dom_id}")
+        self.assertIn('data-tab="accounts"', html_src)
+        self.assertIn('data-goto-tab="accounts/list"', html_src)
+        self.assertNotIn('id="subpanel-expenses-ereceipts"', html_src)
+        self.assertIn('if (t === "expenses" && s === "ereceipts") return ["accounts", "list"];', app_src)
         self.assertIn("exp-trend-legend", led_src)
         self.assertIn("bills_pln", led_src)
         self.assertIn("purchases_pln", led_src)

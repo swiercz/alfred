@@ -4933,7 +4933,7 @@
       syncEReceiptModeVisibility({ forceDefaultMode: isNew });
     });
     $("#btn-ereceipts-refresh")?.addEventListener("click", () => loadEReceiptsPanel());
-    $("#btn-er-form-reset")?.addEventListener("click", () => resetEReceiptForm());
+    $("#btn-er-form-reset")?.addEventListener("click", () => resetEReceiptForm({ returnToList: true }));
 
     if (window.AlfredListKit?.wireExplicitSearchBar) {
       window.AlfredListKit.wireExplicitSearchBar({
@@ -5127,9 +5127,11 @@
         const syncNote = r.sync?.ok
           ? ` Pobrano ${r.sync.saved_new || 0} nowych e-paragonów.`
           : (r.sync?.error ? ` Uwaga przy pierwszym syncu: ${r.sync.error}` : "");
-        if (st) st.innerHTML = `<div class="alert alert-ok">✅ Połączono konto <strong>${esc(r.account?.label || "")}</strong>!${esc(syncNote)}</div>`;
-        showToast("✅ Konto e-paragonów połączone!");
-        resetEReceiptForm();
+        const okHtml = `<div class="alert alert-ok">✅ Połączono konto <strong>${esc(r.account?.label || "")}</strong>!${esc(syncNote)}</div>`;
+        if (st) st.innerHTML = okHtml;
+        if ($("#ereceipts-sync-banner")) $("#ereceipts-sync-banner").innerHTML = okHtml;
+        showToast("✅ Konto połączone!");
+        resetEReceiptForm({ returnToList: true });
         await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
       } catch (err) {
         if (st) st.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
@@ -5170,9 +5172,11 @@
         const syncNote = r.sync?.ok
           ? ` Pobrano ${r.sync.saved_new || 0} nowych zakupów (duplikatów: ${r.sync.skipped_duplicate || 0}).`
           : (r.sync?.error ? ` Uwaga przy pierwszym syncu: ${r.sync.error}` : "");
-        if (st) st.innerHTML = `<div class="alert alert-ok">✅ Połączono konto Rossmann PL <strong>${esc(r.account?.label || "")}</strong> (zapisano wyłącznie odświeżany JWT)!${esc(syncNote)}</div>`;
+        const okHtml = `<div class="alert alert-ok">✅ Połączono konto Rossmann PL <strong>${esc(r.account?.label || "")}</strong> (zapisano wyłącznie odświeżany JWT)!${esc(syncNote)}</div>`;
+        if (st) st.innerHTML = okHtml;
+        if ($("#ereceipts-sync-banner")) $("#ereceipts-sync-banner").innerHTML = okHtml;
         showToast("💄 Konto Rossmann PL połączone!");
-        resetEReceiptForm();
+        resetEReceiptForm({ returnToList: true });
         await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
       } catch (err) {
         if (st) st.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
@@ -5234,9 +5238,11 @@
         const syncNote = r.sync?.ok
           ? ` Pobrano ${r.sync.saved_new || 0} nowych faktur (duplikatów: ${r.sync.skipped_duplicate || 0}).${lnkNote}`
           : (r.sync?.error ? ` Uwaga przy pierwszym syncu: ${r.sync.error}` : "");
-        if (st) st.innerHTML = `<div class="alert alert-ok">✅ Połączono konto eBOK myORLEN <strong>${esc(r.account?.label || "")}</strong>!${esc(syncNote)}</div>`;
+        const okHtml = `<div class="alert alert-ok">✅ Połączono konto eBOK myORLEN <strong>${esc(r.account?.label || "")}</strong>!${esc(syncNote)}</div>`;
+        if (st) st.innerHTML = okHtml;
+        if ($("#ereceipts-sync-banner")) $("#ereceipts-sync-banner").innerHTML = okHtml;
         showToast("🔥 Konto eBOK myORLEN połączone!");
-        resetEReceiptForm();
+        resetEReceiptForm({ returnToList: true });
         await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
       } catch (err) {
         if (st) st.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
@@ -5314,9 +5320,11 @@
           method: "POST",
           body: JSON.stringify(payload),
         });
-        if (st) st.innerHTML = `<div class="alert alert-ok">💾 Zapisano konto <strong>${esc(r.account?.label || "")}</strong>.</div>`;
-        showToast("💾 Zapisano konto e-paragonów");
-        resetEReceiptForm();
+        const okHtml = `<div class="alert alert-ok">💾 Zapisano konto <strong>${esc(r.account?.label || "")}</strong>.</div>`;
+        if (st) st.innerHTML = okHtml;
+        if ($("#ereceipts-sync-banner")) $("#ereceipts-sync-banner").innerHTML = okHtml;
+        showToast("💾 Zapisano połączone konto");
+        resetEReceiptForm({ returnToList: true });
         await loadEReceiptsPanel();
       } catch (err) {
         if (st) st.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
@@ -5581,7 +5589,7 @@
     }
   }
 
-  function resetEReceiptForm() {
+  function resetEReceiptForm({ returnToList = false } = {}) {
     if ($("#er-acc-id")) $("#er-acc-id").value = "";
     if ($("#er-oauth-state")) $("#er-oauth-state").value = "";
     if ($("#er-myorlen-mfa-state")) $("#er-myorlen-mfa-state").value = "";
@@ -5600,11 +5608,17 @@
     if ($("#er-myorlen-linked-rec")) $("#er-myorlen-linked-rec").value = "";
     if ($("#er-myorlen-forecasts")) $("#er-myorlen-forecasts").checked = true;
     syncEReceiptModeVisibility();
+    if (returnToList && typeof window.switchTab === "function") {
+      window.switchTab("accounts", "list");
+    }
   }
 
   function populateEReceiptFormForEdit(accountId) {
     const acc = (eReceiptAccountsCache || []).find((a) => a.account_id === Number(accountId));
     if (!acc) return;
+    if (typeof window.switchTab === "function") {
+      window.switchTab("accounts", "connect");
+    }
     if ($("#er-acc-id")) $("#er-acc-id").value = String(acc.account_id);
     if ($("#er-provider")) $("#er-provider").value = acc.provider || "lidl";
     if ($("#er-auth-mode")) $("#er-auth-mode").value = acc.auth_mode || ((acc.provider === "rossmann" || acc.provider === "myorlen") ? "credentials" : "oauth_token");
@@ -5670,6 +5684,20 @@
       }
       renderFilteredEReceiptAccounts();
       syncEReceiptModeVisibility();
+      const navBadge = $("#nav-badge-accounts");
+      if (navBadge) {
+        const errCnt = eReceiptAccountsCache.filter((a) => a.status === "error" || a.status === "needs_reauth").length;
+        const totCnt = eReceiptAccountsCache.length;
+        if (errCnt > 0) {
+          navBadge.textContent = `!${errCnt}`;
+          navBadge.className = "nav-badge nav-badge-warn";
+        } else if (totCnt > 0) {
+          navBadge.textContent = String(totCnt);
+          navBadge.className = "nav-badge";
+        } else {
+          navBadge.classList.add("hidden");
+        }
+      }
     } catch (err) {
       listBox.innerHTML = `<div class="alert alert-err" style="grid-column:1/-1">Błąd ładowania kont e-paragonów: ${esc(err.message)}</div>`;
     }

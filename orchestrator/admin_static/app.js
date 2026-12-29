@@ -15,18 +15,20 @@ const TAB_TITLES = {
   sentiment: "Analiza Sentymentu — Dom (L1), Czaty 1:1 Domowników, Grupy & Raporty",
   bridges: "Komunikatory — WhatsApp, Messenger, Signal, Zakresy & Backfill",
   calendars: "Kalendarze — Google Calendar (R/W) i ICS (prywatne, służbowy, wspólny)",
+  accounts: "Połączone konta — Sklepy, E-Paragony i Media (Lidl, Biedronka, Rossmann, myORLEN)",
   system: "System i Administracja — Telemetria, Modele/STT/TTS/MCP, Kolejki, .env, Audyt & Usuwanie",
 };
 
 const SECTION_SUBTABS = {
   proactive: ["today", "zones", "places", "sim"],
   shopping: ["list", "pantry", "analytics"],
-  expenses: ["overview", "add", "single", "recurring", "vehicles", "ereceipts"],
+  expenses: ["overview", "add", "single", "recurring", "vehicles"],
   memory: ["inbox", "browser", "kg", "dreaming", "rag"],
   persons: ["directory", "discovery", "voiceprints", "clusters", "quality"],
   sentiment: ["dashboard", "threads", "settings"],
   bridges: ["accounts", "scopes", "backfill", "signal"],
   calendars: ["sources", "accounts", "events"],
+  accounts: ["list", "connect", "import"],
   system: ["telemetry", "models", "mcp_router", "jobs", "agents", "config", "backup", "logs", "audit", "cleanup"],
 };
 const activeSubtabs = {};
@@ -63,6 +65,8 @@ function resolveTabAlias(rawTab, rawSub = null) {
   if (t === "mcp" || t === "router") return ["system", "mcp_router"];
   if (t === "stt") return ["system", "models"];
   if (t === "calendar") return ["calendars", s];
+  if (t === "expenses" && s === "ereceipts") return ["accounts", "list"];
+  if (t === "ereceipts" || t === "connected-accounts") return ["accounts", s || "list"];
   if (t === "audit") return ["system", "audit"];
   if (t === "cleanup") return ["system", "cleanup"];
   return [TAB_TITLES[t] ? t : "home", s];
@@ -829,6 +833,8 @@ function switchSectionSubtab(tab, sub, { syncHash = true, loadData = true } = {}
     }
   } else if (tab === "calendars") {
     window.AlfredWorkspace?.loadCalendarsTab?.(resolved);
+  } else if (tab === "accounts") {
+    window.AlfredLedger?.loadEReceiptsPanel?.();
   } else if (tab === "system") {
     if (resolved === "telemetry") {
       loadOverview().catch(() => {});
@@ -1272,6 +1278,8 @@ async function refreshActiveTab() {
       await pingHeaderStatus({ silent: true });
     } else if (activeTab === "calendars") {
       await window.AlfredWorkspace?.loadCalendarsTab?.(activeSubtabs.calendars || "sources");
+    } else if (activeTab === "accounts") {
+      await window.AlfredLedger?.loadEReceiptsPanel?.();
     } else if (activeTab === "system") {
       const sSub = activeSubtabs.system || "telemetry";
       if (sSub === "telemetry") {
@@ -9754,7 +9762,9 @@ function buildCommandPaletteItems(query) {
     { icon: "🛒", title: "Zakupy i wydatki (paragony, faktury, potwierdzenia)", sub: "Wydatki i Budżet → Zakupy i wydatki", run: () => switchTab("expenses", "single") },
     { icon: "🧾", title: "Opłaty (cykliczne i jednorazowe rachunki)", sub: "Wydatki i Budżet → Opłaty", run: () => switchTab("expenses", "recurring") },
     { icon: "🚗", title: "Pojazdy (samochody, motocykle, paliwo, serwis, OC/AC)", sub: "Wydatki i Budżet → Pojazdy", run: () => switchTab("expenses", "vehicles") },
-    { icon: "🏪", title: "E-Paragony: Lidl Plus i Moja Biedronka", sub: "Wydatki i Budżet → E-Paragony (auto-sync OAuth / IMAP / JSON)", run: () => switchTab("expenses", "ereceipts") },
+    { icon: "🔗", title: "Połączone konta (Lidl, Biedronka, Rossmann, myORLEN)", sub: "Źródła i Integracje → Połączone konta (auto-sync, backfill, gaz)", run: () => switchTab("accounts", "list") },
+    { icon: "➕", title: "Podłącz konto sklepu lub mediów (Lidl / Biedronka / Rossmann / myORLEN)", sub: "Źródła i Integracje → Połączone konta → Podłącz / Edytuj", run: () => switchTab("accounts", "connect") },
+    { icon: "📥", title: "Import plików e-paragonów i faktur (JSON / HTML)", sub: "Źródła i Integracje → Połączone konta → Import plików", run: () => switchTab("accounts", "import") },
     { icon: "🎙️", title: "Strefy domu i Audio (Dell Wyse)", sub: "Dzień i Proaktywność → Strefy domu", run: () => switchTab("proactive", "zones") },
     { icon: "📍", title: "Znane miejsca i kalendarze ICS", sub: "Dzień i Proaktywność → Miejsca i Kalendarze", run: () => switchTab("proactive", "places") },
     { icon: "📬", title: "Skrzynka wiedzy (L3 / Konflikty / KG / Higiena)", sub: "Wiedza i Pamięć → Skrzynka wiedzy", run: () => switchTab("memory", "inbox") },
