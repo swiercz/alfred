@@ -1482,6 +1482,96 @@
     </tr>`;
   }
 
+  function _renderSingleExpensesSummary(matched, totalLoaded) {
+    const box = $("#exp-single-filter-summary");
+    if (!box) return;
+    const rows = Array.isArray(matched) ? matched : [];
+    if (!rows.length) {
+      box.innerHTML = `<span class="exp-single-stat"><span class="exp-single-stat-lbl">🧾 Wydatki / paragony:</span><strong>0</strong></span>
+        <span class="exp-single-stat exp-single-stat-primary"><span class="exp-single-stat-lbl">💰 Suma:</span><strong>${fmtPln(0)}</strong></span>
+        <span class="muted-note" style="font-size:11.5px">Brak pasujących wpisów dla aktywnego filtra.</span>`;
+      return;
+    }
+
+    let receiptsCnt = 0;
+    let totalLineItems = 0;
+    const byCurr = new Map();
+    const byPayer = new Map();
+    let plnCount = 0;
+    let plnSum = 0;
+    let plnMax = 0;
+    let minDate = "";
+    let maxDate = "";
+
+    for (const ex of rows) {
+      const amt = Number(ex.amount || 0);
+      const curr = String(ex.currency || "PLN").toUpperCase();
+      byCurr.set(curr, (byCurr.get(curr) || 0) + amt);
+      if (curr === "PLN") {
+        plnCount += 1;
+        plnSum += amt;
+        if (amt > plnMax) plnMax = amt;
+      }
+      const itemsLen = Array.isArray(ex.items) ? ex.items.length : 0;
+      const isReceipt =
+        Boolean(ex.receipt_asset_uri) ||
+        ex.source === "receipt" ||
+        String(ex.source || "").startsWith("eparagon_") ||
+        itemsLen > 0;
+      if (isReceipt) receiptsCnt += 1;
+      totalLineItems += itemsLen;
+
+      const pb = String(ex.paid_by || "").toLowerCase() || "inne";
+      const pe = byPayer.get(pb) || { sum: 0, cnt: 0 };
+      pe.sum += amt;
+      pe.cnt += 1;
+      byPayer.set(pb, pe);
+
+      const d = String(ex.expense_date || "").slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+        if (!minDate || d < minDate) minDate = d;
+        if (!maxDate || d > maxDate) maxDate = d;
+      }
+    }
+
+    const totalStr = Array.from(byCurr.entries())
+      .sort((a, b) => (a[0] === "PLN" ? -1 : b[0] === "PLN" ? 1 : b[1] - a[1]))
+      .map(([c, v]) => fmtPln(v, c))
+      .join(" + ");
+
+    const avgHtml = plnCount > 0
+      ? `<span class="exp-single-stat" title="Średnia oraz maksymalna kwota pojedynczego wpisu w filtrze"><span class="exp-single-stat-lbl">📊 Śr.:</span><strong>${fmtPln(plnSum / plnCount)}</strong><span class="exp-single-stat-lbl">• maks. ${fmtPln(plnMax)}</span></span>`
+      : "";
+
+    const fmtShortDate = (iso) => {
+      const p = iso.split("-");
+      return p.length === 3 ? `${p[2]}.${p[1]}.${p[0]}` : iso;
+    };
+    const dateRangeHtml = minDate
+      ? `<span class="exp-single-stat"><span class="exp-single-stat-lbl">📅 Okres:</span><strong>${minDate === maxDate ? esc(fmtShortDate(minDate)) : `${esc(fmtShortDate(minDate))} – ${esc(fmtShortDate(maxDate))}`}</strong></span>`
+      : "";
+
+    const recSub =
+      receiptsCnt === rows.length
+        ? `${totalLineItems > 0 ? `• ${totalLineItems.toLocaleString("pl-PL")} poz.` : ""}`
+        : `• w tym ${receiptsCnt} par.${totalLineItems > 0 ? ` (${totalLineItems.toLocaleString("pl-PL")} poz.)` : ""}`;
+
+    const payerChips = Array.from(byPayer.entries())
+      .sort((a, b) => b[1].sum - a[1].sum)
+      .map(([pb, st]) => `<span class="pill pill-muted" style="font-size:11.5px">👤 ${esc(payerLbl(pb))}: <strong>${fmtPln(st.sum)}</strong> (${st.cnt})</span>`)
+      .join("");
+
+    const countNote = totalLoaded > rows.length ? ` <span class="exp-single-stat-lbl">/ ${totalLoaded}</span>` : "";
+
+    box.innerHTML = `
+      <span class="exp-single-stat exp-single-stat-primary"><span class="exp-single-stat-lbl">💰 Łącznie:</span><strong>${esc(totalStr)}</strong></span>
+      <span class="exp-single-stat"><span class="exp-single-stat-lbl">🧾 ${receiptsCnt === rows.length ? "Paragonów" : "Wpisów"}:</span><strong>${rows.length}</strong>${countNote}${recSub ? ` <span class="exp-single-stat-lbl">${esc(recSub)}</span>` : ""}</span>
+      ${avgHtml}
+      ${dateRangeHtml}
+      ${payerChips ? `<span class="exp-single-stats-payers">${payerChips}</span>` : ""}
+    `;
+  }
+
   function _paintSingleExpensesChunk() {
     const tbody = $("#expenses-single-tbody");
     if (!tbody) return;
@@ -1503,6 +1593,8 @@
       }
       return true;
     });
+
+    _renderSingleExpensesSummary(matched, allRows.length);
 
     if (expensesSingleSort.dir && expensesSingleSort.dataColIndex >= 0) {
       const col = expensesSingleSort.dataColIndex;
@@ -2223,7 +2315,7 @@
     _wireExplicit({
       controls: ["#exp-single-filter-scope", "#exp-filter-cat", "#exp-filter-payer", "#exp-filter-ben", "#exp-filter-source"],
       button: "#btn-exp-single-search",
-      target: "#expenses-single-tbody",
+      target: ["#exp-single-filter-summary", "#expenses-single-tbody"],
       label: "⏳ Wyszukiwanie wydatków…",
       onSearch: () => loadSingleExpensesOnly(),
     });

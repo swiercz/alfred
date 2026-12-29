@@ -438,6 +438,11 @@ class TestAdminStaticJs(unittest.TestCase):
         self.assertIn(".btn-is-loading", css_src)
         self.assertIn(".chip-is-loading", css_src)
 
+        # 8. Filtered aggregate stats bar for Single Expenses & Receipts
+        self.assertIn('id="exp-single-filter-summary"', html_src)
+        self.assertIn("function _renderSingleExpensesSummary(", led_src)
+        self.assertIn(".exp-single-stats-bar", css_src)
+
 
 if __name__ == "__main__":
     unittest.main()
