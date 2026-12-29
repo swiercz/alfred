@@ -575,6 +575,99 @@ class SentimentModelConfigAndPreemptionTests(unittest.TestCase):
         self.assertFalse(bf_res["preempted"])
         self.assertIn("dreaming", pauses_seen)
 
+    def test_score_pending_honors_fallback_model_during_dreaming_and_commits_chunks_incrementally(self) -> None:
+        guard = PriorityGuard()
+        base_ts = dt.datetime(2026, 6, 1, 10, 0, tzinfo=dt.timezone.utc)
+        # 25 distinct threads spaced 3 hours apart (> 16-thread chunk size)
+        items = [
+            {
+                "source_kind": "message",
+                "source_id": 1000 + i,
+                "platform": "messenger",
+                "chat_id": "!dm",
+                "canonical_chat_id": "dm:messenger:marta+przemek",
+                "chat_name": "Marta",
+                "is_group": False,
+                "owner_user_id": "przemek",
+                "speaker_id": "marta" if i % 2 else "przemek",
+                "speaker_name": "Marta" if i % 2 else "Przemek",
+                "scope": "HOUSEHOLD",
+                "occurred_at": base_ts + dt.timedelta(hours=3 * i),
+                "text": f"Cześć, super pomysł numer {i}!",
+                "existing_thread_key": None,
+            }
+            for i in range(25)
+        ]
+
+        class _ChunkPg:
+            def __init__(self) -> None:
+                self.thread_commits: list[int] = []
+                self.record_commits: list[int] = []
+
+            def fetch_pending_sentiment_channels(self, **kw):
+                return [
+                    {
+                        "source_kind": "message",
+                        "platform": "messenger",
+                        "channel_key": "dm:messenger:marta+przemek",
+                        "chat_name": "Marta",
+                        "is_group": False,
+                        "min_ts": base_ts,
+                        "max_ts": base_ts + dt.timedelta(hours=75),
+                        "pending_cnt": len(items),
+                    }
+                ]
+
+            def fetch_sentiment_channel_items(self, **kw):
+                return list(items)
+
+            def upsert_sentiment_threads(self, rows, **kw):
+                self.thread_commits.append(len(rows))
+                return len(rows)
+
+            def upsert_sentiment_records(self, rows):
+                self.record_commits.append(len(rows))
+                return len(rows)
+
+        # 1. With preempt_action="fallback_model", Dreaming does NOT abort score_pending — all 25 threads score & commit in 2 chunks (16 + 9)!
+        pg1 = _ChunkPg()
+        eng1 = SentimentEngine(
+            pg=pg1,
+            priority_guard=guard,
+            model_config_provider=lambda: {
+                "primary_model": "gemma",
+                "fallback_model": "e5_lexicon",
+                "model_policy": "primary_with_fallback",
+                "llm_scope": "summary_and_uncertain",
+                "preempt_on_dreaming": True,
+                "preempt_action": "fallback_model",
+            },
+        )
+        with guard.dreaming_lease("hourly_l3"):
+            res1 = eng1.score_pending(limit=60)
+        self.assertFalse(res1["preempted"])
+        self.assertEqual(res1["threads_scored"], 25)
+        self.assertEqual(res1["scored"], 25)
+        self.assertEqual(pg1.thread_commits, [16, 9])
+
+        # 2. If cancelled right after chunk #1 commits (16 threads), those 16 threads stay persisted in DB (NOT lost!)
+        pg2 = _ChunkPg()
+        cancel_ev = threading.Event()
+        eng2 = SentimentEngine(pg=pg2, priority_guard=guard)
+        orig_upsert = pg2.upsert_sentiment_records
+
+        def _cancel_after_first_chunk(rows):
+            n = orig_upsert(rows)
+            cancel_ev.set()
+            return n
+
+        pg2.upsert_sentiment_records = _cancel_after_first_chunk  # type: ignore[method-assign]
+        res2 = eng2.run_backfill(cancel_event=cancel_ev)
+        self.assertTrue(res2["cancelled"])
+        self.assertEqual(pg2.thread_commits, [16])
+        self.assertEqual(res2["threads_scored"], 16)
+        self.assertEqual(res2["scored"], 16)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2646,17 +2646,23 @@ class SentimentEngine:
         res_names: Mapping[str, Sequence[str]],
         category_filter: str = "all",
         reuse_existing_keys: bool = True,
+        skip_already_scored: bool = False,
         on_chunk: Callable[[int, int], None] | None = None,
+        on_batch_commit: Callable[[list[dict[str, Any]], list[dict[str, Any]], int, int, int], None] | None = None,
         cfg: Mapping[str, Any] | None = None,
         cancel_event: threading.Event | None = None,
         yield_fn: Callable[[], None] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int, int]:
-        """Segment ONE channel's items into threads, score them in full dialogue context, and build DB payloads."""
+        """Segment ONE channel's items into threads, score them in full dialogue context, and build DB payloads.
+
+        When `on_batch_commit` is supplied, every scored chunk of 16 threads is flushed immediately to PostgreSQL
+        so preemption, cancellation, or restarts never discard progress on large multi-thousand-message chats.
+        """
         if not items:
             return [], [], 0, 0, 0
         eff_cfg = normalize_sentiment_model_config(cfg) if cfg is not None else self.active_model_config()
 
-        # Determine unified channel category (e.g. residents_dm if ANY turn/header identifies Przemek <-> Marta!)
+        # Determine unified channel category (e.g. residents_dm if ANY turn/header identifies residents 1:1!)
         sample_first = items[0]
         sk = str(sample_first.get("source_kind") or "message")
         is_grp = any(bool(r.get("is_group", False)) for r in items)
@@ -2691,15 +2697,128 @@ class SentimentEngine:
         if not raw_threads:
             return [], [], 0, 0, 0
 
+        # When resuming an incremental pass on a huge chat, skip threads where EVERY message is already scored
+        if skip_already_scored:
+            raw_threads = [
+                th_items
+                for th_items in raw_threads
+                if any(not x.get("existing_thread_key") for x in th_items)
+            ]
+            if not raw_threads:
+                return [], [], 0, 0, 0
+
         thread_specs: list[dict[str, Any]] = []
         for th_items in raw_threads:
             l2_topic = next((str(x.get("l2_topic") or "").strip() for x in th_items if x.get("l2_topic")), "")
             l2_summary = next((str(x.get("l2_summary") or "").strip() for x in th_items if x.get("l2_summary")), "")
             thread_specs.append({"items": th_items, "l2_topic": l2_topic, "l2_summary": l2_summary})
 
+        def _build_rows_for_chunk(
+            th_items_slice: Sequence[Sequence[Mapping[str, Any]]],
+            th_res_slice: Sequence[Mapping[str, Any]],
+        ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int, int]:
+            c_threads: list[dict[str, Any]] = []
+            c_records: list[dict[str, Any]] = []
+            c_l1 = 0
+            c_msg = 0
+            c_adj = 0
+            for th_items, th_res in zip(th_items_slice, th_res_slice):
+                first_it = th_items[0]
+                last_it = th_items[-1]
+                tkey = make_thread_key(
+                    source_kind=sk,
+                    platform=plat,
+                    canonical_chat_id=canon,
+                    first_source_id=int(first_it["source_id"]),
+                    existing_thread_key=(first_it.get("existing_thread_key") if reuse_existing_keys else None),
+                )
+                chat_id = str(first_it.get("chat_id") or "")
+                chat_name = str(first_it.get("chat_name") or chat_id)
+                if channel_cat == "residents_dm":
+                    chat_name = "Przemek ↔ Marta"
+                elif sk == "l1" and not chat_name:
+                    chat_name = f"Dom: {chat_id or 'salon'}"
+
+                scopes = [str(x.get("scope") or "HOUSEHOLD") for x in th_items]
+                priv_scopes = [sc for sc in scopes if sc.startswith("PRIVATE:")]
+                th_scope = priv_scopes[0] if priv_scopes else "HOUSEHOLD"
+                l2_sid = next((str(x.get("l2_session_id")) for x in th_items if x.get("l2_session_id")), None)
+
+                c_threads.append(
+                    {
+                        "thread_key": tkey,
+                        "source_kind": sk,
+                        "category": channel_cat,
+                        "platform": plat,
+                        "chat_id": chat_id,
+                        "canonical_chat_id": canon,
+                        "chat_name": chat_name,
+                        "is_group": is_grp,
+                        "l2_session_id": l2_sid,
+                        "scope": th_scope,
+                        "started_at": first_it.get("occurred_at"),
+                        "ended_at": last_it.get("occurred_at"),
+                        "turn_count": th_res["turn_count"],
+                        "message_count": th_res["message_count"],
+                        "participants": th_res["participants"],
+                        "participant_ids": th_res["participant_ids"],
+                        "score": th_res["score"],
+                        "label": th_res["label"],
+                        "confidence": th_res["confidence"],
+                        "opening_score": th_res["opening_score"],
+                        "closing_score": th_res["closing_score"],
+                        "arc": th_res["arc"],
+                        "emotions": th_res["emotions"],
+                        "topic": th_res["topic"],
+                        "dialogue_preview": th_res["dialogue_preview"],
+                        "context_note": th_res["context_note"],
+                        "first_source_id": int(first_it["source_id"]),
+                        "last_source_id": int(last_it["source_id"]),
+                        "analyzer": th_res["analyzer"],
+                    }
+                )
+                c_adj += int(th_res.get("context_adjusted_count") or 0)
+
+                for it, ires in zip(th_items, th_res["item_results"]):
+                    if sk == "l1":
+                        c_l1 += 1
+                    else:
+                        c_msg += 1
+                    clean_exc = re.sub(r"\s+", " ", str(it.get("text") or "")).strip()[:220]
+                    c_records.append(
+                        {
+                            "source_kind": sk,
+                            "source_id": int(it["source_id"]),
+                            "thread_key": tkey,
+                            "category": channel_cat,
+                            "platform": plat,
+                            "chat_id": str(it.get("chat_id") or chat_id),
+                            "chat_name": chat_name,
+                            "is_group": is_grp,
+                            "speaker_id": it.get("speaker_id"),
+                            "speaker_name": str(it.get("speaker_name") or it.get("speaker_id") or "?"),
+                            "scope": str(it.get("scope") or th_scope),
+                            "occurred_at": it.get("occurred_at"),
+                            "score": ires["score"],
+                            "raw_score": ires["raw_score"],
+                            "context_adjusted": ires["context_adjusted"],
+                            "label": ires["label"],
+                            "confidence": ires["confidence"],
+                            "emotions": ires["emotions"],
+                            "excerpt": clean_exc,
+                            "analyzer": ires["analyzer"],
+                        }
+                    )
+            return c_threads, c_records, c_l1, c_msg, c_adj
+
         # Process large mega-chats in bounded chunks of 16 threads so RAM stays flat,
-        # preemption checkpoints fire frequently, and progress updates smoothly
-        scored_threads: list[dict[str, Any]] = []
+        # preemption checkpoints fire frequently, AND progress commits incrementally to PostgreSQL!
+        thread_rows: list[dict[str, Any]] = []
+        record_rows: list[dict[str, Any]] = []
+        n_l1 = 0
+        n_msg = 0
+        n_adj = 0
+        threads_done = 0
         chunk_sz = 16
         use_llm_refine = (
             self.llm is not None
@@ -2710,7 +2829,8 @@ class SentimentEngine:
                 raise SentimentPreemptedError("cancelled", "anulowano ręcznie")
             if yield_fn is not None:
                 yield_fn()
-            chunk_res = self.analyzer.score_threads_batch(thread_specs[c_start : c_start + chunk_sz])
+            c_end = min(len(thread_specs), c_start + chunk_sz)
+            chunk_res = self.analyzer.score_threads_batch(thread_specs[c_start:c_end])
             if use_llm_refine:
                 refined_chunk: list[dict[str, Any]] = []
                 for tr in chunk_res:
@@ -2727,107 +2847,24 @@ class SentimentEngine:
                         else:
                             raise
                 chunk_res = refined_chunk
-            scored_threads.extend(chunk_res)
+
+            c_th, c_rec, c_l1, c_msg, c_adj = _build_rows_for_chunk(raw_threads[c_start:c_end], chunk_res)
+            n_l1 += c_l1
+            n_msg += c_msg
+            n_adj += c_adj
+            threads_done += len(c_th)
+
+            if on_batch_commit is not None:
+                on_batch_commit(c_th, c_rec, c_l1, c_msg, c_adj)
+            else:
+                thread_rows.extend(c_th)
+                record_rows.extend(c_rec)
+
             if on_chunk is not None:
                 try:
-                    on_chunk(len(scored_threads), len(thread_specs))
+                    on_chunk(threads_done, len(thread_specs))
                 except Exception:
                     pass
-
-        thread_rows: list[dict[str, Any]] = []
-        record_rows: list[dict[str, Any]] = []
-        n_l1 = 0
-        n_msg = 0
-        n_adj = 0
-
-        for th_items, th_res in zip(raw_threads, scored_threads):
-            first_it = th_items[0]
-            last_it = th_items[-1]
-            tkey = make_thread_key(
-                source_kind=sk,
-                platform=plat,
-                canonical_chat_id=canon,
-                first_source_id=int(first_it["source_id"]),
-                existing_thread_key=(first_it.get("existing_thread_key") if reuse_existing_keys else None),
-            )
-            chat_id = str(first_it.get("chat_id") or "")
-            chat_name = str(first_it.get("chat_name") or chat_id)
-            if channel_cat == "residents_dm":
-                chat_name = "Przemek ↔ Marta"
-            elif sk == "l1" and not chat_name:
-                chat_name = f"Dom: {chat_id or 'salon'}"
-
-            # Strictest scope wins across the thread (vault preservation: any PRIVATE:* item keeps the thread private)
-            scopes = [str(x.get("scope") or "HOUSEHOLD") for x in th_items]
-            priv_scopes = [sc for sc in scopes if sc.startswith("PRIVATE:")]
-            th_scope = priv_scopes[0] if priv_scopes else "HOUSEHOLD"
-            l2_sid = next((str(x.get("l2_session_id")) for x in th_items if x.get("l2_session_id")), None)
-
-            thread_rows.append(
-                {
-                    "thread_key": tkey,
-                    "source_kind": sk,
-                    "category": channel_cat,
-                    "platform": plat,
-                    "chat_id": chat_id,
-                    "canonical_chat_id": canon,
-                    "chat_name": chat_name,
-                    "is_group": is_grp,
-                    "l2_session_id": l2_sid,
-                    "scope": th_scope,
-                    "started_at": first_it.get("occurred_at"),
-                    "ended_at": last_it.get("occurred_at"),
-                    "turn_count": th_res["turn_count"],
-                    "message_count": th_res["message_count"],
-                    "participants": th_res["participants"],
-                    "participant_ids": th_res["participant_ids"],
-                    "score": th_res["score"],
-                    "label": th_res["label"],
-                    "confidence": th_res["confidence"],
-                    "opening_score": th_res["opening_score"],
-                    "closing_score": th_res["closing_score"],
-                    "arc": th_res["arc"],
-                    "emotions": th_res["emotions"],
-                    "topic": th_res["topic"],
-                    "dialogue_preview": th_res["dialogue_preview"],
-                    "context_note": th_res["context_note"],
-                    "first_source_id": int(first_it["source_id"]),
-                    "last_source_id": int(last_it["source_id"]),
-                    "analyzer": th_res["analyzer"],
-                }
-            )
-            n_adj += int(th_res.get("context_adjusted_count") or 0)
-
-            for it, ires in zip(th_items, th_res["item_results"]):
-                if sk == "l1":
-                    n_l1 += 1
-                else:
-                    n_msg += 1
-                clean_exc = re.sub(r"\s+", " ", str(it.get("text") or "")).strip()[:220]
-                record_rows.append(
-                    {
-                        "source_kind": sk,
-                        "source_id": int(it["source_id"]),
-                        "thread_key": tkey,
-                        "category": channel_cat,
-                        "platform": plat,
-                        "chat_id": str(it.get("chat_id") or chat_id),
-                        "chat_name": chat_name,
-                        "is_group": is_grp,
-                        "speaker_id": it.get("speaker_id"),
-                        "speaker_name": str(it.get("speaker_name") or it.get("speaker_id") or "?"),
-                        "scope": str(it.get("scope") or th_scope),
-                        "occurred_at": it.get("occurred_at"),
-                        "score": ires["score"],
-                        "raw_score": ires["raw_score"],
-                        "context_adjusted": ires["context_adjusted"],
-                        "label": ires["label"],
-                        "confidence": ires["confidence"],
-                        "emotions": ires["emotions"],
-                        "excerpt": clean_exc,
-                        "analyzer": ires["analyzer"],
-                    }
-                )
 
         return thread_rows, record_rows, n_l1, n_msg, n_adj
 
@@ -2855,9 +2892,18 @@ class SentimentEngine:
         res_names = self._resident_names_map()
         cfg = self.active_model_config()
 
-        # Immediate preemption check BEFORE touching DB/E5/LLM — live background ticks always yield cleanly
+        # Immediate preemption check BEFORE touching DB/E5/LLM — honor `preempt_action="fallback_model"`
+        # so Dreaming only skips LLM refinement (falling back cleanly to CPU E5+lexicon) instead of starving channels!
+        def _must_abort_live(st_now: PreemptionStatus) -> bool:
+            if not st_now.preempted:
+                return False
+            act = str(cfg.get("preempt_action") or "yield_and_resume")
+            if act == "fallback_model":
+                return bool(st_now.critical_active and cfg.get("preempt_on_critical", True))
+            return True
+
         pre_st = self._preemption_status(cfg)
-        if pre_st.preempted:
+        if _must_abort_live(pre_st):
             log.debug("Live sentiment score_pending yielded before start (%s)", pre_st.reason)
             return {
                 "scored": 0,
@@ -2874,7 +2920,7 @@ class SentimentEngine:
         def _live_yield_check() -> None:
             _check_live_cancelled()
             st_now = self._preemption_status(cfg)
-            if st_now.preempted:
+            if _must_abort_live(st_now):
                 raise SentimentPreemptedError(st_now.reason or "higher_priority", st_now.human_reason_pl())
 
         if self._supports_thread_storage():
@@ -2910,13 +2956,14 @@ class SentimentEngine:
             for ch in channels:
                 _check_live_cancelled()
                 st_loop = self._preemption_status(cfg)
-                if st_loop.preempted:
+                if _must_abort_live(st_loop):
                     preempted_by = st_loop.reason or "higher_priority"
                     log.info("Live sentiment score_pending preempted mid-batch by %s after %d channel(s)", preempted_by, ch_done)
                     break
                 min_ts = ch.get("min_ts")
                 # Pull 6-hour context lookback around the earliest pending message so active threads stay intact!
                 since_dt = (_as_utc_dt(min_ts) - dt.timedelta(hours=6)) if (min_ts and not force_recompute) else None
+                fetch_lim = 25000
                 items = self.pg.fetch_sentiment_channel_items(
                     source_kind=ch["source_kind"],
                     platform=ch["platform"],
@@ -2924,10 +2971,32 @@ class SentimentEngine:
                     since=since_dt,
                     days=days if since_dt is None else None,
                     include_vaults=include_vaults,
+                    limit=fetch_lim,
                 )
                 if not items:
                     continue
                 ch_lbl = str(ch.get("chat_name") or ch.get("channel_key") or ch.get("platform") or "")
+                ch_kept_keys: list[str] = []
+
+                def _commit_live_chunk(
+                    c_th: list[dict[str, Any]],
+                    c_rec: list[dict[str, Any]],
+                    c_l1: int,
+                    c_msg: int,
+                    c_adj: int,
+                ) -> None:
+                    nonlocal total_threads, total_scored, l1_scored, msg_scored, adj_total
+                    if _LOCAL_SENTIMENT_RUN_OWNER:
+                        refresh_sentiment_run_lock(self.redis_client, _LOCAL_SENTIMENT_RUN_OWNER, ttl_s=900)
+                    if c_th:
+                        total_threads += self.pg.upsert_sentiment_threads(c_th, replace_channel=None)
+                        ch_kept_keys.extend(str(r["thread_key"]) for r in c_th if r.get("thread_key"))
+                    if c_rec:
+                        total_scored += self.pg.upsert_sentiment_records(c_rec)
+                        l1_scored += c_l1
+                        msg_scored += c_msg
+                        adj_total += c_adj
+
                 try:
                     def _on_live_sub(done_th: int, tot_th: int, _lbl: str = ch_lbl) -> None:
                         if progress_cb is not None and tot_th > 0:
@@ -2939,37 +3008,39 @@ class SentimentEngine:
                                         "current_channel": _lbl,
                                         "sub_done": done_th,
                                         "sub_total": tot_th,
-                                        "threads_scored": total_threads + done_th,
+                                        "threads_scored": total_threads,
                                         "scored": total_scored,
                                     }
                                 )
                             except Exception:
                                 pass
 
-                    th_rows, rec_rows, n_l1, n_msg, n_adj = self._score_channel_threads(
+                    self._score_channel_threads(
                         items,
                         res_names=res_names,
                         category_filter=cat_f,
                         reuse_existing_keys=not force_recompute,
+                        skip_already_scored=not force_recompute,
                         cfg=cfg,
                         cancel_event=cancel_event,
                         yield_fn=_live_yield_check,
                         on_chunk=_on_live_sub,
+                        on_batch_commit=_commit_live_chunk,
                     )
                 except SentimentPreemptedError as pexc:
                     preempted_by = pexc.reason
-                    log.info("Live sentiment score_pending yielded inside channel by %s", preempted_by)
-                    break
-                if th_rows:
-                    total_threads += self.pg.upsert_sentiment_threads(
-                        th_rows,
-                        replace_channel=(ch["source_kind"], ch["platform"], ch["channel_key"]) if since_dt is None else None,
+                    log.info(
+                        "Live sentiment score_pending yielded inside channel %s by %s (saved so far: %d threads / %d msgs)",
+                        ch_lbl, preempted_by, total_threads, total_scored,
                     )
-                if rec_rows:
-                    total_scored += self.pg.upsert_sentiment_records(rec_rows)
-                    l1_scored += n_l1
-                    msg_scored += n_msg
-                    adj_total += n_adj
+                    break
+                if since_dt is None and len(items) < fetch_lim and ch_kept_keys and hasattr(self.pg, "prune_sentiment_channel_threads"):
+                    self.pg.prune_sentiment_channel_threads(
+                        ch["source_kind"],
+                        ch["platform"],
+                        ch["channel_key"],
+                        ch_kept_keys,
+                    )
                 ch_done += 1
                 if progress_cb is not None:
                     try:
@@ -3095,7 +3166,7 @@ class SentimentEngine:
         force_recompute: bool = False,
         include_vaults: bool = True,
         batch_size: int = 80,
-        max_items: int = 10000,
+        max_items: int = 50000,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
         model_config: Mapping[str, Any] | None = None,
@@ -3280,6 +3351,7 @@ class SentimentEngine:
                     else:
                         preempted_by = pexc.reason
                     break
+                fetch_lim = min(25000, cap - total_scanned)
                 items = self.pg.fetch_sentiment_channel_items(
                     source_kind=ch["source_kind"],
                     platform=ch["platform"],
@@ -3290,19 +3362,40 @@ class SentimentEngine:
                     date_from=df_s,
                     date_to=dt_s,
                     include_vaults=include_vaults,
-                    limit=min(4000, cap - total_scanned),
+                    limit=fetch_lim,
                 )
                 total_scanned += len(items)
                 if items:
+                    ch_kept_keys: list[str] = []
+
+                    def _commit_bf_chunk(
+                        c_th: list[dict[str, Any]],
+                        c_rec: list[dict[str, Any]],
+                        c_l1: int,
+                        c_msg: int,
+                        c_adj: int,
+                    ) -> None:
+                        nonlocal total_threads, total_scored, l1_scored, msg_scored, adj_total
+                        if _LOCAL_SENTIMENT_RUN_OWNER:
+                            refresh_sentiment_run_lock(self.redis_client, _LOCAL_SENTIMENT_RUN_OWNER, ttl_s=900)
+                        if c_th:
+                            total_threads += self.pg.upsert_sentiment_threads(c_th, replace_channel=None)
+                            ch_kept_keys.extend(str(r["thread_key"]) for r in c_th if r.get("thread_key"))
+                        if c_rec:
+                            total_scored += self.pg.upsert_sentiment_records(c_rec)
+                            l1_scored += c_l1
+                            msg_scored += c_msg
+                            adj_total += c_adj
+
                     def _on_sub(done_th: int, tot_th: int, _lbl: str = ch_label) -> None:
-                        if progress_cb is not None and tot_th > 16:
+                        if progress_cb is not None and tot_th > 0:
                             progress_cb(
                                 {
                                     "channels_done": ch_done,
                                     "channels_total": len(channels),
                                     "current_channel": _lbl,
                                     "scanned": total_scanned,
-                                    "threads_scored": total_threads + done_th,
+                                    "threads_scored": total_threads,
                                     "scored": total_scored,
                                     "l1_scored": l1_scored,
                                     "messages_scored": msg_scored,
@@ -3312,12 +3405,14 @@ class SentimentEngine:
                             )
 
                     try:
-                        th_rows, rec_rows, n_l1, n_msg, n_adj = self._score_channel_threads(
+                        self._score_channel_threads(
                             items,
                             res_names=res_names,
                             category_filter=cat_f,
-                            reuse_existing_keys=False,
+                            reuse_existing_keys=not force_recompute,
+                            skip_already_scored=not force_recompute,
                             on_chunk=_on_sub,
+                            on_batch_commit=_commit_bf_chunk,
                             cfg=eff_cfg,
                             cancel_event=cancel_event,
                             yield_fn=lambda _lbl=ch_label: _bf_yield_check(_lbl),
@@ -3328,19 +3423,20 @@ class SentimentEngine:
                         else:
                             preempted_by = pexc.reason
                         break
-                    if th_rows:
-                        # Cleanly replace obsolete splits ONLY when recomputing full channel history (never wipe outside-window threads!)
-                        rep_ch = (
-                            (ch["source_kind"], ch["platform"], ch["channel_key"])
-                            if not has_time_filter
-                            else None
+                    # Prune obsolete splits ONLY after an untruncated full-channel recompute finishes cleanly
+                    if (
+                        force_recompute
+                        and not has_time_filter
+                        and len(items) < fetch_lim
+                        and ch_kept_keys
+                        and hasattr(self.pg, "prune_sentiment_channel_threads")
+                    ):
+                        self.pg.prune_sentiment_channel_threads(
+                            ch["source_kind"],
+                            ch["platform"],
+                            ch["channel_key"],
+                            ch_kept_keys,
                         )
-                        total_threads += self.pg.upsert_sentiment_threads(th_rows, replace_channel=rep_ch)
-                    if rec_rows:
-                        total_scored += self.pg.upsert_sentiment_records(rec_rows)
-                        l1_scored += n_l1
-                        msg_scored += n_msg
-                        adj_total += n_adj
                 ch_done += 1
 
                 if progress_cb is not None:

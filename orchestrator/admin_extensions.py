@@ -7146,7 +7146,7 @@ class AdminExtensions:
             pg=self.ctx.pg,
             redis_client=redis_obj,
             calendar=cal,
-            sentiment_engine=getattr(self.ctx, "sentiment_engine", None),
+            sentiment_engine=getattr(self.ctx, "sentiment", None) or getattr(self.ctx, "sentiment_engine", None),
             proactive_monitor=getattr(self.ctx, "proactive_monitor", None),
             proactive_broker=getattr(self.ctx, "proactive_broker", None),
             job_tracker=jtracker,

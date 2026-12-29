@@ -11316,10 +11316,10 @@ class PostgresStore:
         date_from: str = "",
         date_to: str = "",
         include_vaults: bool = True,
-        limit: int = 4000,
+        limit: int = 25000,
     ) -> list[dict[str, Any]]:
         """Fetch chronologically ordered utterances/messages for ONE conversation channel with L2 topic/summary context."""
-        lim = max(1, min(int(limit), 10000))
+        lim = max(1, min(int(limit), 50000))
         cutoff: dt.datetime | None = since
         end_dt: dt.datetime | None = until
         if cutoff is None and end_dt is None:
@@ -11583,6 +11583,37 @@ class PostgresStore:
                         (str(r_kind), str(r_plat), str(r_canon)),
                     )
         return saved
+
+    def prune_sentiment_channel_threads(
+        self,
+        source_kind: str,
+        platform: str,
+        canonical_chat_id: str,
+        kept_keys: Sequence[str],
+    ) -> int:
+        """Delete obsolete non-manual thread splits for ONE channel after a full untruncated recompute."""
+        keys = [str(k).strip() for k in (kept_keys or []) if str(k).strip()]
+        with self._tx() as cur:
+            if keys:
+                cur.execute(
+                    """
+                    DELETE FROM sentiment_threads
+                    WHERE source_kind = %s AND platform = %s AND canonical_chat_id = %s
+                      AND NOT manual_override
+                      AND NOT (thread_key = ANY(%s))
+                    """,
+                    (str(source_kind), str(platform), str(canonical_chat_id), keys),
+                )
+            else:
+                cur.execute(
+                    """
+                    DELETE FROM sentiment_threads
+                    WHERE source_kind = %s AND platform = %s AND canonical_chat_id = %s
+                      AND NOT manual_override
+                    """,
+                    (str(source_kind), str(platform), str(canonical_chat_id)),
+                )
+            return int(cur.rowcount or 0)
 
     def fetch_sentiment_thread_turns(
         self,
