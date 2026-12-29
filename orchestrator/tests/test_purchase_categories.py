@@ -164,6 +164,15 @@ class TestPurchaseCategories(unittest.TestCase):
         self.assertEqual(an_lidl["summary"]["grand_items_pln"], 100.0)
         self.assertEqual(an_lidl["summary"]["receipts_matched"], 1)
 
+        # Multi-select merchant filter: Lidl,Biedronka (comma-separated)
+        an_both = build_receipt_items_analytics(expenses, merchant_filter="Lidl,Biedronka")
+        self.assertEqual(an_both["summary"]["grand_items_pln"], 150.0)
+        self.assertEqual(an_both["summary"]["receipts_matched"], 2)
+
+        # Multi-select group filter: food,non_food equals all groups
+        an_both_grp = build_receipt_items_analytics(expenses, group_filter="food,non_food")
+        self.assertEqual(an_both_grp["summary"]["total_items_pln"], 150.0)
+
         # Single receipt breakdown
         single = summarize_single_receipt_categories(expenses[0]["items"], merchant="Lidl")
         self.assertEqual(single[0]["id"], "chemia_domowa")

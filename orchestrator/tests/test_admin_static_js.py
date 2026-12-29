@@ -361,6 +361,39 @@ class TestAdminStaticJs(unittest.TestCase):
         # Closed background jobs popover must skip innerHTML rebuilds during polling
         self.assertIn("!tray.open && !forceRender", ext_src)
 
+    def test_tree_sidebar_unpacked_admin_lazy_loading_and_multifilter_contracts(self) -> None:
+        app_src = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+        css_src = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+        lk_src = (STATIC_DIR / "list_kit.js").read_text(encoding="utf-8")
+        led_src = (STATIC_DIR / "ledger.js").read_text(encoding="utf-8")
+        hh_src = (STATIC_DIR / "household_auth.js").read_text(encoding="utf-8")
+
+        # 1. Collapsible tree sidebar + mobile compact selector
+        self.assertIn("function initSidebarTreeNav()", app_src)
+        self.assertIn("function syncSidebarTreeState(", app_src)
+        self.assertIn("mobile-subtab-select", app_src)
+        self.assertIn(".nav-tree-node", css_src)
+        self.assertIn(".subtab-bar[data-subtab-group]", css_src)
+
+        # 2. Administration unpacked into 10 dedicated single-purpose subpanels
+        for sub in ("telemetry", "models", "mcp_router", "jobs", "agents", "config", "backup", "logs", "audit", "cleanup"):
+            self.assertIn(f'"{sub}"', app_src)
+
+        # 3. Universal progressive lazy loading + chunked/server IntersectionObserver rendering
+        self.assertIn("function observeLoadMore(", lk_src)
+        self.assertIn("uni-lazy-hidden", lk_src)
+        self.assertIn("uni-lazy-footer", lk_src)
+        self.assertIn("PROD_CLF_DICT_PAGE_SIZE", led_src)
+        self.assertIn("EXP_SINGLE_CHUNK", led_src)
+        self.assertIn("PANTRY_CHUNK", led_src)
+        self.assertIn("hydrateBasketCategoryList", led_src)
+
+        # 4. Multi-select + guaranteed "Wszyscy/Wszystkie" filter engine & household_auth fix
+        self.assertIn("function enhanceMultiFilter(", lk_src)
+        self.assertIn("function matchesMultiFilter(", lk_src)
+        self.assertIn("function initAllMultiFilters(", lk_src)
+        self.assertIn('keepValues: ["", "all"]', hh_src)
+
 
 if __name__ == "__main__":
     unittest.main()

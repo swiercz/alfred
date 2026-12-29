@@ -27,7 +27,7 @@ const SECTION_SUBTABS = {
   sentiment: ["dashboard", "threads", "settings"],
   bridges: ["accounts", "scopes", "backfill", "signal"],
   calendars: ["sources", "accounts", "events"],
-  system: ["telemetry", "models", "jobs", "config", "audit", "cleanup"],
+  system: ["telemetry", "models", "mcp_router", "jobs", "agents", "config", "backup", "logs", "audit", "cleanup"],
 };
 const activeSubtabs = {};
 
@@ -54,8 +54,13 @@ function resolveTabAlias(rawTab, rawSub = null) {
   }
   if (t === "config") {
     if (s === "tts" || s === "stt") return ["system", "models"];
+    if (s === "backup") return ["system", "backup"];
     return ["system", "config"];
   }
+  if (t === "backup") return ["system", "backup"];
+  if (t === "agents") return ["system", "agents"];
+  if (t === "logs") return ["system", "logs"];
+  if (t === "mcp" || t === "router") return ["system", "mcp_router"];
   if (t === "stt") return ["system", "models"];
   if (t === "calendar") return ["calendars", s];
   if (t === "audit") return ["system", "audit"];
@@ -564,6 +569,145 @@ function _syncMobileBottomNav(tab) {
   });
 }
 
+function initSidebarTreeNav() {
+  const nav = $(".sidebar .nav");
+  if (!nav || nav.dataset.treeInitialized === "1") return;
+  nav.dataset.treeInitialized = "1";
+
+  Object.keys(SECTION_SUBTABS).forEach((tab) => {
+    const parentBtn = nav.querySelector(`.nav-btn[data-tab="${tab}"]`);
+    const bar = $(`[data-subtab-group="${tab}"]`);
+    if (!parentBtn || !bar) return;
+    const subBtns = Array.from(bar.querySelectorAll(".subtab-btn[data-subtab]"));
+    if (!subBtns.length) return;
+
+    // Wrap parent button inside a collapsible tree node
+    const node = document.createElement("div");
+    node.className = "nav-tree-node";
+    node.dataset.treeTab = tab;
+
+    const head = document.createElement("div");
+    head.className = "nav-tree-head";
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "nav-tree-toggle";
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-label", "Rozwiń lub zwiń podsekcje");
+    toggle.title = "Rozwiń / zwiń gałąź menu";
+    toggle.textContent = "▸";
+
+    const kids = document.createElement("div");
+    kids.className = "nav-tree-children";
+
+    subBtns.forEach((sb) => {
+      const sub = sb.dataset.subtab;
+      const leaf = document.createElement("button");
+      leaf.type = "button";
+      leaf.className = "nav-tree-leaf" + (sb.classList.contains("subtab-danger") ? " nav-tree-leaf-danger" : "");
+      leaf.dataset.navTab = tab;
+      leaf.dataset.navSub = sub;
+      leaf.textContent = sb.textContent.trim();
+      leaf.addEventListener("click", () => {
+        if (activeTab === tab) {
+          switchSectionSubtab(tab, sub, { syncHash: true, loadData: true });
+          _closeMobileSidebar();
+        } else {
+          switchTab(tab, sub);
+        }
+      });
+      kids.appendChild(leaf);
+    });
+
+    parentBtn.parentNode.insertBefore(node, parentBtn);
+    head.appendChild(parentBtn);
+    head.appendChild(toggle);
+    node.appendChild(head);
+    node.appendChild(kids);
+
+    toggle.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !node.classList.contains("is-open");
+      node.classList.toggle("is-open", willOpen);
+      node.dataset.userToggled = willOpen ? "open" : "closed";
+      toggle.setAttribute("aria-expanded", String(willOpen));
+      toggle.textContent = willOpen ? "▾" : "▸";
+    });
+
+    // On mobile: for large sections (> 5 leaves, like System), replace bloated horizontal tab strip
+    // with a compact native mobile subview selector while keeping <= 5 sections as crisp mobile tabs.
+    if (subBtns.length > 5 && !bar.parentNode.querySelector(`.mobile-subtab-select-wrap[data-mobile-sub-for="${tab}"]`)) {
+      bar.classList.add("subtab-bar-mobile-select-mode");
+      const wrap = document.createElement("div");
+      wrap.className = "mobile-subtab-select-wrap";
+      wrap.dataset.mobileSubFor = tab;
+      const lbl = document.createElement("span");
+      lbl.className = "muted-note";
+      lbl.textContent = "Widok:";
+      const sel = document.createElement("select");
+      sel.className = "select-sm mobile-subtab-select";
+      sel.dataset.mobileSubSelect = tab;
+      sel.setAttribute("aria-label", `Wybierz podsekcję (${tab})`);
+      subBtns.forEach((sb) => {
+        const opt = document.createElement("option");
+        opt.value = sb.dataset.subtab;
+        opt.textContent = sb.textContent.trim();
+        sel.appendChild(opt);
+      });
+      sel.addEventListener("change", () => {
+        if (sel.value) switchSectionSubtab(tab, sel.value, { syncHash: true, loadData: true });
+      });
+      wrap.appendChild(lbl);
+      wrap.appendChild(sel);
+      bar.parentNode.insertBefore(wrap, bar);
+    }
+  });
+}
+
+function syncSidebarTreeState(tab, sub) {
+  $$(".nav-tree-node").forEach((node) => {
+    const t = node.dataset.treeTab;
+    const isCurrent = t === tab;
+    node.classList.toggle("is-active-branch", isCurrent);
+    if (isCurrent) {
+      node.classList.add("is-open");
+      const tog = node.querySelector(".nav-tree-toggle");
+      if (tog) {
+        tog.setAttribute("aria-expanded", "true");
+        tog.textContent = "▾";
+      }
+    } else if (node.dataset.userToggled !== "open") {
+      node.classList.remove("is-open");
+      const tog = node.querySelector(".nav-tree-toggle");
+      if (tog) {
+        tog.setAttribute("aria-expanded", "false");
+        tog.textContent = "▸";
+      }
+    }
+  });
+  $$(".nav-tree-leaf").forEach((leaf) => {
+    leaf.classList.toggle("active", leaf.dataset.navTab === tab && leaf.dataset.navSub === sub);
+  });
+  const mSel = $(`.mobile-subtab-select[data-mobile-sub-select="${tab}"]`);
+  if (mSel && sub) mSel.value = sub;
+
+  // Update breadcrumb + crisp title showing active leaf
+  const bc = $("#topbar-breadcrumb");
+  const parentLbl = $(`.nav-btn[data-tab="${tab}"] .nav-lbl`)?.textContent?.trim() || tab;
+  const leafLbl = sub ? $(`[data-subtab-group="${tab}"] .subtab-btn[data-subtab="${sub}"]`)?.textContent?.trim() : "";
+  if (bc) {
+    if (leafLbl) {
+      bc.innerHTML = `<span>${esc(parentLbl)}</span> <span class="bc-sep">›</span> <strong>${esc(leafLbl)}</strong>`;
+      bc.classList.remove("hidden");
+    } else {
+      bc.classList.add("hidden");
+    }
+  }
+  if ($("#page-title") && leafLbl) {
+    $("#page-title").textContent = leafLbl;
+  }
+}
+
 function _resolveDefaultSubtab(tab) {
   const list = SECTION_SUBTABS[tab];
   if (!list || !list.length) return null;
@@ -589,6 +733,7 @@ function switchSectionSubtab(tab, sub, { syncHash = true, loadData = true } = {}
   if (tab === "sentiment") {
     $("#sentiment-filters-wrap")?.classList.toggle("hidden", resolved === "settings");
   }
+  if (activeTab === tab) syncSidebarTreeState(tab, resolved);
   if (syncHash && activeTab === tab) _syncUrlHash(tab, resolved, { push: true });
   if (!loadData) return resolved;
 
@@ -646,21 +791,27 @@ function switchSectionSubtab(tab, sub, { syncHash = true, loadData = true } = {}
       loadOverview().catch(() => {});
       window.AlfredExt?.loadSystemTelemetry?.();
     } else if (resolved === "models") {
-      loadOverview().catch(() => {});
       loadGlobalTtsConfig().catch(() => {});
       window.AlfredWorkspace?.loadSttConfig?.();
+      window.AlfredWorkspace?.onTabLoad?.("system", "models");
+    } else if (resolved === "mcp_router") {
+      loadOverview().catch(() => {});
       window.AlfredWorkspace?.loadMcpPanel?.();
       window.AlfredWorkspace?.loadRouterExamples?.();
     } else if (resolved === "jobs") {
       window.AlfredWorkspace?.loadSchedulePanel?.();
+    } else if (resolved === "agents") {
+      window.AlfredWorkspace?.loadDomainAgentsPanel?.();
     } else if (resolved === "config") {
       loadConfig().catch(() => {});
+    } else if (resolved === "backup") {
       window.AlfredExt?.loadBackupStatus?.();
       window.AlfredWorkspace?.loadSafetySnapshots?.();
+    } else if (resolved === "logs") {
+      loadDockerLogs().catch(() => {});
     } else if (resolved === "audit") {
       loadAudit().catch(() => {});
       window.AlfredExt?.loadAuditSummary?.();
-      if (!dockerLogsRawCache) loadDockerLogs().catch(() => {});
     } else if (resolved === "cleanup") {
       loadCleanupTab().catch(() => {});
     }
@@ -685,6 +836,7 @@ function switchTab(tabSpec, explicitSub = null, { pushHistory = true } = {}) {
   const chosenSub = SECTION_SUBTABS[tab]
     ? switchSectionSubtab(tab, reqSub, { syncHash: false, loadData: false })
     : null;
+  syncSidebarTreeState(tab, chosenSub);
   _syncUrlHash(tab, chosenSub, { push: pushHistory && changed });
   syncJobsFastPolling(Number(window.AlfredExt?._lastActiveJobs?.count || 0));
   refreshActiveTab();
@@ -1082,15 +1234,23 @@ async function refreshActiveTab() {
       if (sSub === "telemetry") {
         await loadOverview();
       } else if (sSub === "models") {
-        await Promise.all([loadOverview(), loadGlobalTtsConfig().catch(() => {})]);
+        await loadGlobalTtsConfig().catch(() => {});
         window.AlfredWorkspace?.loadSttConfig?.();
+      } else if (sSub === "mcp_router") {
+        await loadOverview();
         window.AlfredWorkspace?.loadMcpPanel?.();
         window.AlfredWorkspace?.loadRouterExamples?.();
       } else if (sSub === "jobs") {
         window.AlfredWorkspace?.loadSchedulePanel?.();
+      } else if (sSub === "agents") {
+        window.AlfredWorkspace?.loadDomainAgentsPanel?.();
       } else if (sSub === "config") {
         await loadConfig();
+      } else if (sSub === "backup") {
+        window.AlfredExt?.loadBackupStatus?.();
         window.AlfredWorkspace?.loadSafetySnapshots?.();
+      } else if (sSub === "logs") {
+        await loadDockerLogs().catch(() => {});
       } else if (sSub === "audit") {
         await loadAudit();
       } else if (sSub === "cleanup") {
@@ -5636,11 +5796,20 @@ async function submitQuickLinkModal() {
   await refreshActiveTab();
 }
 
+function _appMfMatch(actual, filter, opts) {
+  if (window.AlfredListKit?.matchesMultiFilter) {
+    return window.AlfredListKit.matchesMultiFilter(actual, filter, opts);
+  }
+  const f = String(filter ?? "").trim().toLowerCase();
+  if (!f || f === "all") return true;
+  return String(actual ?? "").trim().toLowerCase() === f;
+}
+
 function renderPersonsTable() {
   const q = ($("#persons-search")?.value || "").trim().toLowerCase();
   const relF = ($("#persons-relation-filter")?.value || "").trim().toLowerCase();
   const filtered = personsCache.filter((p) => {
-    if (relF && String(p.relation || "").toLowerCase() !== relF) return false;
+    if (relF && !_appMfMatch(p.relation || "", relF)) return false;
     if (q) {
       const hay = [
         p.person_id, p.display_name, p.relation, p.notes, p.phone_number, p.signal_id,
@@ -6078,7 +6247,7 @@ function renderBiometricsSamplesTable() {
   const q = ($("#bio-samples-search")?.value || "").trim().toLowerCase();
   const rows = [];
   for (const prof of (biometricsCache?.profiles || [])) {
-    if (fPerson && prof.person_id !== fPerson) continue;
+    if (fPerson && !_appMfMatch(prof.person_id || "", fPerson)) continue;
     for (const sp of (prof.samples || [])) {
       const hay = `${prof.person_id} ${prof.display_name || ""} ${sp.sample_id} ${sp.label || ""} ${sp.source || ""}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
@@ -6940,19 +7109,18 @@ function renderBridgeChatScopesTable() {
   const ownerFilter = ($("#chat-scopes-owner-filter")?.value || "").trim().toLowerCase();
   const typeFilter = ($("#chat-scopes-type-filter")?.value || "all").trim().toLowerCase();
   const filtered = (bridgeChatsCache || []).filter((c) => {
-    if (scFilter && c.scope !== scFilter) return false;
-    if (platFilter && String(c.platform || "").trim().toLowerCase() !== platFilter) return false;
+    if (scFilter && !_appMfMatch(c.scope || "", scFilter)) return false;
+    if (platFilter && !_appMfMatch(c.platform || "", platFilter)) return false;
     if (typeFilter === "group" && !c.is_group) return false;
     if (typeFilter === "dm" && c.is_group) return false;
     if (ownerFilter) {
       const owners = (Array.isArray(c.seen_by_owners) && c.seen_by_owners.length ? c.seen_by_owners : [c.owner_user_id])
         .filter(Boolean)
         .map((o) => String(o).trim().toLowerCase());
-      if (ownerFilter === "shared") {
-        if (owners.length < 2) return false;
-      } else if (!owners.includes(ownerFilter)) {
-        return false;
-      }
+      const okOwner = _appMfMatch(owners, ownerFilter, {
+        test: (list, tok) => (tok.toLowerCase() === "shared" ? list.length >= 2 : list.includes(tok.toLowerCase())),
+      });
+      if (!okOwner) return false;
     }
     if (q && !String(c.chat_name || "").toLowerCase().includes(q) && !String(c.chat_id || "").toLowerCase().includes(q)) return false;
     return true;
@@ -7006,7 +7174,7 @@ function renderIgnoredChatsTable() {
     cntPill.className = `pill ${all.length > 0 ? "pill-warn" : "pill-muted"}`;
   }
   const filtered = all.filter((c) => {
-    if (platF && String(c.platform || "").toLowerCase() !== platF) return false;
+    if (platF && !_appMfMatch(c.platform || "", platF)) return false;
     if (typeF === "group" && !c.is_group) return false;
     if (typeF === "dm" && c.is_group) return false;
     if (qF) {
@@ -7749,7 +7917,7 @@ function populateBackfillGroupAndPersonSelects() {
     if (backfillSelPlatform && c.platform !== backfillSelPlatform) return false;
     if (ownerVal) {
       const ows = (Array.isArray(c.owners) && c.owners.length ? c.owners : [c.owner]).map((x) => String(x || "").toLowerCase());
-      if (!ows.includes(ownerVal)) return false;
+      if (!_appMfMatch(ows, ownerVal, { test: (list, tok) => list.includes(tok.toLowerCase()) })) return false;
     }
     return true;
   });
@@ -7768,8 +7936,12 @@ function populateBackfillGroupAndPersonSelects() {
       gOpts.push(`<option value="${esc(key)}">${platIcon[g.platform] || "•"} ${esc(g.chat_name)}${esc(cntLbl)}</option>`);
     }
     grpSel.innerHTML = gOpts.join("");
-    grpSel.value = Array.from(grpSel.options).some((o) => o.value === prevG) ? prevG : "";
     grpSel.classList.toggle("hidden", typeVal === "dm");
+    if (window.AlfredListKit?.restoreSelectValue) {
+      window.AlfredListKit.restoreSelectValue(grpSel, prevG, "");
+    } else {
+      grpSel.value = Array.from(grpSel.options).some((o) => o.value === prevG) ? prevG : "";
+    }
   }
 
   if (perSel) {
@@ -7801,8 +7973,12 @@ function populateBackfillGroupAndPersonSelects() {
       pOpts.push(`<option value="${esc(p.key)}">${tag} ${esc(p.label)} (${plStr})${p.phone ? ` • ${esc(p.phone)}` : ""}</option>`);
     }
     perSel.innerHTML = pOpts.join("");
-    perSel.value = Array.from(perSel.options).some((o) => o.value === prevP) ? prevP : "";
     perSel.classList.toggle("hidden", typeVal === "group");
+    if (window.AlfredListKit?.restoreSelectValue) {
+      window.AlfredListKit.restoreSelectValue(perSel, prevP, "");
+    } else {
+      perSel.value = Array.from(perSel.options).some((o) => o.value === prevP) ? prevP : "";
+    }
   }
 }
 
@@ -7829,15 +8005,15 @@ function renderBackfillChatsTable() {
     if (typeVal === "dm" && c.is_group) return false;
     if (ownerVal) {
       const ows = (Array.isArray(c.owners) && c.owners.length ? c.owners : [c.owner]).map((x) => String(x || "").toLowerCase());
-      if (!ows.includes(ownerVal)) return false;
+      if (!_appMfMatch(ows, ownerVal, { test: (list, tok) => list.includes(tok.toLowerCase()) })) return false;
     }
     if (grpVal && typeVal !== "dm") {
-      if (!c.is_group || bfChatKey(c) !== grpVal) return false;
+      if (!c.is_group || !_appMfMatch(bfChatKey(c), grpVal)) return false;
     }
     if (perVal && typeVal !== "group") {
       if (c.is_group) return false;
       const pKey = c.person_id ? `person:${c.person_id}` : `contact:${String(c.chat_name || c.chat_id).trim().toLowerCase()}`;
-      if (pKey !== perVal) return false;
+      if (!_appMfMatch(pKey, perVal)) return false;
     }
     if (q) {
       const hay = [
@@ -9742,12 +9918,20 @@ function updateSentimentActiveFilterChips(params) {
   if (params.date_from || params.date_to) chips.push(`Daty: ${params.date_from || "…"} → ${params.date_to || "…"}`);
   if (params.platform) chips.push(`Kanał: ${params.platform}`);
   if (params.chat_id) {
-    const opt = $(`#sent-chat option[value="${CSS.escape(params.chat_id)}"]`);
-    chips.push(`Czat: ${opt ? opt.textContent : params.chat_id}`);
+    const toks = window.AlfredListKit?.splitMultiFilter ? window.AlfredListKit.splitMultiFilter(params.chat_id) : [params.chat_id];
+    const lbls = toks.map((v) => {
+      const opt = $(`#sent-chat option[value="${CSS.escape(v)}"]`);
+      return opt ? opt.textContent : v;
+    });
+    chips.push(`Czat: ${lbls.join(", ")}`);
   }
   if (params.speaker) {
-    const opt = $(`#sent-speaker option[value="${CSS.escape(params.speaker)}"]`);
-    chips.push(`Osoba: ${opt ? opt.textContent : params.speaker}`);
+    const toks = window.AlfredListKit?.splitMultiFilter ? window.AlfredListKit.splitMultiFilter(params.speaker) : [params.speaker];
+    const lbls = toks.map((v) => {
+      const opt = $(`#sent-speaker option[value="${CSS.escape(v)}"]`);
+      return opt ? opt.textContent : v;
+    });
+    chips.push(`Osoba: ${lbls.join(", ")}`);
   }
   if (params.label) chips.push(`Sentyment: ${params.label}`);
   if (params.arc) chips.push(`Przebieg: ${params.arc}`);
@@ -9908,6 +10092,13 @@ function renderSentimentSearchResults({ view, rows, totalMatched, hasMore, appen
     moreWrap.classList.toggle("hidden", !hasMore || rem <= 0);
     moreBtn.disabled = false;
     moreBtn.textContent = `⬇️ Załaduj kolejne wyniki (pozostało: ${rem})`;
+    if (hasMore && rem > 0 && window.AlfredListKit?.observeLoadMore) {
+      window.AlfredListKit.observeLoadMore(moreBtn, () => {
+        if (sentimentSearchState.hasMore && !moreBtn.disabled) {
+          return runSentimentAsyncSearch({ append: true });
+        }
+      }, { rootMargin: "260px 0px" });
+    }
   }
 }
 
@@ -10678,7 +10869,11 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
       opts.push(`<option value="${esc(c.chat_id)}">${icon} ${esc(c.chat_name)} (${esc(c.platform)})</option>`);
     }
     chatSel.innerHTML = opts.join("");
-    if (Array.from(chatSel.options).some((o) => o.value === prevC)) chatSel.value = prevC;
+    if (window.AlfredListKit?.restoreSelectValue) {
+      window.AlfredListKit.restoreSelectValue(chatSel, prevC, "");
+    } else if (Array.from(chatSel.options).some((o) => o.value === prevC)) {
+      chatSel.value = prevC;
+    }
   }
   const spSel = $("#sent-speaker");
   if (spSel) {
@@ -10690,7 +10885,11 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
       opts.push(`<option value="${esc(val)}">${esc(s.speaker_name)} (${s.count})</option>`);
     }
     spSel.innerHTML = opts.join("");
-    if (Array.from(spSel.options).some((o) => o.value === prevS)) spSel.value = prevS;
+    if (window.AlfredListKit?.restoreSelectValue) {
+      window.AlfredListKit.restoreSelectValue(spSel, prevS, "");
+    } else if (Array.from(spSel.options).some((o) => o.value === prevS)) {
+      spSel.value = prevS;
+    }
   }
 
   // Populate scoped Backfill target dropdowns (all source channels: scored + unscored)
@@ -10852,6 +11051,7 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
 // ---------------------------------------------------------------------------
 
 document.addEventListener("DOMContentLoaded", () => {
+  initSidebarTreeNav();
   initHeaderLinks();
   restoreChatPrefsAndHistory();
 
@@ -13401,6 +13601,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if ($(s)) $(s).value = "";
     });
     if ($("#sent-sort")) $("#sent-sort").value = "date_desc";
+    if (window.AlfredListKit?.syncAllMultiFilters) window.AlfredListKit.syncAllMultiFilters();
     triggerSentimentFilterUpdate();
   });
   $("#btn-sent-load-more")?.addEventListener("click", () => {
@@ -13641,7 +13842,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if ($("#log-autotail").checked) {
       loadDockerLogs().catch(() => {});
       logAutoTailTimer = setInterval(() => {
-        if (!document.hidden && activeTab === "system" && activeSubtabs.system === "audit") loadDockerLogs().catch(() => {});
+        if (!document.hidden && activeTab === "system" && activeSubtabs.system === "logs") loadDockerLogs().catch(() => {});
       }, 3000);
     }
   });

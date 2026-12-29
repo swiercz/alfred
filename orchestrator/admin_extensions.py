@@ -1168,32 +1168,42 @@ class AdminExtensions:
                 params.append(clean_ids)
             norm_filters["fact_ids_count"] = len(clean_ids)
         else:
-            sc = (scope or "").strip()
-            if is_valid_scope_syntax(sc):
-                if sc != "HOUSEHOLD" and not include_vaults:
-                    clauses.append("FALSE")
+            sc_tokens = [x.strip() for x in (scope or "").split(",") if x.strip() and x.strip().lower() != "all"]
+            if sc_tokens:
+                sc_or: list[str] = []
+                valid_exact: list[str] = []
+                for sc in sc_tokens:
+                    if is_valid_scope_syntax(sc):
+                        if sc != "HOUSEHOLD" and not include_vaults:
+                            continue
+                        valid_exact.append(sc)
+                    elif sc == "VAULTS":
+                        if include_vaults:
+                            sc_or.append("(f.scope LIKE 'PRIVATE:%%' OR 'SECRET' = ANY(f.flags))")
+                if valid_exact:
+                    sc_or.append("f.scope = ANY(%s)")
+                    params.append(valid_exact)
+                if sc_or:
+                    clauses.append("(" + " OR ".join(sc_or) + ")")
                 else:
-                    clauses.append("f.scope = %s")
-                    params.append(sc)
-                norm_filters["scope"] = sc
-            elif sc == "VAULTS":
-                if not include_vaults:
                     clauses.append("FALSE")
-                else:
-                    clauses.append("(f.scope LIKE 'PRIVATE:%%' OR 'SECRET' = ANY(f.flags))")
-                norm_filters["scope"] = sc
+                norm_filters["scope"] = ",".join(sc_tokens)
 
-            cat = (category or "").strip().lower()
-            if cat:
-                clauses.append("LOWER(f.category) = %s")
-                params.append(cat)
-                norm_filters["category"] = cat
+            cat_tokens = [x.strip().lower() for x in (category or "").split(",") if x.strip() and x.strip().lower() != "all"]
+            if cat_tokens:
+                clauses.append("LOWER(f.category) = ANY(%s)")
+                params.append(cat_tokens)
+                norm_filters["category"] = ",".join(cat_tokens)
 
-            ds = (date_source or "").strip().lower()
-            if ds in ("semantic", "source", "manual", "created"):
-                clauses.append("LOWER(COALESCE(f.fact_date_source, 'created')) = %s")
-                params.append(ds)
-                norm_filters["date_source"] = ds
+            ds_tokens = [
+                x.strip().lower()
+                for x in (date_source or "").split(",")
+                if x.strip().lower() in ("semantic", "source", "manual", "created")
+            ]
+            if ds_tokens:
+                clauses.append("LOWER(COALESCE(f.fact_date_source, 'created')) = ANY(%s)")
+                params.append(ds_tokens)
+                norm_filters["date_source"] = ",".join(ds_tokens)
 
             df_raw = (fact_date_from or "").strip()[:10]
             if df_raw:

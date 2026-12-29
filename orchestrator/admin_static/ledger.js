@@ -212,7 +212,7 @@
       ].join("");
     }
 
-    // Update store filter dropdown preserving selection
+    // Update store filter dropdown preserving single or multi-select value
     const storeSel = $("#shop-filter-store");
     if (storeSel && Array.isArray(data.stores)) {
       const curVal = storeSel.value || "all";
@@ -220,7 +220,11 @@
         data.stores.map((st) => `<option value="${esc(st)}">${esc(st)}</option>`)
       );
       storeSel.innerHTML = opts.join("");
-      storeSel.value = data.stores.includes(curVal) ? curVal : "all";
+      if (window.AlfredListKit?.restoreSelectValue) {
+        window.AlfredListKit.restoreSelectValue(storeSel, curVal, "all");
+      } else {
+        storeSel.value = data.stores.includes(curVal) ? curVal : "all";
+      }
     }
 
     // Show vault scope selector only in DEBUG mode
@@ -676,54 +680,53 @@
     return "fallback";
   }
 
+  function _mfMatch(actual, filter, opts) {
+    if (window.AlfredListKit?.matchesMultiFilter) {
+      return window.AlfredListKit.matchesMultiFilter(actual, filter, opts);
+    }
+    const f = String(filter ?? "").trim().toLowerCase();
+    if (!f || f === "all") return true;
+    const a = String(actual ?? "").trim().toLowerCase();
+    return opts?.includes ? a.includes(f) : a === f;
+  }
+
+  function _basketItemRowHtml(it, cat, contextKey) {
+    const metaParts = [];
+    if (it.quantity_display) metaParts.push(it.quantity_display);
+    if (it.merchant) metaParts.push(it.merchant);
+    if (it.expense_date) metaParts.push(it.expense_date);
+    const src = String(it.classification_source || "");
+    const srcGrp = _basketSrcGroup(it);
+    let srcBadge = "";
+    if (it.manual_category || src === "manual_item") {
+      srcBadge = ' <span class="pill pill-blue" style="font-size:10px;padding:0 5px" title="Ręcznie przypisana kategoria tej pozycji">📌 ręcznie</span>';
+    } else if (src === "learned_manual") {
+      srcBadge = ' <span class="pill pill-blue" style="font-size:10px;padding:0 5px" title="Wyuczone z Twojej ręcznej korekty">📌 wzorzec</span>';
+    } else if (src === "learned_gemini") {
+      srcBadge = ' <span class="pill pill-purple" style="font-size:10px;padding:0 5px" title="Wyuczone paczkowo z Gemini (zapisane lokalnie)">✨ Gemini</span>';
+    } else if (src === "ml_e5_ngram" || src === "ml_local") {
+      const pct = Math.round(Number(it.classification_confidence || 0) * 100);
+      srcBadge = ` <span class="pill pill-ok" style="font-size:10px;padding:0 5px" title="Sklasyfikowane lokalnym modelem ML (${esc(src)}) bez zapytań Gemini">🤖 ML ${pct}%</span>`;
+    }
+    const hay = `${it.name || ""} ${it.merchant || ""} ${it.expense_date || ""} ${cat.label || ""}`.toLowerCase();
+    const itemKey = `${it.expense_id}:${it.item_index}`;
+    return `<div class="basket-item-line uni-card-item" data-basket-hay="${esc(hay)}" data-basket-src="${esc(srcGrp)}" data-basket-cat="${esc(cat.id)}">
+      <input type="checkbox" class="basket-item-chk" value="${esc(itemKey)}" data-exp-id="${it.expense_id}" data-item-idx="${it.item_index}" data-basket-ctx="${esc(contextKey)}" data-basket-cat="${esc(cat.id)}" style="width:15px;height:15px;flex-shrink:0;margin-right:6px" title="Zaznacz do masowej zmiany kategorii (Shift+klik zaznacza zakres)" />
+      <div style="min-width:0;flex:1">
+        <div style="font-weight:600;word-break:break-word">${esc(it.name)}${srcBadge}</div>
+        <div class="muted-note" style="font-size:11px">${esc(metaParts.join(" • "))}</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+        <select class="select-sm basket-item-cat-sel" data-recat-exp="${it.expense_id}" data-recat-idx="${it.item_index}" data-recat-ctx="${esc(contextKey)}" title="Zmień kategorię tej pozycji">
+          ${purchaseCatOptionsHtml(cat.id, true)}
+        </select>
+        <strong style="white-space:nowrap;min-width:62px;text-align:right">${fmtPln(it.amount_pln)}</strong>
+      </div>
+    </div>`;
+  }
+
   function renderBasketCategoryCardHtml(cat, contextKey) {
-    const items = Array.isArray(cat.top_items) ? cat.top_items : [];
-    const itemsHtml = items
-      .map((it) => {
-        const metaParts = [];
-        if (it.quantity_display) metaParts.push(it.quantity_display);
-        if (it.merchant) metaParts.push(it.merchant);
-        if (it.expense_date) metaParts.push(it.expense_date);
-        const src = String(it.classification_source || "");
-        const srcGrp = _basketSrcGroup(it);
-        let srcBadge = "";
-        if (it.manual_category || src === "manual_item") {
-          srcBadge = ' <span class="pill pill-blue" style="font-size:10px;padding:0 5px" title="Ręcznie przypisana kategoria tej pozycji">📌 ręcznie</span>';
-        } else if (src === "learned_manual") {
-          srcBadge = ' <span class="pill pill-blue" style="font-size:10px;padding:0 5px" title="Wyuczone z Twojej ręcznej korekty">📌 wzorzec</span>';
-        } else if (src === "learned_gemini") {
-          srcBadge = ' <span class="pill pill-purple" style="font-size:10px;padding:0 5px" title="Wyuczone paczkowo z Gemini (zapisane lokalnie)">✨ Gemini</span>';
-        } else if (src === "ml_e5_ngram" || src === "ml_local") {
-          const pct = Math.round(Number(it.classification_confidence || 0) * 100);
-          srcBadge = ` <span class="pill pill-ok" style="font-size:10px;padding:0 5px" title="Sklasyfikowane lokalnym modelem ML (${esc(src)}) bez zapytań Gemini">🤖 ML ${pct}%</span>`;
-        }
-        const hay = `${it.name || ""} ${it.merchant || ""} ${it.expense_date || ""} ${cat.label || ""}`.toLowerCase();
-        const itemKey = `${it.expense_id}:${it.item_index}`;
-        return `<div class="basket-item-line uni-card-item" data-basket-hay="${esc(hay)}" data-basket-src="${esc(srcGrp)}" data-basket-cat="${esc(cat.id)}">
-          <input type="checkbox" class="basket-item-chk" value="${esc(itemKey)}" data-exp-id="${it.expense_id}" data-item-idx="${it.item_index}" data-basket-ctx="${esc(contextKey)}" data-basket-cat="${esc(cat.id)}" style="width:15px;height:15px;flex-shrink:0;margin-right:6px" title="Zaznacz do masowej zmiany kategorii (Shift+klik zaznacza zakres)" />
-          <div style="min-width:0;flex:1">
-            <div style="font-weight:600;word-break:break-word">${esc(it.name)}${srcBadge}</div>
-            <div class="muted-note" style="font-size:11px">${esc(metaParts.join(" • "))}</div>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-            <select class="select-sm basket-item-cat-sel" data-recat-exp="${it.expense_id}" data-recat-idx="${it.item_index}" data-recat-ctx="${esc(contextKey)}" title="Zmień kategorię tej pozycji">
-              ${purchaseCatOptionsHtml(cat.id, true)}
-            </select>
-            <strong style="white-space:nowrap;min-width:62px;text-align:right">${fmtPln(it.amount_pln)}</strong>
-          </div>
-        </div>`;
-      })
-      .join("");
-    const selAllHdr = items.length
-      ? `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0 6px;border-bottom:1px solid var(--border);margin-bottom:4px;font-size:11.5px">
-          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0">
-            <input type="checkbox" class="basket-cat-selall" data-basket-ctx="${esc(contextKey)}" data-basket-cat="${esc(cat.id)}" />
-            <span>Zaznacz wszystkie widoczne w tej kategorii (${items.length})</span>
-          </label>
-          <span class="muted-note">Shift+klik zaznacza zakres</span>
-        </div>`
-      : "";
-    return `<details class="basket-cat-details" data-basket-cat-card="${esc(cat.id)}">
+    return `<details class="basket-cat-details" data-basket-cat-card="${esc(cat.id)}" data-basket-ctx="${esc(contextKey)}">
       <summary>
         <div class="basket-cat-head">
           <span><strong>${cat.icon} ${esc(cat.label)}</strong> <span class="muted-note">(${cat.items_count} poz. • ${cat.receipts_count} par.)</span></span>
@@ -733,18 +736,76 @@
           <div class="basket-cat-bar-fill" style="width:${Math.max(2, Math.min(100, Number(cat.pct || 0)))}%;background:${esc(cat.color || "#38bdf8")}"></div>
         </div>
       </summary>
-      <div class="basket-items-list">
-        ${selAllHdr}
-        ${itemsHtml || '<div class="muted-note">Brak pozycji.</div>'}
+      <div class="basket-items-list" data-basket-lazy-list="${esc(cat.id)}" data-basket-ctx="${esc(contextKey)}">
+        <div class="muted-note" style="padding:4px 0">Kliknij, aby rozwinąć pozycje…</div>
       </div>
     </details>`;
   }
 
+  function hydrateBasketCategoryList(det, containerEl, contextKey, opts = {}) {
+    if (!det || !containerEl) return;
+    const catId = det.dataset.basketCatCard || "";
+    const cat = containerEl._basketCatMap?.get(catId);
+    const listBox = det.querySelector(".basket-items-list");
+    if (!cat || !listBox) return;
+
+    const q = (opts.q !== undefined ? opts.q : (containerEl.querySelector(`.basket-items-filter-q[data-basket-ctx="${contextKey}"]`)?.value || "")).trim().toLowerCase();
+    const src = opts.src !== undefined ? opts.src : (containerEl.querySelector(`.basket-items-filter-src[data-basket-ctx="${contextKey}"]`)?.value || "");
+    const allItems = Array.isArray(cat.top_items) ? cat.top_items : [];
+    const matched = allItems.filter((it) => {
+      if (q) {
+        const hay = `${it.name || ""} ${it.merchant || ""} ${it.expense_date || ""} ${cat.label || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (src && !_mfMatch(_basketSrcGroup(it), src)) return false;
+      return true;
+    });
+
+    const pageSize = 25;
+    const limit = opts.limit != null ? Number(opts.limit) : Number(listBox.dataset.lazyLimit || pageSize);
+    listBox.dataset.lazyLimit = String(limit);
+    listBox.dataset.lazyFilterSig = `${q}||${src}`;
+
+    if (!matched.length) {
+      listBox.innerHTML = '<div class="muted-note">Brak pozycji spełniających filtr.</div>';
+      return;
+    }
+
+    const slice = matched.slice(0, limit);
+    const remaining = Math.max(0, matched.length - slice.length);
+    const selAllHdr = `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0 6px;border-bottom:1px solid var(--border);margin-bottom:4px;font-size:11.5px">
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0">
+        <input type="checkbox" class="basket-cat-selall" data-basket-ctx="${esc(contextKey)}" data-basket-cat="${esc(cat.id)}" />
+        <span>Zaznacz widoczne w tej kategorii (${slice.length}${remaining > 0 ? ` z ${matched.length}` : ""})</span>
+      </label>
+      <span class="muted-note">Shift+klik zaznacza zakres</span>
+    </div>`;
+    const footerHtml = remaining > 0
+      ? `<div class="uni-lazy-footer basket-lazy-footer" data-basket-ctx="${esc(contextKey)}" data-basket-cat="${esc(cat.id)}">
+          <span class="muted-note">Wyświetlono ${slice.length} z ${matched.length} pozycji</span>
+          <div class="btn-row" style="gap:6px">
+            <button type="button" class="btn btn-secondary btn-xs basket-lazy-more" data-basket-ctx="${esc(contextKey)}" data-basket-cat="${esc(cat.id)}">⬇ Załaduj kolejne ${Math.min(pageSize, remaining)}</button>
+            <button type="button" class="btn btn-ghost btn-xs basket-lazy-all" data-basket-ctx="${esc(contextKey)}" data-basket-cat="${esc(cat.id)}">Pokaż wszystkie (${matched.length})</button>
+          </div>
+        </div>`
+      : "";
+    listBox.innerHTML = selAllHdr + slice.map((it) => _basketItemRowHtml(it, cat, contextKey)).join("") + footerHtml;
+    const lazyFoot = listBox.querySelector(".basket-lazy-footer");
+    if (lazyFoot && window.AlfredListKit?.observeLoadMore) {
+      window.AlfredListKit.observeLoadMore(lazyFoot, () => {
+        hydrateBasketCategoryList(det, containerEl, contextKey, { limit: limit + pageSize, q, src });
+      }, { rootMargin: "180px 0px" });
+    }
+    syncBasketBulkBar(containerEl, contextKey);
+  }
+
   function filterBasketAnalyticsClient(rawAn, groupFilter, merchantFilter) {
     if (!rawAn) return null;
-    const gf = (groupFilter || "all").toLowerCase();
-    const mf = (merchantFilter || "").trim().toLowerCase();
-    if (gf === "all" && !mf) return rawAn;
+    const gfRaw = (groupFilter || "all").toLowerCase();
+    const mfRaw = (merchantFilter || "").trim();
+    const hasGf = gfRaw && gfRaw !== "all";
+    const hasMf = window.AlfredListKit?.splitMultiFilter ? window.AlfredListKit.splitMultiFilter(mfRaw).length > 0 : Boolean(mfRaw);
+    if (!hasGf && !hasMf) return rawAn;
     let foodPln = 0;
     let nonFoodPln = 0;
     let foodCnt = 0;
@@ -755,7 +816,7 @@
     const recIds = new Set();
 
     for (const c of rawAn.by_category || []) {
-      const filteredItems = (c.top_items || []).filter((it) => !mf || String(it.merchant || "").toLowerCase().includes(mf));
+      const filteredItems = (c.top_items || []).filter((it) => !hasMf || _mfMatch(it.merchant || "", mfRaw, { includes: true }));
       if (!filteredItems.length) continue;
       const amt = Math.round(filteredItems.reduce((acc, x) => acc + Number(x.amount_pln || 0), 0) * 100) / 100;
       const cnt = filteredItems.length;
@@ -766,7 +827,7 @@
         nonFoodPln = Math.round((nonFoodPln + amt) * 100) / 100;
         nonFoodCnt += cnt;
       }
-      if (gf !== "all" && c.group !== gf) continue;
+      if (hasGf && !_mfMatch(c.group || "", gfRaw)) continue;
       totalPln = Math.round((totalPln + amt) * 100) / 100;
       totalCnt += cnt;
       const cRecs = new Set(filteredItems.map((x) => x.expense_id));
@@ -891,7 +952,12 @@
       </div>
     </div>`;
 
+    containerEl._basketCatMap = new Map(cats.map((c) => [c.id, c]));
     containerEl.innerHTML = splitHtml + filterAndBulkHtml + bodyHtml;
+    const srcSel = containerEl.querySelector(`.basket-items-filter-src[data-basket-ctx="${contextKey}"]`);
+    if (srcSel && window.AlfredListKit?.enhanceMultiFilter) {
+      window.AlfredListKit.enhanceMultiFilter(srcSel, { allLabel: "Wszystkie źródła", allValue: "" });
+    }
     if (window.AlfredListKit?.wireShiftSelect) {
       window.AlfredListKit.wireShiftSelect(containerEl, ".basket-item-chk", () => syncBasketBulkBar(containerEl, contextKey));
     }
@@ -927,29 +993,35 @@
     let totalVis = 0;
     let totalAll = 0;
     containerEl.querySelectorAll(".basket-cat-details").forEach((det) => {
-      let catVis = 0;
-      const lines = det.querySelectorAll(".basket-item-line");
-      lines.forEach((ln) => {
-        totalAll += 1;
-        const okQ = !q || String(ln.dataset.basketHay || "").includes(q);
-        const okS = !src || ln.dataset.basketSrc === src;
-        const show = okQ && okS;
-        ln.classList.toggle("uni-row-hidden", !show);
-        if (show) {
-          catVis += 1;
-          totalVis += 1;
+      const catId = det.dataset.basketCatCard || "";
+      const cat = containerEl._basketCatMap?.get(catId);
+      const allItems = Array.isArray(cat?.top_items) ? cat.top_items : [];
+      totalAll += allItems.length;
+      const matchedCnt = allItems.filter((it) => {
+        if (q) {
+          const hay = `${it.name || ""} ${it.merchant || ""} ${it.expense_date || ""} ${cat?.label || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
         }
-      });
+        if (src && !_mfMatch(_basketSrcGroup(it), src)) return false;
+        return true;
+      }).length;
+      totalVis += matchedCnt;
       if (active) {
-        det.classList.toggle("uni-row-hidden", catVis === 0);
-        if (catVis > 0) det.open = true;
+        det.classList.toggle("uni-row-hidden", matchedCnt === 0);
+        if (matchedCnt > 0) {
+          det.open = true;
+          hydrateBasketCategoryList(det, containerEl, contextKey, { limit: 25, q, src });
+        }
       } else {
         det.classList.remove("uni-row-hidden");
+        if (det.open) {
+          hydrateBasketCategoryList(det, containerEl, contextKey, { limit: 25, q: "", src: "" });
+        }
       }
     });
     const pill = containerEl.querySelector(`.basket-items-filter-count[data-basket-ctx="${contextKey}"]`);
     if (pill) {
-      pill.textContent = active ? `Dopasowano: ${totalVis} / ${totalAll} poz.` : `${totalAll} poz. w podglądzie`;
+      pill.textContent = active ? `Dopasowano: ${totalVis} / ${totalAll} poz.` : `${totalAll} poz. (kliknij kategorię, aby rozwinąć)`;
       pill.className = `pill ${active ? (totalVis > 0 ? "pill-blue" : "pill-warn") : "pill-muted"} basket-items-filter-count`;
     }
     syncBasketBulkBar(containerEl, contextKey);
@@ -959,14 +1031,30 @@
     if (!selEl) return;
     const prev = selEl.value || "";
     const list = Array.isArray(merchants) ? merchants : [];
+    const sig = list.map((m) => `${m.merchant}:${m.receipts}`).join("|");
+    if (selEl.dataset.merchSig === sig && selEl.options.length > 0) return;
+    selEl.dataset.merchSig = sig;
     selEl.innerHTML =
       `<option value="">🏪 Wszystkie sklepy (${list.length})</option>` +
       list
         .map((m) => `<option value="${esc(m.merchant)}">${esc(m.merchant)} (${m.receipts} par. • ${fmtPln(m.amount_pln)})</option>`)
         .join("");
-    if (prev && list.some((m) => m.merchant === prev)) {
-      selEl.value = prev;
+    if (prev) {
+      const tokens = window.AlfredListKit?.splitMultiFilter ? window.AlfredListKit.splitMultiFilter(prev) : [prev];
+      const valid = tokens.filter((t) => list.some((m) => m.merchant === t));
+      if (valid.length === 1) {
+        selEl.value = valid[0];
+      } else if (valid.length > 1) {
+        const syn = document.createElement("option");
+        syn.value = valid.join(",");
+        syn.textContent = `${valid.length} wybrane`;
+        syn.hidden = true;
+        syn.dataset.mfSynthetic = "1";
+        selEl.appendChild(syn);
+        selEl.value = syn.value;
+      }
     }
+    if (window.AlfredListKit?.syncMultiFilter) window.AlfredListKit.syncMultiFilter(selEl);
   }
 
   function renderExpensesBasketSection(rawItemsAn, periodLabel = "") {
@@ -1144,10 +1232,55 @@
     }
   }
 
-  async function loadProductClassifierDictionary() {
+  const PROD_CLF_DICT_PAGE_SIZE = 40;
+  const prodClfDictState = { offset: 0, total: 0, loaded: 0, loading: false, bySource: {} };
+
+  function _ensureLazyFooterAfterTable(tbodyEl, footerId) {
+    let foot = document.getElementById(footerId);
+    if (foot) return foot;
+    const wrap = tbodyEl.closest(".table-wrap") || tbodyEl.closest("table");
+    if (!wrap || !wrap.parentNode) return null;
+    foot = document.createElement("div");
+    foot.id = footerId;
+    foot.className = "uni-lazy-footer hidden";
+    wrap.parentNode.insertBefore(foot, wrap.nextSibling);
+    return foot;
+  }
+
+  function _prodClfDictRowHtml(it) {
+    const srcTag =
+      it.source === "manual"
+        ? '<span class="pill pill-blue" style="font-size:10px;padding:0 5px">📌 ręczny</span>'
+        : `<span class="pill pill-purple" style="font-size:10px;padding:0 5px" title="Model: ${esc(it.model_name || "Gemini")}">✨ Gemini</span>`;
+    const upd = it.updated_at ? fmtTime(it.updated_at) : "—";
+    return `<tr data-norm-name="${esc(it.norm_name)}" data-raw-name="${esc(it.sample_raw_name || it.norm_name)}" data-updated-at="${esc(it.updated_at || "")}">
+      <td>
+        <div style="font-weight:600;word-break:break-word">${esc(it.sample_raw_name || it.norm_name)} ${srcTag}</div>
+        <div class="muted-note" style="font-size:11px">klucz: <code>${esc(it.norm_name)}</code></div>
+      </td>
+      <td style="white-space:nowrap">${esc(it.sample_merchant || "—")}</td>
+      <td style="white-space:nowrap"><strong>${it.seen_count || 1}×</strong></td>
+      <td style="white-space:nowrap;font-size:11.5px">${esc(upd)}</td>
+      <td style="white-space:nowrap">
+        <div class="btn-row" style="gap:4px">
+          <select class="select-sm prod-clf-dict-cat-edit" data-clf-raw="${esc(it.sample_raw_name || it.norm_name)}" data-clf-merch="${esc(it.sample_merchant || "")}" title="Popraw kategorię (uczy lokalny ML)">
+            ${purchaseCatOptionsHtml(it.category, false)}
+          </select>
+          <button type="button" class="btn btn-secondary btn-xs prod-clf-dict-del" data-clf-del="${esc(it.norm_name)}" title="Usuń ten wzorzec ze słownika">🗑️</button>
+        </div>
+      </td>
+    </tr>`;
+  }
+
+  async function loadProductClassifierDictionary(opts = {}) {
     const tbody = $("#prod-clf-dict-tbody");
     const metaEl = $("#prod-clf-dict-meta");
     if (!tbody) return;
+    const append = !!opts.append;
+    if (append && (prodClfDictState.loading || prodClfDictState.loaded >= prodClfDictState.total)) return;
+    prodClfDictState.loading = true;
+    const reqOffset = append ? prodClfDictState.offset : 0;
+
     const qs = new URLSearchParams();
     const q = ($("#prod-clf-dict-q")?.value || "").trim();
     const src = $("#prod-clf-dict-src")?.value || "";
@@ -1161,46 +1294,62 @@
     if (merch) qs.set("merchant", merch);
     if (dateFrom) qs.set("date_from", dateFrom);
     if (dateTo) qs.set("date_to", dateTo);
-    qs.set("limit", "150");
-    tbody.innerHTML = '<tr><td colspan="5" class="muted-note">Ładowanie słownika wzorców…</td></tr>';
+    qs.set("limit", String(PROD_CLF_DICT_PAGE_SIZE));
+    qs.set("offset", String(reqOffset));
+
+    const footer = _ensureLazyFooterAfterTable(tbody, "prod-clf-dict-lazy-footer");
+    if (!append) {
+      prodClfDictState.offset = 0;
+      prodClfDictState.loaded = 0;
+      prodClfDictState.total = 0;
+      tbody.innerHTML = '<tr><td colspan="5" class="muted-note">Ładowanie słownika wzorców…</td></tr>';
+      if (footer) footer.classList.add("hidden");
+    }
     try {
       const data = await apiJson(`/api/shopping/classifier/examples?${qs.toString()}`);
       const items = data.items || [];
+      prodClfDictState.total = Number(data.total ?? items.length);
+      prodClfDictState.bySource = data.by_source || prodClfDictState.bySource;
+      if (!append) {
+        if (!items.length) {
+          tbody.innerHTML = '<tr><td colspan="5" class="muted-note">Brak wyuczonych wzorców spełniających filtr.</td></tr>';
+          if (metaEl) metaEl.innerHTML = `Pokazano <strong>0</strong> z <strong>0</strong> wzorców.`;
+          if (footer) footer.classList.add("hidden");
+          return;
+        }
+        tbody.innerHTML = items.map(_prodClfDictRowHtml).join("");
+        prodClfDictState.loaded = items.length;
+        prodClfDictState.offset = items.length;
+      } else if (items.length) {
+        tbody.insertAdjacentHTML("beforeend", items.map(_prodClfDictRowHtml).join(""));
+        prodClfDictState.loaded += items.length;
+        prodClfDictState.offset += items.length;
+      }
       if (metaEl) {
-        metaEl.innerHTML = `Pokazano <strong>${items.length}</strong> z <strong>${data.total || items.length}</strong> wzorców (📌 ręczne: ${data.by_source?.manual || 0} • ✨ Gemini: ${data.by_source?.gemini || 0}). Zaznacz wiersze, aby masowo zmienić kategorię, zablokować jako ręczne lub usunąć.`;
+        metaEl.innerHTML = `Załadowano <strong>${prodClfDictState.loaded}</strong> z <strong>${prodClfDictState.total}</strong> wzorców (📌 ręczne: ${prodClfDictState.bySource?.manual || 0} • ✨ Gemini: ${prodClfDictState.bySource?.gemini || 0}). Przewiń niżej, aby automatycznie doładować kolejne.`;
       }
-      if (!items.length) {
-        tbody.innerHTML = '<tr><td colspan="5" class="muted-note">Brak wyuczonych wzorców spełniających filtr.</td></tr>';
-        return;
+      if (footer) {
+        const rem = Math.max(0, prodClfDictState.total - prodClfDictState.loaded);
+        if (rem > 0 && items.length > 0) {
+          footer.classList.remove("hidden");
+          footer.innerHTML = `<span class="muted-note">Załadowano ${prodClfDictState.loaded} z ${prodClfDictState.total} wzorców (serwerowy lazy loading)</span>
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-prod-clf-dict-more">⬇ Załaduj kolejne ${Math.min(PROD_CLF_DICT_PAGE_SIZE, rem)}</button>`;
+          $("#btn-prod-clf-dict-more")?.addEventListener("click", () => loadProductClassifierDictionary({ append: true }));
+          if (window.AlfredListKit?.observeLoadMore) {
+            window.AlfredListKit.observeLoadMore(footer, () => loadProductClassifierDictionary({ append: true }), { rootMargin: "240px 0px" });
+          }
+        } else {
+          footer.classList.add("hidden");
+        }
       }
-      tbody.innerHTML = items
-        .map((it) => {
-          const srcTag =
-            it.source === "manual"
-              ? '<span class="pill pill-blue" style="font-size:10px;padding:0 5px">📌 ręczny</span>'
-              : `<span class="pill pill-purple" style="font-size:10px;padding:0 5px" title="Model: ${esc(it.model_name || "Gemini")}">✨ Gemini</span>`;
-          const upd = it.updated_at ? fmtTime(it.updated_at) : "—";
-          return `<tr data-norm-name="${esc(it.norm_name)}" data-raw-name="${esc(it.sample_raw_name || it.norm_name)}" data-updated-at="${esc(it.updated_at || "")}">
-            <td>
-              <div style="font-weight:600;word-break:break-word">${esc(it.sample_raw_name || it.norm_name)} ${srcTag}</div>
-              <div class="muted-note" style="font-size:11px">klucz: <code>${esc(it.norm_name)}</code></div>
-            </td>
-            <td style="white-space:nowrap">${esc(it.sample_merchant || "—")}</td>
-            <td style="white-space:nowrap"><strong>${it.seen_count || 1}×</strong></td>
-            <td style="white-space:nowrap;font-size:11.5px">${esc(upd)}</td>
-            <td style="white-space:nowrap">
-              <div class="btn-row" style="gap:4px">
-                <select class="select-sm prod-clf-dict-cat-edit" data-clf-raw="${esc(it.sample_raw_name || it.norm_name)}" data-clf-merch="${esc(it.sample_merchant || "")}" title="Popraw kategorię (uczy lokalny ML)">
-                  ${purchaseCatOptionsHtml(it.category, false)}
-                </select>
-                <button type="button" class="btn btn-secondary btn-xs prod-clf-dict-del" data-clf-del="${esc(it.norm_name)}" title="Usuń ten wzorzec ze słownika">🗑️</button>
-              </div>
-            </td>
-          </tr>`;
-        })
-        .join("");
     } catch (err) {
-      tbody.innerHTML = `<tr><td colspan="5" class="alert alert-err">Błąd ładowania słownika: ${esc(err.message)}</td></tr>`;
+      if (!append) {
+        tbody.innerHTML = `<tr><td colspan="5" class="alert alert-err">Błąd ładowania słownika: ${esc(err.message)}</td></tr>`;
+      } else {
+        showToast(err.message || "Błąd doładowywania słownika", true);
+      }
+    } finally {
+      prodClfDictState.loading = false;
     }
   }
 
@@ -1289,52 +1438,115 @@
     }
   }
 
-  function renderSingleExpensesTable(data) {
+  const EXP_SINGLE_CHUNK = 40;
+  let expensesSingleRowsCache = [];
+  let expensesSingleRenderLimit = EXP_SINGLE_CHUNK;
+
+  function _expenseSingleRowHtml(ex) {
+    const hasItems = Array.isArray(ex.items) && ex.items.length > 0;
+    const recBtn = ex.receipt_asset_uri || hasItems
+      ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${ex.expense_id}" title="Podgląd paragonu i pozycji (sztuki / waga / ceny)">🧾</button>`
+      : "";
+    const itemsTag = hasItems
+      ? ` <button type="button" class="pill pill-blue" data-exp-receipt-id="${ex.expense_id}" style="font-size:10.5px;padding:1px 6px;border:none;cursor:pointer" title="Kliknij, aby zobaczyć pozycje z ilościami i wagą">🧾 ${ex.items.length} poz.</button>`
+      : "";
+    const recTag = ex.recurring_id ? ' <span class="pill pill-purple" style="font-size:10px;padding:1px 5px">🔁 stały</span>' : "";
+    const l3Tag = ex.l3_fact_id ? ` <span class="pill pill-muted" style="font-size:10px;padding:1px 5px">🧠 L3 #${ex.l3_fact_id}</span>` : "";
+    const srcLbl = SOURCE_LABELS[ex.source] || ex.source || "manual";
+    return `<tr data-exp-id="${ex.expense_id}">
+      <td style="white-space:nowrap">${esc(ex.expense_date || "—")}</td>
+      <td>
+        <div style="font-weight:600">${esc(ex.title)}${recTag}${itemsTag}</div>
+        ${ex.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(ex.merchant)}</div>` : ""}
+        ${ex.notes ? `<div class="muted-note" style="font-size:11px">${esc(ex.notes)}</div>` : ""}
+      </td>
+      <td style="white-space:nowrap"><strong>${fmtPln(ex.amount, ex.currency)}</strong></td>
+      <td><span class="pill pill-muted">${esc(ex.category)}</span></td>
+      <td style="white-space:nowrap">
+        <span class="pill pill-blue" title="Płatnik (kto zapłacił)">👤 ${esc(payerLbl(ex.paid_by))}</span>
+        <span class="muted-note" style="margin:0 2px">→</span>
+        <span class="pill pill-purple" title="Kogo / czego dotyczy wydatek">${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</span>
+      </td>
+      <td>${scopePillHtml(ex.scope)}<div class="muted-note" style="font-size:11px;margin-top:2px">${esc(srcLbl)}${l3Tag}</div></td>
+      <td style="white-space:nowrap">
+        <div class="btn-row" style="gap:4px">
+          ${recBtn}
+          <button type="button" class="btn btn-secondary btn-sm" data-exp-edit="${ex.expense_id}" title="Edytuj wszystkie pola wydatku">✏️</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-exp-dup="${ex.expense_id}" title="Duplikuj jako nowy wydatek z dzisiejszą datą">📋</button>
+          <button type="button" class="btn btn-danger btn-sm" data-exp-del="${ex.expense_id}" title="Usuń">🗑️</button>
+        </div>
+      </td>
+    </tr>`;
+  }
+
+  function _paintSingleExpensesChunk() {
     const tbody = $("#expenses-single-tbody");
     if (!tbody) return;
-    const rows = data.expenses || [];
-    if (!rows.length) {
+    const footer = _ensureLazyFooterAfterTable(tbody, "exp-single-lazy-footer");
+    const uniHandle = window.AlfredListKit?.getEnhanced?.("expenses-single-tbody");
+    const f = uniHandle?.getFilter ? uniHandle.getFilter() : { query: "", dateFrom: "", dateTo: "" };
+    const q = (f.query || "").trim().toLowerCase();
+    const allRows = expensesSingleRowsCache || [];
+    const matched = allRows.filter((ex) => {
+      if (q) {
+        const hay = `${ex.title || ""} ${ex.merchant || ""} ${ex.notes || ""} ${ex.category || ""} ${payerLbl(ex.paid_by)} ${benLbl(ex.beneficiary, ex.beneficiary_label)} ${ex.expense_date || ""} ${ex.amount || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (f.dateFrom || f.dateTo) {
+        const ms = window.AlfredListKit?.parseAnyDateMs ? window.AlfredListKit.parseAnyDateMs(ex.expense_date || "") : null;
+        if (window.AlfredListKit?.matchesDateFilter && !window.AlfredListKit.matchesDateFilter(ms, f.dateFrom, f.dateTo)) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    if (!matched.length) {
       tbody.innerHTML = `<tr><td colspan="7" class="muted-note">Brak wydatków spełniających filtry. Dodaj wydatek ręcznie, wgraj paragon powyżej lub wyślij zdjęcie paragonu na Signalu!</td></tr>`;
+      if (footer) footer.classList.add("hidden");
+      if (uniHandle?.setExternalCount) uniHandle.setExternalCount(0, 0, allRows.length);
       return;
     }
-    tbody.innerHTML = rows
-      .map((ex) => {
-        const hasItems = Array.isArray(ex.items) && ex.items.length > 0;
-        const recBtn = ex.receipt_asset_uri || hasItems
-          ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${ex.expense_id}" title="Podgląd paragonu i pozycji (sztuki / waga / ceny)">🧾</button>`
-          : "";
-        const itemsTag = hasItems
-          ? ` <button type="button" class="pill pill-blue" data-exp-receipt-id="${ex.expense_id}" style="font-size:10.5px;padding:1px 6px;border:none;cursor:pointer" title="Kliknij, aby zobaczyć pozycje z ilościami i wagą">🧾 ${ex.items.length} poz.</button>`
-          : "";
-        const recTag = ex.recurring_id ? ' <span class="pill pill-purple" style="font-size:10px;padding:1px 5px">🔁 stały</span>' : "";
-        const l3Tag = ex.l3_fact_id ? ` <span class="pill pill-muted" style="font-size:10px;padding:1px 5px">🧠 L3 #${ex.l3_fact_id}</span>` : "";
-        const srcLbl = SOURCE_LABELS[ex.source] || ex.source || "manual";
-        return `<tr data-exp-id="${ex.expense_id}">
-          <td style="white-space:nowrap">${esc(ex.expense_date || "—")}</td>
-          <td>
-            <div style="font-weight:600">${esc(ex.title)}${recTag}${itemsTag}</div>
-            ${ex.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(ex.merchant)}</div>` : ""}
-            ${ex.notes ? `<div class="muted-note" style="font-size:11px">${esc(ex.notes)}</div>` : ""}
-          </td>
-          <td style="white-space:nowrap"><strong>${fmtPln(ex.amount, ex.currency)}</strong></td>
-          <td><span class="pill pill-muted">${esc(ex.category)}</span></td>
-          <td style="white-space:nowrap">
-            <span class="pill pill-blue" title="Płatnik (kto zapłacił)">👤 ${esc(payerLbl(ex.paid_by))}</span>
-            <span class="muted-note" style="margin:0 2px">→</span>
-            <span class="pill pill-purple" title="Kogo / czego dotyczy wydatek">${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</span>
-          </td>
-          <td>${scopePillHtml(ex.scope)}<div class="muted-note" style="font-size:11px;margin-top:2px">${esc(srcLbl)}${l3Tag}</div></td>
-          <td style="white-space:nowrap">
-            <div class="btn-row" style="gap:4px">
-              ${recBtn}
-              <button type="button" class="btn btn-secondary btn-sm" data-exp-edit="${ex.expense_id}" title="Edytuj wszystkie pola wydatku">✏️</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-exp-dup="${ex.expense_id}" title="Duplikuj jako nowy wydatek z dzisiejszą datą">📋</button>
-              <button type="button" class="btn btn-danger btn-sm" data-exp-del="${ex.expense_id}" title="Usuń">🗑️</button>
-            </div>
-          </td>
-        </tr>`;
-      })
-      .join("");
+
+    const slice = matched.slice(0, expensesSingleRenderLimit);
+    tbody.innerHTML = slice.map(_expenseSingleRowHtml).join("");
+    if (uniHandle?.setExternalCount) uniHandle.setExternalCount(slice.length, matched.length, allRows.length);
+
+    if (footer) {
+      const rem = Math.max(0, matched.length - slice.length);
+      if (rem > 0) {
+        footer.classList.remove("hidden");
+        footer.innerHTML = `<span class="muted-note">Wyświetlono ${slice.length} z ${matched.length} wydatków (przewiń, aby doładować kolejne)</span>
+          <div class="btn-row" style="gap:6px">
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-exp-single-more">⬇ Załaduj kolejne ${Math.min(EXP_SINGLE_CHUNK, rem)}</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="btn-exp-single-all">Pokaż wszystkie (${matched.length})</button>
+          </div>`;
+        $("#btn-exp-single-more")?.addEventListener("click", () => {
+          expensesSingleRenderLimit += EXP_SINGLE_CHUNK;
+          _paintSingleExpensesChunk();
+        });
+        $("#btn-exp-single-all")?.addEventListener("click", () => {
+          expensesSingleRenderLimit = matched.length;
+          _paintSingleExpensesChunk();
+        });
+        if (window.AlfredListKit?.observeLoadMore) {
+          window.AlfredListKit.observeLoadMore(footer, () => {
+            if (expensesSingleRenderLimit < matched.length) {
+              expensesSingleRenderLimit += EXP_SINGLE_CHUNK;
+              _paintSingleExpensesChunk();
+            }
+          }, { rootMargin: "240px 0px" });
+        }
+      } else {
+        footer.classList.add("hidden");
+      }
+    }
+  }
+
+  function renderSingleExpensesTable(data) {
+    expensesSingleRowsCache = Array.isArray(data?.expenses) ? data.expenses : [];
+    expensesSingleRenderLimit = EXP_SINGLE_CHUNK;
+    _paintSingleExpensesChunk();
   }
 
   function renderRecurringExpensesTable(data) {
@@ -1344,12 +1556,21 @@
     const fPayer = $("#rec-filter-payer")?.value || "all";
     const fBen = $("#rec-filter-ben")?.value || "all";
     const fType = $("#rec-filter-type")?.value || "all";
-    if (fPayer !== "all") rows = rows.filter((r) => String(r.paid_by || "").toLowerCase() === fPayer);
-    if (fBen !== "all") rows = rows.filter((r) => String(r.beneficiary || "").toLowerCase() === fBen);
-    if (fType === "fixed") rows = rows.filter((r) => !r.is_variable_amount);
-    else if (fType === "variable") rows = rows.filter((r) => r.is_variable_amount);
-    else if (fType === "active") rows = rows.filter((r) => r.active);
-    else if (fType === "paused") rows = rows.filter((r) => !r.active);
+    if (fPayer !== "all") rows = rows.filter((r) => _mfMatch(r.paid_by || "", fPayer));
+    if (fBen !== "all") rows = rows.filter((r) => _mfMatch(r.beneficiary || "", fBen));
+    if (fType !== "all") {
+      rows = rows.filter((r) =>
+        _mfMatch(r, fType, {
+          test: (row, tok) => {
+            if (tok === "fixed") return !row.is_variable_amount;
+            if (tok === "variable") return !!row.is_variable_amount;
+            if (tok === "active") return !!row.active;
+            if (tok === "paused") return !row.active;
+            return true;
+          },
+        })
+      );
+    }
 
     if (!rows.length) {
       tbody.innerHTML = `<tr><td colspan="7" class="muted-note">Brak wydatków powtarzalnych spełniających filtry (np. czynsz, prąd o zmiennej kwocie, przedszkole, subskrypcje).</td></tr>`;
@@ -2534,9 +2755,8 @@
       const prov = $("#er-filter-provider")?.value || "";
       const st = $("#er-filter-status")?.value || "";
       return (eReceiptAccountsCache || []).filter((a) => {
-        if (prov && a.provider !== prov) return false;
-        if (st === "disabled" && a.enabled !== false) return false;
-        if (st && st !== "disabled" && a.status !== st) return false;
+        if (prov && !_mfMatch(a.provider || "", prov)) return false;
+        if (st && !_mfMatch(a, st, { test: (acc, tok) => (tok === "disabled" ? acc.enabled === false : acc.status === tok) })) return false;
         if (q) {
           const cm = a.credentials_meta || {};
           const hay = `${a.label || ""} ${a.provider || ""} ${a.owner_id || ""} ${payerLbl(a.owner_id)} ${a.auth_mode || ""} ${cm.imap_user || ""} ${a.status || ""}`.toLowerCase();
@@ -3046,31 +3266,52 @@
   // 5. PANTRY & CONSUMPTION FORECASTING (subpanel-shopping-pantry)
   // =========================================================================
 
+  const PANTRY_CHUNK = 40;
   let pantryOverviewCache = null;
+  let pantryRenderLimit = PANTRY_CHUNK;
 
-  function _renderPantryTable() {
+  function _pantryMatchesUrgencyToken(p, tok) {
+    const dp = p.detected_pattern || "recurring";
+    if (tok === "recurring") return !!(p.track_consumption && dp === "recurring");
+    if (tok === "urgent") return ["overdue", "soon"].includes(p.urgency);
+    if (tok === "this_week") return ["overdue", "soon", "this_week"].includes(p.urgency);
+    if (tok === "rare") return dp === "rare";
+    if (tok === "one_off") return dp === "one_off";
+    if (tok === "tracked") return !!p.track_consumption;
+    if (tok === "paused") return !p.track_consumption;
+    return true;
+  }
+
+  function _renderPantryTable(keepLimit = false) {
     const tbody = $("#pantry-products-tbody");
     if (!tbody || !pantryOverviewCache) return;
+    if (!keepLimit) pantryRenderLimit = PANTRY_CHUNK;
+    const footer = _ensureLazyFooterAfterTable(tbody, "pantry-lazy-footer");
     const urgF = $("#pantry-filter-urgency")?.value || "recurring";
     const qF = ($("#pantry-filter-q")?.value || "").trim().toLowerCase();
-    const rows = (pantryOverviewCache.products || []).filter((p) => {
+    const uniHandle = window.AlfredListKit?.getEnhanced?.("pantry-products-tbody");
+    const uniF = uniHandle?.getFilter ? uniHandle.getFilter() : { dateFrom: "", dateTo: "" };
+    const allProducts = pantryOverviewCache.products || [];
+    const rows = allProducts.filter((p) => {
       const dp = p.detected_pattern || "recurring";
-      if (urgF === "recurring" && !(p.track_consumption && dp === "recurring")) return false;
-      if (urgF === "urgent" && !["overdue", "soon"].includes(p.urgency)) return false;
-      if (urgF === "this_week" && !["overdue", "soon", "this_week"].includes(p.urgency)) return false;
-      if (urgF === "rare" && dp !== "rare") return false;
-      if (urgF === "one_off" && dp !== "one_off") return false;
-      if (urgF === "tracked" && !p.track_consumption) return false;
-      if (urgF === "paused" && p.track_consumption) return false;
+      if (urgF && urgF !== "all" && !_mfMatch(p, urgF, { test: _pantryMatchesUrgencyToken })) return false;
       if (qF) {
         const hay = `${p.display_name} ${p.category} ${p.last_store} ${p.reasoning} ${dp}`.toLowerCase();
         if (!hay.includes(qF)) return false;
+      }
+      if (uniF.dateFrom || uniF.dateTo) {
+        const ms = window.AlfredListKit?.parseAnyDateMs ? window.AlfredListKit.parseAnyDateMs(p.last_purchased_at || "") : null;
+        if (window.AlfredListKit?.matchesDateFilter && !window.AlfredListKit.matchesDateFilter(ms, uniF.dateFrom, uniF.dateTo)) {
+          return false;
+        }
       }
       return true;
     });
 
     if (!rows.length) {
       tbody.innerHTML = '<tr><td colspan="6" class="muted-note">Brak produktów pasujących do filtra. Zmień filtr na <strong>„🌐 Wszystkie produkty”</strong> lub kliknij <strong>„🔄 Przelicz z paragonów i kalendarza”</strong>.</td></tr>';
+      if (footer) footer.classList.add("hidden");
+      if (uniHandle?.setExternalCount) uniHandle.setExternalCount(0, 0, allProducts.length);
       return;
     }
 
@@ -3097,7 +3338,8 @@
       return `<span class="pill pill-ok">🟢 Za ${Math.round(dl)} dn.</span>`;
     };
 
-    tbody.innerHTML = rows
+    const slice = rows.slice(0, pantryRenderLimit);
+    tbody.innerHTML = slice
       .map((p) => {
         const cadTxt = p.manual_cadence_days
           ? `<strong>co ${p.manual_cadence_days} dn.</strong> <span class="pill pill-blue" style="font-size:10px">ręczny</span>`
@@ -3146,6 +3388,37 @@
         </tr>`;
       })
       .join("");
+
+    if (uniHandle?.setExternalCount) uniHandle.setExternalCount(slice.length, rows.length, allProducts.length);
+    if (footer) {
+      const rem = Math.max(0, rows.length - slice.length);
+      if (rem > 0) {
+        footer.classList.remove("hidden");
+        footer.innerHTML = `<span class="muted-note">Wyświetlono ${slice.length} z ${rows.length} produktów (przewiń, aby doładować kolejne)</span>
+          <div class="btn-row" style="gap:6px">
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-pantry-more">⬇ Załaduj kolejne ${Math.min(PANTRY_CHUNK, rem)}</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="btn-pantry-all">Pokaż wszystkie (${rows.length})</button>
+          </div>`;
+        $("#btn-pantry-more")?.addEventListener("click", () => {
+          pantryRenderLimit += PANTRY_CHUNK;
+          _renderPantryTable(true);
+        });
+        $("#btn-pantry-all")?.addEventListener("click", () => {
+          pantryRenderLimit = rows.length;
+          _renderPantryTable(true);
+        });
+        if (window.AlfredListKit?.observeLoadMore) {
+          window.AlfredListKit.observeLoadMore(footer, () => {
+            if (pantryRenderLimit < rows.length) {
+              pantryRenderLimit += PANTRY_CHUNK;
+              _renderPantryTable(true);
+            }
+          }, { rootMargin: "240px 0px" });
+        }
+      } else {
+        footer.classList.add("hidden");
+      }
+    }
   }
 
   async function loadPantryPanel() {
@@ -3276,9 +3549,14 @@
         if (btn) btn.disabled = false;
       }
     });
-    $("#pantry-filter-urgency")?.addEventListener("change", _renderPantryTable);
-    const _debouncedRenderPantry = typeof _debounce === "function" ? _debounce(_renderPantryTable, 160) : _renderPantryTable;
+    $("#pantry-filter-urgency")?.addEventListener("change", () => _renderPantryTable(false));
+    const _debouncedRenderPantry = typeof _debounce === "function" ? _debounce(() => _renderPantryTable(false), 160) : () => _renderPantryTable(false);
     $("#pantry-filter-q")?.addEventListener("input", _debouncedRenderPantry);
+    $("#pantry-products-tbody")?.addEventListener("uni:filterchange", () => _renderPantryTable(false));
+    $("#expenses-single-tbody")?.addEventListener("uni:filterchange", () => {
+      expensesSingleRenderLimit = EXP_SINGLE_CHUNK;
+      _paintSingleExpensesChunk();
+    });
 
     $("#pantry-proposals-box")?.addEventListener("input", (e) => {
       const inp = e.target.closest(".pantry-prop-filter-q");
@@ -3534,7 +3812,30 @@
       }
     });
 
-    // Basket items live filter + multi-select + bulk recategorization (Shopping & Expenses tabs)
+    // Basket items lazy open + live filter + multi-select + bulk recategorization (Shopping & Expenses tabs)
+    document.addEventListener(
+      "toggle",
+      (e) => {
+        const det = e.target;
+        if (!det || !det.classList?.contains("basket-cat-details") || !det.open) return;
+        const ctxKey = det.dataset.basketCtx || "shopping";
+        const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
+        hydrateBasketCategoryList(det, containerEl, ctxKey);
+      },
+      true
+    );
+    document.addEventListener("click", (e) => {
+      const moreBtn = e.target?.closest?.(".basket-lazy-more, .basket-lazy-all");
+      if (!moreBtn) return;
+      const det = moreBtn.closest(".basket-cat-details");
+      const ctxKey = moreBtn.dataset.basketCtx || "shopping";
+      const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
+      if (!det || !containerEl) return;
+      const listBox = det.querySelector(".basket-items-list");
+      const cur = Number(listBox?.dataset.lazyLimit || 25);
+      const nextLim = moreBtn.classList.contains("basket-lazy-all") ? Number.MAX_SAFE_INTEGER : cur + 25;
+      hydrateBasketCategoryList(det, containerEl, ctxKey, { limit: nextLim });
+    });
     document.addEventListener("input", (e) => {
       const inp = e.target?.closest?.(".basket-items-filter-q");
       if (!inp) return;

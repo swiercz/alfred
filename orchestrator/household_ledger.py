@@ -757,6 +757,26 @@ class ShoppingListManager:
             self._notify_changed()
         return {"deleted": len(del_ids), "item_ids": del_ids}
 
+    @staticmethod
+    def _csv_tokens(raw: str | Sequence[str] | None, *, lower: bool = False) -> list[str]:
+        if raw is None:
+            return []
+        if isinstance(raw, (list, tuple, set)):
+            parts = [str(x).strip() for x in raw]
+        else:
+            s = str(raw).strip()
+            if not s or s.lower() in ("all", "wszyscy", "wszystkie"):
+                return []
+            parts = [x.strip() for x in s.split(",")]
+        out: list[str] = []
+        for p in parts:
+            if not p or p.lower() in ("all", "wszyscy", "wszystkie"):
+                continue
+            v = p.lower() if lower else p
+            if v not in out:
+                out.append(v)
+        return out
+
     def list_items(
         self,
         *,
@@ -778,18 +798,22 @@ class ShoppingListManager:
             params.append(list(allowed_scopes))
         elif not include_vaults:
             conds.append("scope = 'HOUSEHOLD'")
-        if scope and scope in VALID_SCOPES:
-            conds.append("scope = %s")
-            params.append(scope)
-        if status and status != "all":
-            conds.append("status = %s")
-            params.append(status)
-        if category and category != "all":
-            conds.append("category = %s")
-            params.append(category)
-        if store and store != "all":
-            conds.append("LOWER(store) = LOWER(%s)")
-            params.append(store)
+        scope_vals = [s for s in self._csv_tokens(scope) if s in VALID_SCOPES]
+        if scope_vals:
+            conds.append("scope = ANY(%s)")
+            params.append(scope_vals)
+        status_vals = self._csv_tokens(status, lower=True)
+        if status_vals:
+            conds.append("LOWER(status) = ANY(%s)")
+            params.append(status_vals)
+        cat_vals = self._csv_tokens(category, lower=True)
+        if cat_vals:
+            conds.append("LOWER(category) = ANY(%s)")
+            params.append(cat_vals)
+        store_vals = self._csv_tokens(store, lower=True)
+        if store_vals:
+            conds.append("LOWER(store) = ANY(%s)")
+            params.append(store_vals)
         if q and q.strip():
             like = f"%{q.strip()}%"
             conds.append("(name ILIKE %s OR store ILIKE %s OR category ILIKE %s OR note ILIKE %s)")
@@ -1404,9 +1428,10 @@ class ExpenseManager:
             params.append(list(allowed_scopes))
         elif not include_vaults:
             conds.append("scope = 'HOUSEHOLD'")
-        if scope and scope in VALID_SCOPES:
-            conds.append("scope = %s")
-            params.append(scope)
+        scope_vals = [s for s in ShoppingListManager._csv_tokens(scope) if s in VALID_SCOPES]
+        if scope_vals:
+            conds.append("scope = ANY(%s)")
+            params.append(scope_vals)
         year_s = str(year or "").strip()
         if date_from and date_from.strip() or date_to and date_to.strip():
             if date_from and date_from.strip():
@@ -1425,18 +1450,22 @@ class ExpenseManager:
             yr = int(year_s)
             conds.append("expense_date BETWEEN %s AND %s")
             params.extend([dt.date(yr, 1, 1), dt.date(yr, 12, 31)])
-        if category and category != "all":
-            conds.append("category = %s")
-            params.append(category)
-        if paid_by and paid_by != "all":
-            conds.append("LOWER(paid_by) = LOWER(%s)")
-            params.append(paid_by)
-        if beneficiary and beneficiary != "all":
-            conds.append("LOWER(beneficiary) = LOWER(%s)")
-            params.append(beneficiary)
-        if source and source != "all":
-            conds.append("source = %s")
-            params.append(source)
+        cat_vals = ShoppingListManager._csv_tokens(category, lower=True)
+        if cat_vals:
+            conds.append("LOWER(category) = ANY(%s)")
+            params.append(cat_vals)
+        payer_vals = ShoppingListManager._csv_tokens(paid_by, lower=True)
+        if payer_vals:
+            conds.append("LOWER(paid_by) = ANY(%s)")
+            params.append(payer_vals)
+        ben_vals = ShoppingListManager._csv_tokens(beneficiary, lower=True)
+        if ben_vals:
+            conds.append("LOWER(beneficiary) = ANY(%s)")
+            params.append(ben_vals)
+        src_vals = ShoppingListManager._csv_tokens(source, lower=True)
+        if src_vals:
+            conds.append("LOWER(source) = ANY(%s)")
+            params.append(src_vals)
         if q and q.strip():
             like = f"%{q.strip()}%"
             conds.append("(title ILIKE %s OR merchant ILIKE %s OR category ILIKE %s OR notes ILIKE %s OR beneficiary ILIKE %s OR items_json::text ILIKE %s)")
@@ -1666,15 +1695,18 @@ class ExpenseManager:
             conds.append("scope = 'HOUSEHOLD'")
         if active_only:
             conds.append("active = TRUE")
-        if paid_by and paid_by != "all":
-            conds.append("LOWER(paid_by) = LOWER(%s)")
-            params.append(paid_by)
-        if beneficiary and beneficiary != "all":
-            conds.append("LOWER(beneficiary) = LOWER(%s)")
-            params.append(beneficiary)
-        if category and category != "all":
-            conds.append("category = %s")
-            params.append(category)
+        payer_vals = ShoppingListManager._csv_tokens(paid_by, lower=True)
+        if payer_vals:
+            conds.append("LOWER(paid_by) = ANY(%s)")
+            params.append(payer_vals)
+        ben_vals = ShoppingListManager._csv_tokens(beneficiary, lower=True)
+        if ben_vals:
+            conds.append("LOWER(beneficiary) = ANY(%s)")
+            params.append(ben_vals)
+        cat_vals = ShoppingListManager._csv_tokens(category, lower=True)
+        if cat_vals:
+            conds.append("LOWER(category) = ANY(%s)")
+            params.append(cat_vals)
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
         today = dt.date.today()
         month_start = dt.date(today.year, today.month, 1)

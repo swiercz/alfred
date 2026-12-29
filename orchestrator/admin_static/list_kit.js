@@ -288,7 +288,7 @@
         const all = Array.from(containerEl.querySelectorAll(checkboxSelector)).filter((el) => {
           if (el.disabled) return false;
           const row = el.closest("tr, .inbox-item, .bio-inbox-item, .uni-card-item");
-          return !row || !row.classList.contains("uni-row-hidden");
+          return !row || (!row.classList.contains("uni-row-hidden") && !row.classList.contains("uni-lazy-hidden"));
         });
         const a = all.indexOf(lastCheckedEl);
         const b = all.indexOf(cb);
@@ -363,7 +363,529 @@
   }
 
   // ---------------------------------------------------------------------------
-  // UNIFIED TABLE / CARD-LIST ENHANCER (FILTER + PRESETS + MULTI-SELECT + BULK BAR)
+  // REUSABLE INTERSECTION-OBSERVER LAZY LOAD SENTINEL
+  // ---------------------------------------------------------------------------
+
+  const _loadMoreObservers = new WeakMap();
+
+  function observeLoadMore(el, callback, opts) {
+    const target = typeof el === "string" ? $id(el) : el;
+    if (!target || typeof callback !== "function") return null;
+    if (_loadMoreObservers.has(target)) {
+      const prev = _loadMoreObservers.get(target);
+      try { prev.disconnect(); } catch {}
+      _loadMoreObservers.delete(target);
+    }
+    if (typeof window.IntersectionObserver !== "function") return null;
+    const cfg = opts || {};
+    const rootMargin = cfg.rootMargin || "240px 0px";
+    let inFlight = false;
+    let lastTriggerMs = 0;
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          if (inFlight) continue;
+          if (target.classList.contains("hidden") || target.disabled) continue;
+          if (target.offsetParent === null) continue;
+          const now = Date.now();
+          if (now - lastTriggerMs < 220) continue;
+          lastTriggerMs = now;
+          inFlight = true;
+          Promise.resolve()
+            .then(() => callback(target))
+            .catch(() => {})
+            .finally(() => {
+              setTimeout(() => {
+                inFlight = false;
+              }, 160);
+            });
+        }
+      },
+      { root: cfg.root || null, rootMargin, threshold: 0.01 }
+    );
+    io.observe(target);
+    _loadMoreObservers.set(target, io);
+    return io;
+  }
+
+  // ---------------------------------------------------------------------------
+  // MULTI-SELECT + GUARANTEED "WSZYSCY / WSZYSTKIE" PARAMETER FILTER ENGINE
+  // ---------------------------------------------------------------------------
+
+  function splitMultiFilter(raw) {
+    const s = String(raw ?? "").trim();
+    if (!s) return [];
+    const low = s.toLowerCase();
+    if (low === "all" || low === "wszyscy" || low === "wszystkie") return [];
+    return s
+      .split(",")
+      .map((x) => x.trim())
+      .filter((x) => x && x.toLowerCase() !== "all");
+  }
+
+  function matchesMultiFilter(actualVal, filterVal, opts) {
+    const tokens = splitMultiFilter(filterVal);
+    if (!tokens.length) return true;
+    const cfg = opts || {};
+    if (typeof cfg.test === "function") {
+      return tokens.some((tok) => cfg.test(actualVal, tok));
+    }
+    const actual = String(actualVal ?? "").trim().toLowerCase();
+    if (cfg.includes) {
+      return tokens.some((tok) => actual.includes(tok.toLowerCase()));
+    }
+    return tokens.some((tok) => actual === tok.toLowerCase());
+  }
+
+  const multiFilterRegistry = new WeakMap();
+  const multiFilterAllSelects = new Set();
+  let _openMultiFilterPanel = null;
+  let _mfGlobalListenersWired = false;
+
+  function _closeOpenMultiFilter() {
+    if (_openMultiFilterPanel) {
+      _openMultiFilterPanel.classList.add("hidden");
+      const trig = _openMultiFilterPanel.parentNode?.querySelector(".mf-trigger");
+      if (trig) trig.setAttribute("aria-expanded", "false");
+      _openMultiFilterPanel = null;
+    }
+  }
+
+  function _ensureMfGlobalListeners() {
+    if (_mfGlobalListenersWired) return;
+    _mfGlobalListenersWired = true;
+    document.addEventListener("click", (e) => {
+      if (!_openMultiFilterPanel) return;
+      const wrap = _openMultiFilterPanel.closest(".mf-wrap");
+      if (wrap && wrap.contains(e.target)) return;
+      _closeOpenMultiFilter();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && _openMultiFilterPanel) {
+        _closeOpenMultiFilter();
+      }
+    });
+  }
+
+  function enhanceMultiFilter(selectOrId, opts) {
+    const sel = typeof selectOrId === "string" ? $id(selectOrId) : selectOrId;
+    if (!sel || sel.tagName !== "SELECT") return null;
+    if (multiFilterRegistry.has(sel)) {
+      const existing = multiFilterRegistry.get(sel);
+      existing.sync();
+      return existing;
+    }
+
+    _ensureMfGlobalListeners();
+    const cfg = opts || {};
+    const ensureAll = cfg.ensureAll !== false;
+    const defaultAllLabel = cfg.allLabel || "🌐 Wszystkie";
+    const defaultAllValue = cfg.allValue !== undefined ? String(cfg.allValue) : "";
+
+    const wrap = document.createElement("div");
+    wrap.className = "mf-wrap hidden";
+    wrap.dataset.mfFor = sel.id || "";
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "mf-trigger";
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.innerHTML = '<span class="mf-trigger-lbl"></span><span class="mf-caret">▾</span>';
+
+    const panel = document.createElement("div");
+    panel.className = "mf-panel hidden";
+    panel.setAttribute("role", "listbox");
+
+    const searchInp = document.createElement("input");
+    searchInp.type = "search";
+    searchInp.className = "mf-search hidden";
+    searchInp.placeholder = "🔎 Szukaj opcji…";
+
+    const listEl = document.createElement("div");
+    listEl.className = "mf-list";
+
+    const footerEl = document.createElement("div");
+    footerEl.className = "mf-footer";
+    const btnAll = document.createElement("button");
+    btnAll.type = "button";
+    btnAll.className = "btn btn-ghost btn-xs";
+    btnAll.textContent = "Wszystkie";
+    const btnDone = document.createElement("button");
+    btnDone.type = "button";
+    btnDone.className = "btn btn-primary btn-xs";
+    btnDone.textContent = "Gotowe";
+    footerEl.appendChild(btnAll);
+    footerEl.appendChild(btnDone);
+
+    panel.appendChild(searchInp);
+    panel.appendChild(listEl);
+    panel.appendChild(footerEl);
+    wrap.appendChild(trigger);
+    wrap.appendChild(panel);
+
+    if (sel.parentNode) {
+      sel.parentNode.insertBefore(wrap, sel.nextSibling);
+    }
+
+    let selfMutating = false;
+    let mfObs = null;
+
+    function flushMfObs() {
+      if (mfObs) mfObs.takeRecords();
+    }
+
+    function getRealOptions() {
+      return Array.from(sel.options).filter((o) => !o.dataset.mfSynthetic);
+    }
+
+    function findAllOption(realOpts) {
+      return (
+        realOpts.find((o) => o.value === "" || o.value.toLowerCase() === "all") || null
+      );
+    }
+
+    function getConcreteOptions(realOpts, allOpt) {
+      return realOpts.filter((o) => {
+        if (o === allOpt) return false;
+        if (o.hidden || o.disabled) return false;
+        const st = o.style && o.style.display;
+        if (st === "none") return false;
+        return true;
+      });
+    }
+
+    function setSelectValues(selectedVals, emitChange) {
+      const realOpts = getRealOptions();
+      const allOpt = findAllOption(realOpts);
+      const concrete = getConcreteOptions(realOpts, allOpt);
+      const allVal = allOpt ? allOpt.value : defaultAllValue;
+
+      const validSet = new Set(concrete.map((o) => o.value));
+      const clean = [];
+      for (const v of selectedVals) {
+        if (validSet.has(v) && !clean.includes(v)) clean.push(v);
+      }
+
+      selfMutating = true;
+      try {
+        sel.querySelectorAll("option[data-mf-synthetic='1']").forEach((o) => o.remove());
+        if (!clean.length || (concrete.length > 0 && clean.length >= concrete.length)) {
+          sel.value = allVal;
+        } else if (clean.length === 1) {
+          sel.value = clean[0];
+        } else {
+          const syn = document.createElement("option");
+          syn.value = clean.join(",");
+          syn.textContent = `${clean.length} wybrane`;
+          syn.hidden = true;
+          syn.dataset.mfSynthetic = "1";
+          sel.appendChild(syn);
+          sel.value = syn.value;
+        }
+      } finally {
+        flushMfObs();
+        selfMutating = false;
+      }
+
+      updateTriggerAndCheckboxes();
+      if (emitChange) {
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+
+    function getSelectedValues() {
+      const raw = String(sel.value ?? "");
+      if (!raw || raw.toLowerCase() === "all") return [];
+      const realOpts = getRealOptions();
+      if (realOpts.some((o) => o.value === raw)) return [raw];
+      return splitMultiFilter(raw);
+    }
+
+    function updateTriggerAndCheckboxes() {
+      const realOpts = getRealOptions();
+      const allOpt = findAllOption(realOpts);
+      const concrete = getConcreteOptions(realOpts, allOpt);
+      const allLabel = (allOpt ? allOpt.textContent : defaultAllLabel).trim() || defaultAllLabel;
+      const picked = getSelectedValues();
+      const pickedSet = new Set(picked);
+
+      const lblEl = trigger.querySelector(".mf-trigger-lbl");
+      if (lblEl) {
+        if (!picked.length) {
+          lblEl.textContent = allLabel;
+        } else if (picked.length === 1) {
+          const m = concrete.find((o) => o.value === picked[0]);
+          lblEl.textContent = (m ? m.textContent : picked[0]).trim();
+        } else if (picked.length === 2) {
+          const names = picked.map((v) => {
+            const m = concrete.find((o) => o.value === v);
+            const t = (m ? m.textContent : v).trim().replace(/\s*\([^)]*\)\s*$/, "");
+            return t.length > 18 ? t.slice(0, 17) + "…" : t;
+          });
+          lblEl.textContent = `${names.join(", ")}`;
+        } else {
+          const base = allLabel.replace(/^[^\p{L}\p{N}]+\s*/u, "").split(" ")[0] || "Wybrano";
+          lblEl.textContent = `${base}: ${picked.length} wybrane`;
+        }
+      }
+      trigger.classList.toggle("mf-has-selection", picked.length > 0);
+      trigger.title = sel.title || allLabel;
+
+      const allCb = listEl.querySelector("input[data-mf-all='1']");
+      if (allCb) allCb.checked = picked.length === 0;
+      listEl.querySelectorAll("input[data-mf-val]").forEach((cb) => {
+        cb.checked = pickedSet.has(cb.getAttribute("data-mf-val"));
+      });
+    }
+
+    function sync() {
+      if (selfMutating) return;
+      selfMutating = true;
+      try {
+        let realOpts = getRealOptions();
+        let allOpt = findAllOption(realOpts);
+        if (ensureAll && !allOpt && realOpts.length >= 2) {
+          const prevVal = sel.value;
+          const opt = document.createElement("option");
+          opt.value = defaultAllValue;
+          opt.textContent = defaultAllLabel;
+          opt.dataset.mfAutoAll = "1";
+          sel.insertBefore(opt, sel.firstChild);
+          if (prevVal && Array.from(sel.options).some((o) => o.value === prevVal)) {
+            sel.value = prevVal;
+          }
+          realOpts = getRealOptions();
+          allOpt = opt;
+        }
+
+        const concrete = getConcreteOptions(realOpts, allOpt);
+        const selHidden = sel.classList.contains("hidden");
+        const useMulti = !selHidden && concrete.length > 2;
+        if (!useMulti) {
+          sel.classList.remove("mf-native-hidden");
+          wrap.classList.add("hidden");
+          if (_openMultiFilterPanel === panel) _closeOpenMultiFilter();
+          return;
+        }
+
+        sel.classList.add("mf-native-hidden");
+        wrap.classList.remove("hidden");
+
+        const allLabel = (allOpt ? allOpt.textContent : defaultAllLabel).trim() || defaultAllLabel;
+        const sig = `${allLabel}|${concrete.map((o) => `${o.value}=${o.textContent}`).join("||")}`;
+        if (listEl.dataset.mfSig !== sig) {
+          listEl.dataset.mfSig = sig;
+          const html = [
+            `<label class="mf-opt mf-opt-all"><input type="checkbox" data-mf-all="1" /><span>${_esc(allLabel)}</span></label>`,
+          ];
+          for (const o of concrete) {
+            html.push(
+              `<label class="mf-opt" data-mf-label="${_esc((o.textContent || "").toLowerCase())}"><input type="checkbox" data-mf-val="${_esc(o.value)}" /><span>${_esc(o.textContent)}</span></label>`
+            );
+          }
+          listEl.innerHTML = html.join("");
+          searchInp.classList.toggle("hidden", concrete.length <= 8);
+          searchInp.value = "";
+        }
+      } finally {
+        flushMfObs();
+        selfMutating = false;
+      }
+      updateTriggerAndCheckboxes();
+    }
+
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = panel.classList.contains("hidden");
+      _closeOpenMultiFilter();
+      if (willOpen) {
+        updateTriggerAndCheckboxes();
+        panel.classList.remove("hidden");
+        panel.classList.remove("mf-align-right");
+        trigger.setAttribute("aria-expanded", "true");
+        _openMultiFilterPanel = panel;
+        const rect = panel.getBoundingClientRect();
+        if (rect.right > window.innerWidth - 10) {
+          panel.classList.add("mf-align-right");
+        }
+        if (!searchInp.classList.contains("hidden")) {
+          searchInp.focus();
+        }
+      }
+    });
+
+    searchInp.addEventListener("input", () => {
+      const q = (searchInp.value || "").trim().toLowerCase();
+      listEl.querySelectorAll(".mf-opt[data-mf-label]").forEach((row) => {
+        row.classList.toggle("hidden", Boolean(q && !row.dataset.mfLabel.includes(q)));
+      });
+    });
+
+    listEl.addEventListener("change", (e) => {
+      const cb = e.target;
+      if (!cb || cb.type !== "checkbox") return;
+      if (cb.dataset.mfAll === "1") {
+        setSelectValues([], true);
+        return;
+      }
+      const checkedVals = Array.from(listEl.querySelectorAll("input[data-mf-val]:checked")).map((c) =>
+        c.getAttribute("data-mf-val")
+      );
+      setSelectValues(checkedVals, true);
+    });
+
+    btnAll.addEventListener("click", () => {
+      setSelectValues([], true);
+      _closeOpenMultiFilter();
+    });
+    btnDone.addEventListener("click", () => _closeOpenMultiFilter());
+
+    sel.addEventListener("change", () => {
+      if (!selfMutating) updateTriggerAndCheckboxes();
+    });
+
+    mfObs = new MutationObserver(() => {
+      if (!selfMutating) sync();
+    });
+    mfObs.observe(sel, { childList: true, attributes: true, subtree: true });
+
+    sync();
+    const handle = { select: sel, wrap, sync, update: updateTriggerAndCheckboxes };
+    multiFilterRegistry.set(sel, handle);
+    multiFilterAllSelects.add(sel);
+    return handle;
+  }
+
+  function restoreSelectValue(selectOrId, prevVal, fallbackVal) {
+    const sel = typeof selectOrId === "string" ? $id(selectOrId) : selectOrId;
+    if (!sel) return;
+    const fb = fallbackVal !== undefined ? String(fallbackVal) : "";
+    const raw = String(prevVal ?? "").trim();
+    const realOpts = Array.from(sel.options).filter((o) => !o.dataset.mfSynthetic);
+    if (!raw || raw.toLowerCase() === "all") {
+      sel.value = realOpts.some((o) => o.value === fb) ? fb : (realOpts[0]?.value ?? "");
+      syncMultiFilter(sel);
+      return;
+    }
+    if (realOpts.some((o) => o.value === raw)) {
+      sel.value = raw;
+      syncMultiFilter(sel);
+      return;
+    }
+    const tokens = splitMultiFilter(raw);
+    const valid = tokens.filter((t) => realOpts.some((o) => o.value === t));
+    sel.querySelectorAll("option[data-mf-synthetic='1']").forEach((o) => o.remove());
+    if (valid.length === 1) {
+      sel.value = valid[0];
+    } else if (valid.length > 1) {
+      const syn = document.createElement("option");
+      syn.value = valid.join(",");
+      syn.textContent = `${valid.length} wybrane`;
+      syn.hidden = true;
+      syn.dataset.mfSynthetic = "1";
+      sel.appendChild(syn);
+      sel.value = syn.value;
+    } else {
+      sel.value = realOpts.some((o) => o.value === fb) ? fb : (realOpts[0]?.value ?? "");
+    }
+    syncMultiFilter(sel);
+  }
+
+  function syncMultiFilter(selectOrId) {
+    const sel = typeof selectOrId === "string" ? $id(selectOrId) : selectOrId;
+    if (!sel) return;
+    const h = multiFilterRegistry.get(sel);
+    if (h) h.sync();
+  }
+
+  function syncAllMultiFilters() {
+    for (const sel of multiFilterAllSelects) {
+      const h = multiFilterRegistry.get(sel);
+      if (h) h.sync();
+    }
+  }
+
+  function initAllMultiFilters() {
+    const FILTER_SPECS = [
+      // Shopping & Pantry & Classifier & Analytics
+      { id: "shop-filter-status", allLabel: "Wszystkie statusy", allValue: "all" },
+      { id: "shop-filter-cat", allLabel: "Wszystkie kategorie", allValue: "all" },
+      { id: "shop-filter-store", allLabel: "Wszystkie sklepy", allValue: "all" },
+      { id: "shop-filter-scope", allLabel: "Wszystkie zakresy", allValue: "all" },
+      { id: "pantry-filter-urgency", allLabel: "🌐 Wszystkie produkty", allValue: "all" },
+      { id: "prod-clf-dict-src", allLabel: "Wszystkie źródła", allValue: "" },
+      { id: "prod-clf-dict-cat", allLabel: "Wszystkie kategorie", allValue: "" },
+      { id: "shop-an-group", allLabel: "Wszystkie grupy", allValue: "all" },
+      { id: "shop-an-merchant", allLabel: "🏪 Wszystkie sklepy", allValue: "" },
+      { id: "shop-an-scope", allLabel: "Wszystkie zakresy", allValue: "all" },
+      // Expenses, Recurring & E-Receipts
+      { id: "exp-filter-scope", allLabel: "Wszystkie zakresy", allValue: "all" },
+      { id: "exp-basket-group", allLabel: "Wszystkie grupy", allValue: "all" },
+      { id: "exp-basket-merchant", allLabel: "🏪 Wszystkie sklepy", allValue: "" },
+      { id: "exp-single-filter-scope", allLabel: "Wszystkie zakresy", allValue: "all" },
+      { id: "exp-filter-cat", allLabel: "Wszystkie kategorie", allValue: "all" },
+      { id: "exp-filter-payer", allLabel: "Wszyscy płatnicy", allValue: "all" },
+      { id: "exp-filter-ben", allLabel: "Dotyczy: wszystko", allValue: "all" },
+      { id: "exp-filter-source", allLabel: "Wszystkie źródła", allValue: "all" },
+      { id: "rec-filter-payer", allLabel: "Wszyscy płatnicy", allValue: "all" },
+      { id: "rec-filter-ben", allLabel: "Dotyczy: wszystko", allValue: "all" },
+      { id: "rec-filter-type", allLabel: "Wszystkie typy", allValue: "all" },
+      { id: "er-filter-provider", allLabel: "Wszystkie sieci", allValue: "" },
+      { id: "er-filter-status", allLabel: "Wszystkie statusy", allValue: "" },
+      // Memory Inbox, Browser & KG
+      { id: "inbox-f-scope", allLabel: "Wszystkie zakresy", allValue: "" },
+      { id: "inbox-f-category", allLabel: "Wszystkie kategorie", allValue: "" },
+      { id: "inbox-f-date-src", allLabel: "Wszystkie źródła daty", allValue: "" },
+      { id: "browse-scope", allLabel: "Wszystkie zakresy", allValue: "" },
+      { id: "browse-zone", allLabel: "Wszystkie strefy", allValue: "" },
+      { id: "kg-filter-kind", allLabel: "Wszystkie typy", allValue: "" },
+      // Persons, Contacts & Biometrics
+      { id: "persons-relation-filter", allLabel: "Wszystkie relacje", allValue: "" },
+      { id: "contacts-platform-filter", allLabel: "Wszystkie platformy", allValue: "" },
+      { id: "bio-samples-person-filter", allLabel: "Wszyscy mówcy", allValue: "" },
+      { id: "bio-l1-speaker-filter", allLabel: "Wszyscy mówcy", allValue: "all" },
+      // Sentiment
+      { id: "sent-platform", allLabel: "Wszystkie kanały", allValue: "" },
+      { id: "sent-chat", allLabel: "Wszystkie czaty i strefy", allValue: "" },
+      { id: "sent-speaker", allLabel: "Wszyscy mówcy / nadawcy", allValue: "" },
+      { id: "sent-label", allLabel: "Wszystkie sentymenty", allValue: "" },
+      { id: "sent-arc", allLabel: "Wszystkie przebiegi", allValue: "" },
+      { id: "sent-override-filter", allLabel: "Wszystkie oceny", allValue: "" },
+      { id: "sent-learn-filter-lbl", allLabel: "Wszystkie etykiety", allValue: "" },
+      // Messengers (Scopes, Ignored, Backfill)
+      { id: "chat-scopes-platform-filter", allLabel: "Wszystkie komunikatory", allValue: "" },
+      { id: "chat-scopes-owner-filter", allLabel: "Wszystkie konta", allValue: "" },
+      { id: "chat-scopes-scope-filter", allLabel: "Wszystkie zakresy", allValue: "" },
+      { id: "chat-scopes-type-filter", allLabel: "Wszystkie typy", allValue: "all" },
+      { id: "ignored-plat-filter", allLabel: "Wszystkie komunikatory", allValue: "" },
+      { id: "ignored-type-filter", allLabel: "Wszystkie typy", allValue: "all" },
+      { id: "bf-sel-type", allLabel: "Wszystkie typy", allValue: "all" },
+      { id: "bf-sel-owner", allLabel: "Wszystkie konta", allValue: "" },
+      { id: "bf-sel-group", allLabel: "Wszystkie grupy", allValue: "" },
+      { id: "bf-sel-person", allLabel: "Wszystkie osoby (1:1)", allValue: "" },
+      // Calendar & System Jobs & Domain Agents
+      { id: "cal-ev-filter-cal", allLabel: "Wszystkie kalendarze", allValue: "" },
+      { id: "cal-ev-filter-bucket", allLabel: "Wszystkie terminy", allValue: "" },
+      { id: "cal-ev-filter-person", allLabel: "Wszyscy domownicy", allValue: "" },
+      { id: "admin-jobs-hist-filter", allLabel: "Wszystkie statusy", allValue: "all" },
+      { id: "admin-jobs-hist-model", allLabel: "Wszystkie modele", allValue: "all" },
+      { id: "agent-prop-filter-agent", allLabel: "Wszyscy agenci", allValue: "" },
+      { id: "agent-prop-filter-kind", allLabel: "Wszystkie typy", allValue: "" },
+      { id: "agent-prop-filter-scope", allLabel: "Wszystkie zakresy", allValue: "" },
+    ];
+    for (const spec of FILTER_SPECS) {
+      const el = $id(spec.id);
+      if (el) enhanceMultiFilter(el, spec);
+    }
+    document.querySelectorAll("select[data-multi-filter]").forEach((el) => {
+      enhanceMultiFilter(el, { allLabel: el.dataset.multiFilterAll || "🌐 Wszystkie" });
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // UNIFIED TABLE / CARD-LIST ENHANCER (FILTER + PRESETS + LAZY + BULK BAR)
   // ---------------------------------------------------------------------------
 
   const enhancedRegistry = new Map();
@@ -385,6 +907,8 @@
     const showDatePresets = !!cfg.showDatePresets;
     const presets = cfg.futureDates ? FUTURE_DATE_PRESETS : DATE_PRESETS;
     const itemSelector = isTable ? ":scope > tr" : (cfg.itemSelector || ":scope > div");
+    const externalFilter = !!cfg.externalFilter;
+    const lazyPageSize = cfg.lazyPageSize !== undefined ? Math.max(0, Number(cfg.lazyPageSize || 0)) : 40;
 
     const state = {
       selected: new Map(), // id -> itemData
@@ -395,6 +919,8 @@
       busy: false,
       mutating: false,
       wasFiltered: false,
+      lazyLimit: lazyPageSize || 0,
+      firstItemSig: "",
     };
 
     // 1. Build unified toolbar (only if search, datePresets, or custom counter requested)
@@ -481,7 +1007,11 @@
           strip.querySelectorAll("[data-uni-preset]").forEach((el) => {
             el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === key);
           });
+          if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
           applyClientFilters();
+          if (externalFilter) {
+            container.dispatchEvent(new CustomEvent("uni:filterchange", { detail: { query: state.query, dateFrom: state.dateFrom, dateTo: state.dateTo, preset: state.activePreset } }));
+          }
         });
       }
 
@@ -575,6 +1105,54 @@
 
       bulkBarEl.appendChild(rightGroup);
       mountAnchor.parentNode.insertBefore(bulkBarEl, mountAnchor);
+    }
+
+    // 2b. Build progressive lazy-loading footer (for built-in client lazy windowing)
+    let lazyFooterEl = null;
+    let lazyInfoEl = null;
+    let lazyBtnMore = null;
+    let lazyBtnAll = null;
+
+    if (lazyPageSize > 0 && !externalFilter) {
+      lazyFooterEl = document.createElement("div");
+      lazyFooterEl.className = "uni-lazy-footer hidden";
+      lazyFooterEl.dataset.uniLazyFor = cfg.id;
+
+      lazyInfoEl = document.createElement("span");
+      lazyInfoEl.className = "muted-note";
+
+      const lazyBtns = document.createElement("div");
+      lazyBtns.className = "btn-row";
+      lazyBtns.style.gap = "6px";
+
+      lazyBtnMore = document.createElement("button");
+      lazyBtnMore.type = "button";
+      lazyBtnMore.className = "btn btn-secondary btn-xs";
+      lazyBtnMore.addEventListener("click", () => {
+        state.lazyLimit += lazyPageSize;
+        applyClientFilters();
+      });
+
+      lazyBtnAll = document.createElement("button");
+      lazyBtnAll.type = "button";
+      lazyBtnAll.className = "btn btn-ghost btn-xs";
+      lazyBtnAll.addEventListener("click", () => {
+        state.lazyLimit = Number.MAX_SAFE_INTEGER;
+        applyClientFilters();
+      });
+
+      lazyBtns.appendChild(lazyBtnMore);
+      lazyBtns.appendChild(lazyBtnAll);
+      lazyFooterEl.appendChild(lazyInfoEl);
+      lazyFooterEl.appendChild(lazyBtns);
+
+      mountAnchor.parentNode.insertBefore(lazyFooterEl, mountAnchor.nextSibling);
+      observeLoadMore(lazyFooterEl, () => {
+        if (!lazyFooterEl.classList.contains("hidden")) {
+          state.lazyLimit += lazyPageSize;
+          applyClientFilters();
+        }
+      }, { rootMargin: "220px 0px" });
     }
 
     // 3. Helper: detect real item vs empty/placeholder row
@@ -768,6 +1346,20 @@
         for (const id of Array.from(state.selected.keys())) {
           if (!presentIds.has(id)) state.selected.delete(id);
         }
+
+        // Reset lazy window only when the dataset itself changes (not on in-place edits)
+        if (lazyPageSize > 0 && !externalFilter) {
+          const firstReal = nodes.find((n) => !isEmptyPlaceholder(n));
+          const sig = firstReal ? `${firstReal.dataset.uniItemId || ""}|${nodes.length}` : "0";
+          if (sig !== state.firstItemSig && state.firstItemSig !== "") {
+            const prevFirstId = state.firstItemSig.split("|")[0];
+            const nextFirstId = firstReal ? (firstReal.dataset.uniItemId || "") : "";
+            if (prevFirstId !== nextFirstId || nodes.length < Number(state.firstItemSig.split("|")[1] || 0)) {
+              state.lazyLimit = lazyPageSize;
+            }
+          }
+          state.firstItemSig = sig;
+        }
       } finally {
         flushSelfMutations();
         state.mutating = false;
@@ -777,22 +1369,48 @@
       updateBulkBar();
     }
 
-    // 6. Client-side live search + date-range filtering
+    // 6. Client-side live search + date-range filtering + progressive lazy window
+    function setExternalCount(shown, matched, total) {
+      const hasFilter = !!(state.query || state.dateFrom || state.dateTo);
+      if (countPill) {
+        const nextText =
+          shown < matched
+            ? `${shown} / ${matched}${hasFilter && matched !== total ? ` (z ${total})` : ""}`
+            : hasFilter
+            ? `${matched} / ${total}`
+            : `${total} poz.`;
+        const nextCls = `pill ${hasFilter ? (matched > 0 ? "pill-blue" : "pill-warn") : "pill-muted"} uni-count-pill`;
+        if (countPill.textContent !== nextText) countPill.textContent = nextText;
+        if (countPill.className !== nextCls) countPill.className = nextCls;
+      }
+      if (resetBtn) {
+        resetBtn.classList.toggle("hidden", !hasFilter);
+      }
+    }
+
     function applyClientFilters() {
       const q = (state.query || "").trim().toLowerCase();
       const fromStr = state.dateFrom || "";
       const toStr = state.dateTo || "";
       const hasFilter = !!(q || fromStr || toStr);
+      if (externalFilter) {
+        if (resetBtn) resetBtn.classList.toggle("hidden", !hasFilter);
+        syncSelectAllState();
+        return;
+      }
       const nodes = getItemNodes();
       let total = 0;
       let visible = 0;
+      let shown = 0;
+      const limit = lazyPageSize > 0 ? state.lazyLimit : Number.MAX_SAFE_INTEGER;
 
-      if (!hasFilter && !state.wasFiltered) {
+      if (!hasFilter && !state.wasFiltered && lazyPageSize <= 0) {
         for (const el of nodes) {
           if (isEmptyPlaceholder(el)) continue;
           total += 1;
         }
         visible = total;
+        shown = total;
       } else {
         for (const el of nodes) {
           if (isEmptyPlaceholder(el)) continue;
@@ -822,7 +1440,16 @@
           if (el.classList.contains("uni-row-hidden") !== !show) {
             el.classList.toggle("uni-row-hidden", !show);
           }
-          if (show) visible += 1;
+          if (show) {
+            visible += 1;
+            const lazyHide = shown >= limit;
+            if (el.classList.contains("uni-lazy-hidden") !== lazyHide) {
+              el.classList.toggle("uni-lazy-hidden", lazyHide);
+            }
+            if (!lazyHide) shown += 1;
+          } else if (el.classList.contains("uni-lazy-hidden")) {
+            el.classList.remove("uni-lazy-hidden");
+          }
         }
       }
       // Show/hide day-group header rows based on whether any following row in the group is visible
@@ -839,7 +1466,9 @@
           curHeader = el;
           curHasVisible = false;
         } else if (!isEmptyPlaceholder(el)) {
-          if (!el.classList.contains("uni-row-hidden")) curHasVisible = true;
+          if (!el.classList.contains("uni-row-hidden") && !el.classList.contains("uni-lazy-hidden")) {
+            curHasVisible = true;
+          }
         }
       }
       if (curHeader) {
@@ -850,8 +1479,25 @@
       }
       state.wasFiltered = hasFilter;
 
+      if (lazyFooterEl) {
+        const remaining = Math.max(0, visible - shown);
+        if (remaining > 0) {
+          lazyFooterEl.classList.remove("hidden");
+          if (lazyInfoEl) lazyInfoEl.textContent = `Wyświetlono ${shown} z ${visible} pozycji (przewiń, aby doładować kolejne)`;
+          if (lazyBtnMore) lazyBtnMore.textContent = `⬇ Załaduj kolejne ${Math.min(lazyPageSize, remaining)}`;
+          if (lazyBtnAll) lazyBtnAll.textContent = `Pokaż wszystkie (${visible})`;
+        } else {
+          lazyFooterEl.classList.add("hidden");
+        }
+      }
+
       if (countPill) {
-        const nextText = hasFilter ? `${visible} / ${total}` : `${total} poz.`;
+        const nextText =
+          shown < visible
+            ? `${shown} / ${visible}${hasFilter ? ` (z ${total})` : ""}`
+            : hasFilter
+            ? `${visible} / ${total}`
+            : `${total} poz.`;
         const nextCls = `pill ${hasFilter ? (visible > 0 ? "pill-blue" : "pill-warn") : "pill-muted"} uni-count-pill`;
         if (countPill.textContent !== nextText) countPill.textContent = nextText;
         if (countPill.className !== nextCls) countPill.className = nextCls;
@@ -868,7 +1514,7 @@
       return Array.from(container.querySelectorAll(sel)).filter((cb) => {
         if (cb.disabled) return false;
         const row = cb.closest("tr, .uni-card-item");
-        return !row || !row.classList.contains("uni-row-hidden");
+        return !row || (!row.classList.contains("uni-row-hidden") && !row.classList.contains("uni-lazy-hidden"));
       });
     }
 
@@ -986,13 +1632,20 @@
     }
 
     // 8. Wire DOM events
+    const emitExternalFilter = () => {
+      if (externalFilter) {
+        container.dispatchEvent(new CustomEvent("uni:filterchange", { detail: { query: state.query, dateFrom: state.dateFrom, dateTo: state.dateTo, preset: state.activePreset } }));
+      }
+    };
     if (searchInput) {
       let qTimer = null;
       searchInput.addEventListener("input", () => {
         clearTimeout(qTimer);
         qTimer = setTimeout(() => {
           state.query = searchInput.value || "";
+          if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
           applyClientFilters();
+          emitExternalFilter();
         }, 150);
       });
     }
@@ -1005,7 +1658,9 @@
             el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === state.activePreset);
           });
         }
+        if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
         applyClientFilters();
+        emitExternalFilter();
       });
     }
     if (dateToEl) {
@@ -1017,7 +1672,9 @@
             el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === state.activePreset);
           });
         }
+        if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
         applyClientFilters();
+        emitExternalFilter();
       });
     }
     if (resetBtn) {
@@ -1034,7 +1691,9 @@
             el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === "all");
           });
         }
+        if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
         applyClientFilters();
+        emitExternalFilter();
       });
     }
     if (bulkSelectAllEl) {
@@ -1105,6 +1764,8 @@
       sync: syncRows,
       clearSelection,
       applyFilters: applyClientFilters,
+      getFilter: () => ({ query: state.query, dateFrom: state.dateFrom, dateTo: state.dateTo, preset: state.activePreset }),
+      setExternalCount,
       getSelected: () => Array.from(state.selected.values()),
     };
     enhancedRegistry.set(cfg.id, handle);
@@ -1188,6 +1849,7 @@
       id: "sent-items-tbody",
       showSearch: false,
       showDatePresets: false,
+      lazyPageSize: 0,
       observeThead: true,
       extractItem: (tr) => {
         const thBtn = tr.querySelector("[data-sent-quick-thread]");
@@ -2454,6 +3116,8 @@
       id: "expenses-single-tbody",
       showSearch: true,
       showDatePresets: true,
+      externalFilter: true,
+      lazyPageSize: 0,
       dateCol: 0,
       searchPlaceholder: "🔎 Filtruj wydatki (opis, sklep, kategoria, płatnik, dotyczy)…",
       extractItem: (tr) => {
@@ -2626,15 +3290,16 @@
 
     // 32. Learned Product Classifier Dictionary (#prod-clf-dict-tbody)
     attachServerDatePresets({
-      mountEl: $id("prod-clf-dict-date-presets"),
-      fromEl: $id("prod-clf-dict-date-from"),
-      toEl: $id("prod-clf-dict-date-to"),
-      onChange: () => window.AlfredLedger?.loadProductClassifierDictionary?.(),
+      container: "prod-clf-dict-date-presets",
+      fromInput: "prod-clf-dict-date-from",
+      toInput: "prod-clf-dict-date-to",
+      onApply: () => window.AlfredLedger?.loadProductClassifierDictionary?.(),
     });
     enhanceList({
       id: "prod-clf-dict-tbody",
       showSearch: false,
       showDatePresets: false,
+      lazyPageSize: 0,
       targetPicker: "purchase_category",
       targetPickerTitle: "Docelowa kategoria dla zaznaczonych wzorców",
       extractItem: (tr) => {
@@ -2704,6 +3369,8 @@
       id: "pantry-products-tbody",
       showSearch: false,
       showDatePresets: true,
+      externalFilter: true,
+      lazyPageSize: 0,
       dateCol: 2, // Ostatni zakup
       targetPicker: "pantry_pattern",
       targetPickerTitle: "Docelowy typ zakupu dla zaznaczonych produktów spiżarni",
@@ -2886,6 +3553,9 @@
       dateCol: 2, // Start timestamp column
       searchPlaceholder: "🔎 Filtruj zadania Dreaming (typ, status, statystyki)…",
     });
+
+    // Activate "Wszyscy" + Multi-Select popovers across all filter <select> controls
+    initAllMultiFilters();
   }
 
   window.AlfredListKit = {
@@ -2897,6 +3567,14 @@
     matchesDateFilter,
     runBatch,
     wireShiftSelect,
+    observeLoadMore,
+    splitMultiFilter,
+    matchesMultiFilter,
+    enhanceMultiFilter,
+    restoreSelectValue,
+    syncMultiFilter,
+    syncAllMultiFilters,
+    initAllMultiFilters,
     attachServerDatePresets,
     enhanceList,
     getEnhanced: (id) => enhancedRegistry.get(id) || null,

@@ -927,7 +927,11 @@ class PostgresStore:
         and `messages_archive` (Signal/WA/Msg), matched against `persons` for 1-click linking."""
         reg = self.load_persons()
         lid_map = self.load_whatsapp_lid_map()
-        plat_f = (platform or "").strip().lower()
+        plat_set = {
+            p.strip().lower()
+            for p in (platform or "").split(",")
+            if p.strip() and p.strip().lower() != "all"
+        }
         q_low = (query or "").strip().lower()
 
         # Gather message counts by (platform, cleaned sender_name / sender_id) from messages_archive
@@ -971,7 +975,7 @@ class PostgresStore:
             return True
 
         def _add_contact(pl: str, cid: str, name: str, phone: str, msgs: int, source: str) -> None:
-            if plat_f and pl != plat_f:
+            if plat_set and pl not in plat_set:
                 return
             norm_phone = normalize_phone(phone) if phone else ""
             if not norm_phone and cid and pl == "whatsapp":
@@ -1029,7 +1033,7 @@ class PostgresStore:
                 by_person_key.setdefault((pl, person.person_id), k)
 
         # 1. WhatsApp ghosts joined with whatsmeow_lid_map (gives real phone numbers!)
-        if not plat_f or plat_f == "whatsapp":
+        if not plat_set or "whatsapp" in plat_set:
             conn = None
             try:
                 conn = self._connect_sibling_db("mautrix_whatsapp")
@@ -1065,7 +1069,7 @@ class PostgresStore:
                         pass
 
         # 2. Messenger ghosts from mautrix_meta (gives Facebook numeric IDs & real names!)
-        if not plat_f or plat_f == "messenger":
+        if not plat_set or "messenger" in plat_set:
             conn = None
             try:
                 conn = self._connect_sibling_db("mautrix_meta")
@@ -7212,30 +7216,60 @@ class PostgresStore:
                 clauses.append(f"({col_expr})::date <= %s::date")
                 params.append(dt_s)
 
+        def _csv_vals(raw: str | None, *, lower: bool = False) -> list[str]:
+            s = (raw or "").strip()
+            if not s or s.lower() in ("all", "wszyscy", "wszystkie"):
+                return []
+            out: list[str] = []
+            for p in s.split(","):
+                v = p.strip()
+                if not v or v.lower() == "all":
+                    continue
+                if lower:
+                    v = v.lower()
+                if v not in out:
+                    out.append(v)
+            return out
+
+        z_vals = _csv_vals(z)
+        sf_vals = _csv_vals(sf)
+
         def _apply_scope_clause(clauses: list[str], params: list[Any], col: str = "scope", flags_col: str | None = None) -> None:
             if not include_vaults:
                 clauses.append(f"{col} NOT LIKE 'PRIVATE:%%'")
                 if flags_col:
                     clauses.append(f"NOT ('SECRET' = ANY({flags_col}))")
-                if sf.startswith("FLAG:") and flags_col:
-                    fl = sf.split(":", 1)[1].strip().upper()
-                    if fl in ("PUBLIC", "RELATIVES", "CARETAKER", "HIDE_FROM_CHILDREN"):
-                        clauses.append(f"%s = ANY({flags_col})")
-                        params.append(fl)
+                flag_vals = [
+                    t.split(":", 1)[1].strip().upper()
+                    for t in sf_vals
+                    if t.startswith("FLAG:") and t.split(":", 1)[1].strip().upper() in ("PUBLIC", "RELATIVES", "CARETAKER", "HIDE_FROM_CHILDREN")
+                ]
+                if flag_vals and flags_col:
+                    clauses.append(f"{flags_col} && %s::text[]")
+                    params.append(flag_vals)
                 return
-            if sf in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
-                clauses.append(f"{col} = %s")
-                params.append(sf)
-            elif sf == "VAULTS":
+            if not sf_vals:
+                return
+            or_parts: list[str] = []
+            exact_scopes = [t for t in sf_vals if t == "HOUSEHOLD" or t.startswith("PRIVATE:")]
+            if exact_scopes:
+                or_parts.append(f"{col} = ANY(%s)")
+                params.append(exact_scopes)
+            if "VAULTS" in sf_vals:
                 if flags_col:
-                    clauses.append(f"({col} LIKE 'PRIVATE:%%' OR 'SECRET' = ANY({flags_col}))")
+                    or_parts.append(f"({col} LIKE 'PRIVATE:%%' OR 'SECRET' = ANY({flags_col}))")
                 else:
-                    clauses.append(f"{col} LIKE 'PRIVATE:%%'")
-            elif sf.startswith("FLAG:") and flags_col:
-                fl = sf.split(":", 1)[1].strip().upper()
-                if fl in ("PUBLIC", "RELATIVES", "CARETAKER", "HIDE_FROM_CHILDREN", "SECRET"):
-                    clauses.append(f"%s = ANY({flags_col})")
-                    params.append(fl)
+                    or_parts.append(f"{col} LIKE 'PRIVATE:%%'")
+            flag_vals = [
+                t.split(":", 1)[1].strip().upper()
+                for t in sf_vals
+                if t.startswith("FLAG:") and t.split(":", 1)[1].strip().upper() in ("PUBLIC", "RELATIVES", "CARETAKER", "HIDE_FROM_CHILDREN", "SECRET")
+            ]
+            if flag_vals and flags_col:
+                or_parts.append(f"{flags_col} && %s::text[]")
+                params.append(flag_vals)
+            if or_parts:
+                clauses.append("(" + " OR ".join(or_parts) + ")")
 
         # Support exact cross-layer lineage & directory queries: "fact:<id>", "session:<session_id>", "person:<person_id>"
         fact_filter_id: int | None = None
@@ -7268,9 +7302,9 @@ class PostgresStore:
                 params: list[Any] = []
                 _apply_scope_clause(clauses, params, col="scope", flags_col="flags")
                 _apply_date_clause(clauses, params, "ts")
-                if z:
-                    clauses.append("zone = %s")
-                    params.append(z)
+                if z_vals:
+                    clauses.append("zone = ANY(%s)")
+                    params.append(z_vals)
                 if fact_filter_id is not None:
                     clauses.append("session_id IN (SELECT l2_session_id FROM memory_l3_sources WHERE fact_id = %s)")
                     params.append(fact_filter_id)
@@ -7322,9 +7356,9 @@ class PostgresStore:
                 params = []
                 _apply_scope_clause(clauses, params, col="m.scope", flags_col="m.flags")
                 _apply_date_clause(clauses, params, "m.updated_at")
-                if z:
-                    clauses.append("m.zone = %s")
-                    params.append(z)
+                if z_vals:
+                    clauses.append("m.zone = ANY(%s)")
+                    params.append(z_vals)
                 if fact_filter_id is not None:
                     clauses.append("m.session_id IN (SELECT l2_session_id FROM memory_l3_sources WHERE fact_id = %s)")
                     params.append(fact_filter_id)
@@ -8487,9 +8521,10 @@ class PostgresStore:
         with self._tx() as cur:
             e_clauses = ["TRUE"] if include_vaults else ["scope NOT LIKE 'PRIVATE:%%'"]
             e_params: list[Any] = []
-            if k:
-                e_clauses.append("kind = %s")
-                e_params.append(k)
+            k_vals = [x.strip().lower() for x in k.split(",") if x.strip() and x.strip().lower() != "all"]
+            if k_vals:
+                e_clauses.append("LOWER(kind) = ANY(%s)")
+                e_params.append(k_vals)
             if q:
                 e_clauses.append(
                     "(name ILIKE %s OR kind ILIKE %s OR EXISTS (SELECT 1 FROM unnest(aliases) a WHERE a ILIKE %s))"
@@ -10320,15 +10355,24 @@ class PostgresStore:
         if dt_s and re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt_s):
             conds.append("ts::date <= %s::date")
             params.append(dt_s)
-        if sp_f == "unknown":
-            conds.append(
-                "(speaker IS NULL OR TRIM(speaker) = '' OR LOWER(speaker) IN ('unknown', 'nieznany', 'guest', 'gosc', 'gość') OR LOWER(speaker) LIKE 'speaker\\_%%' ESCAPE '\\')"
-            )
-        elif sp_f == "clusters":
-            conds.append("LOWER(speaker) LIKE 'speaker\\_%%' ESCAPE '\\'")
-        elif sp_f and sp_f != "all":
-            conds.append("LOWER(speaker) = %s")
-            params.append(sp_f)
+        sp_tokens = [x.strip().lower() for x in sp_f.split(",") if x.strip() and x.strip().lower() != "all"]
+        if sp_tokens:
+            sp_or: list[str] = []
+            exact_sp: list[str] = []
+            for tok in sp_tokens:
+                if tok == "unknown":
+                    sp_or.append(
+                        "(speaker IS NULL OR TRIM(speaker) = '' OR LOWER(speaker) IN ('unknown', 'nieznany', 'guest', 'gosc', 'gość') OR LOWER(speaker) LIKE 'speaker\\_%%' ESCAPE '\\')"
+                    )
+                elif tok == "clusters":
+                    sp_or.append("LOWER(speaker) LIKE 'speaker\\_%%' ESCAPE '\\'")
+                else:
+                    exact_sp.append(tok)
+            if exact_sp:
+                sp_or.append("LOWER(speaker) = ANY(%s)")
+                params.append(exact_sp)
+            if sp_or:
+                conds.append("(" + " OR ".join(sp_or) + ")")
         if q:
             conds.append("(COALESCE(text_refined, text) ILIKE %s OR zone ILIKE %s OR speaker ILIKE %s)")
             like = f"%{q}%"
@@ -12214,6 +12258,29 @@ class PostgresStore:
         l1_scope_sql = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
         ma_scope_sql = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
 
+        def _split_f(raw: str, *, lower: bool = False) -> list[str]:
+            s = (raw or "").strip()
+            if not s or s.lower() == "all":
+                return []
+            res: list[str] = []
+            for p in s.split(","):
+                v = p.strip()
+                if not v or v.lower() == "all":
+                    continue
+                if lower:
+                    v = v.lower()
+                if v not in res:
+                    res.append(v)
+            return res
+
+        plat_vals = _split_f(plat_f, lower=True)
+        cid_vals = _split_f(cid_f)
+        zone_vals = _split_f(zone_f, lower=True)
+        sp_vals = _split_f(sp_f, lower=True)
+        lbl_vals = [x for x in _split_f(lbl_f, lower=True) if x in ("positive", "neutral", "negative")]
+        arc_vals = _split_f(arc_f, lower=True)
+        ov_vals = _split_f(ov_f, lower=True)
+
         def _build_sr_where(
             *, include_time: bool = True, include_category: bool = True, include_label: bool = True
         ) -> tuple[str, list[Any]]:
@@ -12228,27 +12295,35 @@ class PostgresStore:
             if include_category and cat != "all":
                 clauses.append("sr.category = %s")
                 params.append(cat)
-            if plat_f:
-                clauses.append("sr.platform = %s")
-                params.append(plat_f)
-            if cid_f:
-                clauses.append("sr.chat_id = %s")
-                params.append(cid_f)
-            if zone_f:
-                clauses.append("sr.source_kind = 'l1' AND LOWER(sr.chat_id) = %s")
-                params.append(zone_f)
-            if sp_f:
-                clauses.append("(LOWER(COALESCE(sr.speaker_id, '')) = %s OR LOWER(sr.speaker_name) LIKE %s)")
-                params.extend([sp_f, f"%{sp_f}%"])
-            if include_label and lbl_f in ("positive", "neutral", "negative"):
-                clauses.append("sr.label = %s")
-                params.append(lbl_f)
-            if ov_f == "manual":
-                clauses.append("sr.manual_override = TRUE")
-            elif ov_f == "context_adjusted":
-                clauses.append("sr.context_adjusted = TRUE")
-            elif ov_f == "auto":
-                clauses.append("sr.manual_override = FALSE")
+            if plat_vals:
+                clauses.append("sr.platform = ANY(%s)")
+                params.append(plat_vals)
+            if cid_vals:
+                clauses.append("sr.chat_id = ANY(%s)")
+                params.append(cid_vals)
+            if zone_vals:
+                clauses.append("sr.source_kind = 'l1' AND LOWER(sr.chat_id) = ANY(%s)")
+                params.append(zone_vals)
+            if sp_vals:
+                sp_or = ["LOWER(COALESCE(sr.speaker_id, '')) = ANY(%s)"]
+                params.append(sp_vals)
+                for sv in sp_vals:
+                    sp_or.append("LOWER(sr.speaker_name) LIKE %s")
+                    params.append(f"%{sv}%")
+                clauses.append("(" + " OR ".join(sp_or) + ")")
+            if include_label and lbl_vals:
+                clauses.append("sr.label = ANY(%s)")
+                params.append(lbl_vals)
+            if ov_vals:
+                ov_or: list[str] = []
+                if "manual" in ov_vals:
+                    ov_or.append("sr.manual_override = TRUE")
+                if "context_adjusted" in ov_vals:
+                    ov_or.append("sr.context_adjusted = TRUE")
+                if "auto" in ov_vals:
+                    ov_or.append("sr.manual_override = FALSE")
+                if ov_or:
+                    clauses.append("(" + " OR ".join(ov_or) + ")")
             if q_f:
                 clauses.append(
                     "(sr.excerpt ILIKE %s OR sr.chat_name ILIKE %s OR sr.speaker_name ILIKE %s OR sr.manual_note ILIKE %s)"
@@ -12271,36 +12346,42 @@ class PostgresStore:
             if include_category and cat != "all":
                 clauses.append("st.category = %s")
                 params.append(cat)
-            if plat_f:
-                clauses.append("st.platform = %s")
-                params.append(plat_f)
-            if cid_f:
-                clauses.append("st.chat_id = %s")
-                params.append(cid_f)
-            if zone_f:
-                clauses.append("st.source_kind = 'l1' AND LOWER(st.chat_id) = %s")
-                params.append(zone_f)
-            if sp_f:
-                clauses.append(
-                    "(%s = ANY(st.participant_ids) OR LOWER(st.participants::text) LIKE %s)"
-                )
-                params.extend([sp_f, f"%{sp_f}%"])
-            if include_label and lbl_f in ("positive", "neutral", "negative"):
-                clauses.append("st.label = %s")
-                params.append(lbl_f)
-            if arc_f:
-                clauses.append("st.arc = %s")
-                params.append(arc_f)
-            if ov_f == "manual":
-                clauses.append(
-                    "(st.manual_override = TRUE OR EXISTS (SELECT 1 FROM sentiment_records sr_m WHERE sr_m.thread_key = st.thread_key AND sr_m.manual_override = TRUE))"
-                )
-            elif ov_f == "context_adjusted":
-                clauses.append(
-                    "EXISTS (SELECT 1 FROM sentiment_records sr_c WHERE sr_c.thread_key = st.thread_key AND sr_c.context_adjusted = TRUE)"
-                )
-            elif ov_f == "auto":
-                clauses.append("st.manual_override = FALSE")
+            if plat_vals:
+                clauses.append("st.platform = ANY(%s)")
+                params.append(plat_vals)
+            if cid_vals:
+                clauses.append("st.chat_id = ANY(%s)")
+                params.append(cid_vals)
+            if zone_vals:
+                clauses.append("st.source_kind = 'l1' AND LOWER(st.chat_id) = ANY(%s)")
+                params.append(zone_vals)
+            if sp_vals:
+                sp_or = ["st.participant_ids && %s::text[]"]
+                params.append(sp_vals)
+                for sv in sp_vals:
+                    sp_or.append("LOWER(st.participants::text) LIKE %s")
+                    params.append(f"%{sv}%")
+                clauses.append("(" + " OR ".join(sp_or) + ")")
+            if include_label and lbl_vals:
+                clauses.append("st.label = ANY(%s)")
+                params.append(lbl_vals)
+            if arc_vals:
+                clauses.append("st.arc = ANY(%s)")
+                params.append(arc_vals)
+            if ov_vals:
+                ov_or = []
+                if "manual" in ov_vals:
+                    ov_or.append(
+                        "(st.manual_override = TRUE OR EXISTS (SELECT 1 FROM sentiment_records sr_m WHERE sr_m.thread_key = st.thread_key AND sr_m.manual_override = TRUE))"
+                    )
+                if "context_adjusted" in ov_vals:
+                    ov_or.append(
+                        "EXISTS (SELECT 1 FROM sentiment_records sr_c WHERE sr_c.thread_key = st.thread_key AND sr_c.context_adjusted = TRUE)"
+                    )
+                if "auto" in ov_vals:
+                    ov_or.append("st.manual_override = FALSE")
+                if ov_or:
+                    clauses.append("(" + " OR ".join(ov_or) + ")")
             if q_f:
                 clauses.append(
                     "(st.topic ILIKE %s OR st.dialogue_preview ILIKE %s OR st.chat_name ILIKE %s "
@@ -13093,6 +13174,29 @@ class PostgresStore:
         scope_sr = "TRUE" if include_vaults else "sr.scope NOT LIKE 'PRIVATE:%%'"
         scope_st = "TRUE" if include_vaults else "st.scope NOT LIKE 'PRIVATE:%%'"
 
+        def _split_sf(raw: str, *, lower: bool = False) -> list[str]:
+            s = (raw or "").strip()
+            if not s or s.lower() == "all":
+                return []
+            res: list[str] = []
+            for p in s.split(","):
+                v = p.strip()
+                if not v or v.lower() == "all":
+                    continue
+                if lower:
+                    v = v.lower()
+                if v not in res:
+                    res.append(v)
+            return res
+
+        plat_vals = _split_sf(plat_f, lower=True)
+        cid_vals = _split_sf(cid_f)
+        zone_vals = _split_sf(zone_f, lower=True)
+        sp_vals = _split_sf(sp_f, lower=True)
+        lbl_vals = [x for x in _split_sf(lbl_f, lower=True) if x in ("positive", "neutral", "negative")]
+        arc_vals = _split_sf(arc_f, lower=True)
+        ov_vals = _split_sf(ov_f, lower=True)
+
         with self._tx() as cur:
             if view_mode == "threads":
                 clauses = [scope_st]
@@ -13106,34 +13210,42 @@ class PostgresStore:
                 if cat != "all":
                     clauses.append("st.category = %s")
                     params.append(cat)
-                if plat_f:
-                    clauses.append("st.platform = %s")
-                    params.append(plat_f)
-                if cid_f:
-                    clauses.append("st.chat_id = %s")
-                    params.append(cid_f)
-                if zone_f:
-                    clauses.append("st.source_kind = 'l1' AND LOWER(st.chat_id) = %s")
-                    params.append(zone_f)
-                if sp_f:
-                    clauses.append("(%s = ANY(st.participant_ids) OR LOWER(st.participants::text) LIKE %s)")
-                    params.extend([sp_f, f"%{sp_f}%"])
-                if lbl_f in ("positive", "neutral", "negative"):
-                    clauses.append("st.label = %s")
-                    params.append(lbl_f)
-                if arc_f:
-                    clauses.append("st.arc = %s")
-                    params.append(arc_f)
-                if ov_f == "manual":
-                    clauses.append(
-                        "(st.manual_override = TRUE OR EXISTS (SELECT 1 FROM sentiment_records sr_m WHERE sr_m.thread_key = st.thread_key AND sr_m.manual_override = TRUE))"
-                    )
-                elif ov_f == "context_adjusted":
-                    clauses.append(
-                        "EXISTS (SELECT 1 FROM sentiment_records sr_c WHERE sr_c.thread_key = st.thread_key AND sr_c.context_adjusted = TRUE)"
-                    )
-                elif ov_f == "auto":
-                    clauses.append("st.manual_override = FALSE")
+                if plat_vals:
+                    clauses.append("st.platform = ANY(%s)")
+                    params.append(plat_vals)
+                if cid_vals:
+                    clauses.append("st.chat_id = ANY(%s)")
+                    params.append(cid_vals)
+                if zone_vals:
+                    clauses.append("st.source_kind = 'l1' AND LOWER(st.chat_id) = ANY(%s)")
+                    params.append(zone_vals)
+                if sp_vals:
+                    sp_or = ["st.participant_ids && %s::text[]"]
+                    params.append(sp_vals)
+                    for sv in sp_vals:
+                        sp_or.append("LOWER(st.participants::text) LIKE %s")
+                        params.append(f"%{sv}%")
+                    clauses.append("(" + " OR ".join(sp_or) + ")")
+                if lbl_vals:
+                    clauses.append("st.label = ANY(%s)")
+                    params.append(lbl_vals)
+                if arc_vals:
+                    clauses.append("st.arc = ANY(%s)")
+                    params.append(arc_vals)
+                if ov_vals:
+                    ov_or: list[str] = []
+                    if "manual" in ov_vals:
+                        ov_or.append(
+                            "(st.manual_override = TRUE OR EXISTS (SELECT 1 FROM sentiment_records sr_m WHERE sr_m.thread_key = st.thread_key AND sr_m.manual_override = TRUE))"
+                        )
+                    if "context_adjusted" in ov_vals:
+                        ov_or.append(
+                            "EXISTS (SELECT 1 FROM sentiment_records sr_c WHERE sr_c.thread_key = st.thread_key AND sr_c.context_adjusted = TRUE)"
+                        )
+                    if "auto" in ov_vals:
+                        ov_or.append("st.manual_override = FALSE")
+                    if ov_or:
+                        clauses.append("(" + " OR ".join(ov_or) + ")")
                 if q_f:
                     clauses.append(
                         "(st.topic ILIKE %s OR st.dialogue_preview ILIKE %s OR st.chat_name ILIKE %s "
@@ -13225,27 +13337,35 @@ class PostgresStore:
             if cat != "all":
                 clauses.append("sr.category = %s")
                 params.append(cat)
-            if plat_f:
-                clauses.append("sr.platform = %s")
-                params.append(plat_f)
-            if cid_f:
-                clauses.append("sr.chat_id = %s")
-                params.append(cid_f)
-            if zone_f:
-                clauses.append("sr.source_kind = 'l1' AND LOWER(sr.chat_id) = %s")
-                params.append(zone_f)
-            if sp_f:
-                clauses.append("(LOWER(COALESCE(sr.speaker_id, '')) = %s OR LOWER(sr.speaker_name) LIKE %s)")
-                params.extend([sp_f, f"%{sp_f}%"])
-            if lbl_f in ("positive", "neutral", "negative"):
-                clauses.append("sr.label = %s")
-                params.append(lbl_f)
-            if ov_f == "manual":
-                clauses.append("sr.manual_override = TRUE")
-            elif ov_f == "context_adjusted":
-                clauses.append("sr.context_adjusted = TRUE")
-            elif ov_f == "auto":
-                clauses.append("sr.manual_override = FALSE")
+            if plat_vals:
+                clauses.append("sr.platform = ANY(%s)")
+                params.append(plat_vals)
+            if cid_vals:
+                clauses.append("sr.chat_id = ANY(%s)")
+                params.append(cid_vals)
+            if zone_vals:
+                clauses.append("sr.source_kind = 'l1' AND LOWER(sr.chat_id) = ANY(%s)")
+                params.append(zone_vals)
+            if sp_vals:
+                sp_or = ["LOWER(COALESCE(sr.speaker_id, '')) = ANY(%s)"]
+                params.append(sp_vals)
+                for sv in sp_vals:
+                    sp_or.append("LOWER(sr.speaker_name) LIKE %s")
+                    params.append(f"%{sv}%")
+                clauses.append("(" + " OR ".join(sp_or) + ")")
+            if lbl_vals:
+                clauses.append("sr.label = ANY(%s)")
+                params.append(lbl_vals)
+            if ov_vals:
+                ov_or = []
+                if "manual" in ov_vals:
+                    ov_or.append("sr.manual_override = TRUE")
+                if "context_adjusted" in ov_vals:
+                    ov_or.append("sr.context_adjusted = TRUE")
+                if "auto" in ov_vals:
+                    ov_or.append("sr.manual_override = FALSE")
+                if ov_or:
+                    clauses.append("(" + " OR ".join(ov_or) + ")")
             if q_f:
                 clauses.append(
                     "(sr.excerpt ILIKE %s OR sr.chat_name ILIKE %s OR sr.speaker_name ILIKE %s OR sr.manual_note ILIKE %s)"
@@ -13731,10 +13851,10 @@ class PostgresStore:
             like = f"%{q.strip()}%"
             clauses.append("(text_sample ILIKE %s OR note ILIKE %s OR source ILIKE %s)")
             params.extend([like, like, like])
-        lbl = label.strip().lower()
-        if lbl in ("positive", "neutral", "negative"):
-            clauses.append("label = %s")
-            params.append(lbl)
+        lbl_vals = [x.strip().lower() for x in (label or "").split(",") if x.strip().lower() in ("positive", "neutral", "negative")]
+        if lbl_vals:
+            clauses.append("label = ANY(%s)")
+            params.append(lbl_vals)
         with self._tx() as cur:
             cur.execute("SELECT label, COUNT(*) FROM sentiment_training_examples GROUP BY label")
             by_label = {str(r[0]): int(r[1]) for r in cur.fetchall()}
@@ -14035,12 +14155,14 @@ class PostgresStore:
             like = f"%{q.strip()}%"
             clauses.append("(norm_name ILIKE %s OR sample_raw_name ILIKE %s OR sample_merchant ILIKE %s)")
             params.extend([like, like, like])
-        if (category or "").strip():
-            clauses.append("category = %s")
-            params.append(category.strip().lower())
-        if (source or "").strip() in ("manual", "gemini", "seed"):
-            clauses.append("source = %s")
-            params.append(source.strip().lower())
+        cat_vals = [x.strip().lower() for x in (category or "").split(",") if x.strip() and x.strip().lower() != "all"]
+        if cat_vals:
+            clauses.append("category = ANY(%s)")
+            params.append(cat_vals)
+        src_vals = [x.strip().lower() for x in (source or "").split(",") if x.strip().lower() in ("manual", "gemini", "seed")]
+        if src_vals:
+            clauses.append("source = ANY(%s)")
+            params.append(src_vals)
         if (merchant or "").strip():
             clauses.append("sample_merchant ILIKE %s")
             params.append(f"%{merchant.strip()}%")

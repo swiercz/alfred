@@ -3427,9 +3427,22 @@ class AlfredAdminContext:
         self._invalidate_calendar_caches()
         return res
 
-    def list_calendar_events_api(self, *, days: int = 14, calendar_id: int | None = None) -> dict[str, Any]:
+    def list_calendar_events_api(
+        self,
+        *,
+        days: int = 14,
+        calendar_id: int | str | Sequence[int] | None = None,
+    ) -> dict[str, Any]:
         cal = self._refresh_calendar_connector()
-        cids = [int(calendar_id)] if calendar_id not in (None, 0) else None
+        cids: list[int] | None = None
+        if isinstance(calendar_id, (list, tuple, set)):
+            parsed = [int(x) for x in calendar_id if str(x).strip().isdigit() and int(x) > 0]
+            cids = parsed or None
+        elif isinstance(calendar_id, str):
+            parsed = [int(x.strip()) for x in calendar_id.split(",") if x.strip().isdigit() and int(x.strip()) > 0]
+            cids = parsed or None
+        elif calendar_id not in (None, 0):
+            cids = [int(calendar_id)]
         now_ref = dt.datetime.now()
         events = cal.upcoming_events(
             now=now_ref,
@@ -11415,7 +11428,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/calendars/events":
                     days_v = int((qs.get("days") or ["14"])[0])
                     cid_q = (qs.get("calendar_id") or [""])[0].strip()
-                    cid_v = int(cid_q) if cid_q.isdigit() and int(cid_q) > 0 else None
+                    cid_list = [int(x.strip()) for x in cid_q.split(",") if x.strip().isdigit() and int(x.strip()) > 0]
+                    cid_v: Any = cid_list if len(cid_list) > 1 else (cid_list[0] if cid_list else None)
                     self._send_json(ctx.list_calendar_events_api(days=days_v, calendar_id=cid_v))
                 elif path == "/api/calendars/google/account/discover":
                     aid_v = int((qs.get("account_id") or ["0"])[0])

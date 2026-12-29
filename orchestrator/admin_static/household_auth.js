@@ -402,7 +402,7 @@
       });
       ["#exp-filter-payer", "#rec-filter-payer"].forEach((id) => {
         const el = q(id);
-        if (el) _rebuildSelect(el, _hh.adults.map((m) => ({ value: m.id, text: `Płatnik: ${m.display_name}` })), { keepValues: [""], preserveCurrent: true });
+        if (el) _rebuildSelect(el, _hh.adults.map((m) => ({ value: m.id, text: `Płatnik: ${m.display_name}` })), { keepValues: ["", "all"], preserveCurrent: true });
       });
 
       // 5. Ledger Beneficiaries
@@ -412,11 +412,11 @@
       });
       const recUpBen = q("#exp-receipt-ben");
       if (recUpBen) {
-        _rebuildSelect(recUpBen, benOpts(""), { keepValues: [""], preserveCurrent: true });
+        _rebuildSelect(recUpBen, benOpts(""), { keepValues: ["", "all"], preserveCurrent: true });
       }
       ["#exp-filter-ben", "#rec-filter-ben"].forEach((id) => {
         const el = q(id);
-        if (el) _rebuildSelect(el, benOpts("Dotyczy: "), { keepValues: [""], preserveCurrent: true });
+        if (el) _rebuildSelect(el, benOpts("Dotyczy: "), { keepValues: ["", "all"], preserveCurrent: true });
       });
 
       // 6. Account / Bridge / Calendar Owners
@@ -436,13 +436,13 @@
       if (calSrcOwner) {
         _rebuildSelect(calSrcOwner, _hh.adults.map((m) => ({ value: m.id, text: `👤 ${m.display_name}` })), { keepValues: ["household", ""], preserveCurrent: true });
       }
-      const scopeOwner = q("#chat-scope-owner");
-      if (scopeOwner) {
-        _rebuildSelect(scopeOwner, _hh.adults.map((m) => ({ value: m.id, text: `👤 Sparował: ${m.display_name}` })), { keepValues: [""], preserveCurrent: true });
-      }
+      ["#chat-scope-owner", "#chat-scopes-owner-filter"].forEach((id) => {
+        const el = q(id);
+        if (el) _rebuildSelect(el, _hh.adults.map((m) => ({ value: m.id, text: `👤 Sparował: ${m.display_name}` })), { keepValues: ["", "all"], preserveCurrent: true });
+      });
       const bfSelOwner = q("#bf-sel-owner");
       if (bfSelOwner) {
-        _rebuildSelect(bfSelOwner, _hh.adults.map((m) => ({ value: m.id, text: `🔑 Konto: ${m.display_name}` })), { keepValues: [""], preserveCurrent: true });
+        _rebuildSelect(bfSelOwner, _hh.adults.map((m) => ({ value: m.id, text: `🔑 Konto: ${m.display_name}` })), { keepValues: ["", "all"], preserveCurrent: true });
       }
       const bfAcc = q("#bf-account");
       if (bfAcc) {

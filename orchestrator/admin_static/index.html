@@ -4064,10 +4064,14 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       <section id="tab-system" class="tab-panel">
         <div class="subtab-bar section-subtabs" data-subtab-group="system">
           <button type="button" class="subtab-btn active" data-subtab="telemetry">📈 Telemetria i Kontenery</button>
-          <button type="button" class="subtab-btn" data-subtab="models">🎛️ Modele AI, STT, TTS, Router i MCP</button>
-          <button type="button" class="subtab-btn" data-subtab="jobs">🤖 Agenci, Kolejki i Harmonogram</button>
-          <button type="button" class="subtab-btn" data-subtab="config">⚙️ Konfiguracja i Backup</button>
-          <button type="button" class="subtab-btn" data-subtab="audit">📜 Audyt i Logi</button>
+          <button type="button" class="subtab-btn" data-subtab="models">🔊 Głos AI (TTS / STT)</button>
+          <button type="button" class="subtab-btn" data-subtab="mcp_router">🔌 MCP, Router E5 i Gemini</button>
+          <button type="button" class="subtab-btn" data-subtab="jobs">⚙️ Kolejki, Sloty i Cron</button>
+          <button type="button" class="subtab-btn" data-subtab="agents">🤖 Agenci i Propozycje</button>
+          <button type="button" class="subtab-btn" data-subtab="config">🔑 Klucze .env i Assety</button>
+          <button type="button" class="subtab-btn" data-subtab="backup">📦 Backup i Safety Undo</button>
+          <button type="button" class="subtab-btn" data-subtab="logs">📟 Logi Docker</button>
+          <button type="button" class="subtab-btn" data-subtab="audit">🛡️ Audyt i Prywatność</button>
           <button type="button" class="subtab-btn subtab-danger" data-subtab="cleanup">🗑️ Usuwanie danych</button>
         </div>
 
@@ -4292,7 +4296,10 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </div>
             </div>
           </div>
-          <div class="card mt-12">
+        </div>
+
+        <div id="subpanel-system-mcp_router" class="subpanel">
+          <div class="card">
             <div class="card-header">
               <div>
                 <h2>🔌 Serwer MCP pamięci Alfreda (Model Context Protocol)</h2>
@@ -4488,9 +4495,11 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </table>
             </div>
           </div>
+        </div>
 
+        <div id="subpanel-system-agents" class="subpanel">
           <!-- Domain Agents Dashboard + Gatekeeper Proposals + Event Bus -->
-          <div class="card mt-12">
+          <div class="card">
             <div class="card-header">
               <div>
                 <h2>🤖 Agenci domenowi Alfreda (Event-Driven, w tle)</h2>
@@ -4594,8 +4603,10 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
             <div id="assets-sync-status" class="mt-8"></div>
           </div>
+        </div>
 
-          <div class="card mt-12">
+        <div id="subpanel-system-backup" class="subpanel">
+          <div class="card">
             <div class="card-header">
               <div>
                 <h2>📦 Selektywny backup Alfreda (pojedyncze archiwum <code>.tar.gz</code> na hoście)</h2>
@@ -4698,7 +4709,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
         </div>
 
-        <div id="subpanel-system-audit" class="subpanel">
+        <div id="subpanel-system-logs" class="subpanel">
           <div class="card">
             <div class="card-header">
               <div class="btn-row">
@@ -4746,7 +4757,9 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
             <pre id="docker-logs-pre" class="log-pre log-pre-tall">Wybierz usługę i kliknij „Pobierz logi”.</pre>
           </div>
-        
+        </div>
+
+        <div id="subpanel-system-audit" class="subpanel">
           <div class="card">
             <div class="card-header">
               <div>

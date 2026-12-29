@@ -1116,15 +1116,17 @@
         if (!visSet.has(id)) inboxSelectedFactIds.delete(id);
       }
 
-      // Populate dynamic category filter while preserving selection
+      // Populate dynamic category filter while preserving single or multi-select value
       const catSel = $("#inbox-f-category");
       if (catSel && Array.isArray(data.available_categories)) {
         const prevCat = catSel.value || "";
-        const cats = Array.from(new Set([...data.available_categories, ...(prevCat ? [prevCat] : [])])).sort();
+        const prevTokens = window.AlfredListKit?.splitMultiFilter ? window.AlfredListKit.splitMultiFilter(prevCat) : (prevCat ? [prevCat] : []);
+        const cats = Array.from(new Set([...data.available_categories, ...prevTokens])).sort();
         catSel.innerHTML = ['<option value="">Wszystkie kategorie</option>']
           .concat(cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`))
           .join("");
-        catSel.value = prevCat;
+        if (window.AlfredListKit?.restoreSelectValue) window.AlfredListKit.restoreSelectValue(catSel, prevCat, "");
+        else catSel.value = prevCat;
       }
 
       if ($("#inbox-unconf-cnt")) {
@@ -1925,7 +1927,7 @@
     if (tab === "system") {
       const sub = (typeof activeSubtabs === "object" && activeSubtabs.system) || "telemetry";
       if (sub === "telemetry") ext.loadSystemTelemetry();
-      else if (sub === "config") ext.loadBackupStatus();
+      else if (sub === "backup") ext.loadBackupStatus();
       else if (sub === "audit") ext.loadAuditSummary();
     } else if (tab === "memory") {
       const sub = (typeof activeSubtabs === "object" && activeSubtabs.memory) || "inbox";
@@ -2013,6 +2015,7 @@
       ["#inbox-f-date-from", "#inbox-f-date-to", "#inbox-f-scope", "#inbox-f-category", "#inbox-f-date-src", "#inbox-f-conf", "#inbox-f-q"].forEach((sel) => {
         if ($(sel)) $(sel).value = "";
       });
+      if (window.AlfredListKit?.syncAllMultiFilters) window.AlfredListKit.syncAllMultiFilters();
       inboxSelectedFactIds.clear();
       ext.loadKnowledgeInbox();
     });

@@ -989,6 +989,58 @@ class TestExpensesOverviewFlexiblePeriodAndDecoupling(unittest.TestCase):
         self.assertIn("loadExpensesOverviewOnly", led_js)
         self.assertIn("loadSingleExpensesOnly", led_js)
 
+    def test_multi_value_csv_filters_on_expenses_shopping_and_recurring(self) -> None:
+        from contextlib import contextmanager
+
+        from orchestrator.household_ledger import ExpenseManager, ShoppingListManager
+
+        self.assertEqual(ShoppingListManager._csv_tokens("all"), [])
+        self.assertEqual(ShoppingListManager._csv_tokens("Wszyscy"), [])
+        self.assertEqual(ShoppingListManager._csv_tokens("przemek, marta, all", lower=True), ["przemek", "marta"])
+        self.assertEqual(ShoppingListManager._csv_tokens("dom,wspolne,romek", lower=True), ["dom", "wspolne", "romek"])
+
+        captured: list[tuple[str, tuple]] = []
+
+        class _FakeCur:
+            def execute(self, sql, params=()):
+                captured.append((str(sql), tuple(params)))
+
+            def fetchall(self):
+                return []
+
+            def fetchone(self):
+                return (0,)
+
+        class _FakePg:
+            @contextmanager
+            def _tx(self):
+                yield _FakeCur()
+
+        mgr = ExpenseManager(_FakePg())
+        mgr.list_expenses(
+            paid_by="przemek,marta",
+            beneficiary="dom,romek",
+            category="spożywcze,zdrowie",
+            source="receipt,eparagon_lidl",
+            include_vaults=True,
+        )
+        sql, params = captured[-1]
+        self.assertIn("LOWER(paid_by) = ANY(%s)", sql)
+        self.assertIn("LOWER(beneficiary) = ANY(%s)", sql)
+        self.assertIn("LOWER(category) = ANY(%s)", sql)
+        self.assertIn("LOWER(source) = ANY(%s)", sql)
+        self.assertIn(["przemek", "marta"], params)
+        self.assertIn(["dom", "romek"], params)
+        self.assertIn(["spożywcze", "zdrowie"], params)
+        self.assertIn(["receipt", "eparagon_lidl"], params)
+
+        # Passing "all" / "Wszyscy" omits payer & beneficiary clauses completely
+        captured.clear()
+        mgr.list_expenses(paid_by="all", beneficiary="all", category="all", source="all", include_vaults=True)
+        sql_all, _ = captured[-1]
+        self.assertNotIn("paid_by", sql_all.split("FROM expenses")[1])
+        self.assertNotIn("beneficiary", sql_all.split("FROM expenses")[1])
+
 
 if __name__ == "__main__":
     unittest.main()

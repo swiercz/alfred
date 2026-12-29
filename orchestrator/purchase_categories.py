@@ -719,8 +719,15 @@ def build_receipt_items_analytics(
     merchant_filter: str = "",
 ) -> dict[str, Any]:
     """Aggregate line-item spend across receipts into food & non-food product categories."""
-    gf = (group_filter or "all").strip().lower()
-    mf = (merchant_filter or "").strip().lower()
+    gf_tokens = [
+        t for t in ((x.strip().lower() for x in (group_filter or "").split(",")))
+        if t in ("food", "non_food")
+    ]
+    gf_set = set(gf_tokens) if len(set(gf_tokens)) == 1 else set()
+    mf_tokens = [
+        t for t in ((x.strip().lower() for x in (merchant_filter or "").split(",")))
+        if t and t != "all"
+    ]
 
     merchants_seen: dict[str, dict[str, Any]] = {}
     cat_buckets: dict[str, dict[str, Any]] = {}
@@ -762,7 +769,7 @@ def build_receipt_items_analytics(
 
         if not has_items:
             continue
-        if mf and mf != "all" and mf not in merch.lower():
+        if mf_tokens and not any(tok in merch.lower() for tok in mf_tokens):
             continue
 
         matched_any_in_receipt = False
@@ -787,7 +794,7 @@ def build_receipt_items_analytics(
                 if cid == "kaucje_opakowania":
                     packaging_pln = round(packaging_pln + amt, 2)
 
-            if gf in ("food", "non_food") and meta["group"] != gf:
+            if gf_set and meta["group"] not in gf_set:
                 continue
 
             matched_any_in_receipt = True

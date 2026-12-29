@@ -680,8 +680,9 @@
       const stFilter = $("#admin-jobs-hist-filter")?.value || "all";
       const mFilter = $("#admin-jobs-hist-model")?.value || "all";
       const rows = recentAll.filter((r) => {
-        if (stFilter !== "all" && String(r.status || "done") !== stFilter) return false;
-        if (mFilter !== "all" && String(r.model_key || "cpu") !== mFilter) return false;
+        const mf = window.AlfredListKit?.matchesMultiFilter;
+        if (stFilter !== "all" && (mf ? !mf(r.status || "done", stFilter) : String(r.status || "done") !== stFilter)) return false;
+        if (mFilter !== "all" && (mf ? !mf(r.model_key || "cpu", mFilter) : String(r.model_key || "cpu") !== mFilter)) return false;
         return true;
       });
       if (!rows.length) {
@@ -803,7 +804,6 @@
 
       ws.renderAdminJobsDashboard(data.active_jobs || {});
       window.AlfredExt?.renderJobsTray?.(data.active_jobs || {});
-      ws.loadDomainAgentsPanel?.().catch(() => {});
     } catch (err) {
       tbody.innerHTML = `<tr><td colspan="6" class="alert alert-err">${esc(err.message)}</td></tr>`;
     }
@@ -821,10 +821,16 @@
     const kF = $("#agent-prop-filter-kind")?.value || "";
     const scF = $("#agent-prop-filter-scope")?.value || "";
     const filtered = all.filter((p) => {
-      if (agF && String(p.agent_name || "") !== agF) return false;
-      if (kF && String(p.kind || "") !== kF) return false;
-      if (scF === "HOUSEHOLD" && String(p.scope || "HOUSEHOLD") !== "HOUSEHOLD") return false;
-      if (scF === "PRIVATE" && !String(p.scope || "").startsWith("PRIVATE:")) return false;
+      const mf = window.AlfredListKit?.matchesMultiFilter;
+      if (agF && (mf ? !mf(p.agent_name || "", agF) : String(p.agent_name || "") !== agF)) return false;
+      if (kF && (mf ? !mf(p.kind || "", kF) : String(p.kind || "") !== kF)) return false;
+      if (scF) {
+        const sc = String(p.scope || "HOUSEHOLD");
+        const okSc = mf
+          ? mf(sc, scF, { test: (val, tok) => (tok === "PRIVATE" ? val.startsWith("PRIVATE:") : val === tok) })
+          : (scF === "PRIVATE" ? sc.startsWith("PRIVATE:") : sc === scF);
+        if (!okSc) return false;
+      }
       return true;
     });
     if ($("#agent-proposals-count")) {
@@ -985,7 +991,8 @@
         agSel.innerHTML =
           '<option value="">🤖 Wszyscy agenci</option>' +
           agNames.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
-        if (prevAg && agNames.includes(prevAg)) agSel.value = prevAg;
+        if (window.AlfredListKit?.restoreSelectValue) window.AlfredListKit.restoreSelectValue(agSel, prevAg, "");
+        else if (prevAg && agNames.includes(prevAg)) agSel.value = prevAg;
       }
       const kindSel = $("#agent-prop-filter-kind");
       if (kindSel) {
@@ -994,7 +1001,8 @@
         kindSel.innerHTML =
           '<option value="">🏷️ Wszystkie typy</option>' +
           kinds.map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join("");
-        if (prevK && kinds.includes(prevK)) kindSel.value = prevK;
+        if (window.AlfredListKit?.restoreSelectValue) window.AlfredListKit.restoreSelectValue(kindSel, prevK, "");
+        else if (prevK && kinds.includes(prevK)) kindSel.value = prevK;
       }
       ws.renderAgentProposalsList();
 
@@ -1919,7 +1927,8 @@
       filtCalSel.innerHTML =
         '<option value="">🌐 Wszystkie kalendarze</option>' +
         cals.map((c) => `<option value="${c.calendar_id}">${esc(c.name)} (${esc(c.source_type)})</option>`).join("");
-      if (prevF && cals.some((c) => String(c.calendar_id) === String(prevF))) filtCalSel.value = prevF;
+      if (window.AlfredListKit?.restoreSelectValue) window.AlfredListKit.restoreSelectValue(filtCalSel, prevF, "");
+      else if (prevF && cals.some((c) => String(c.calendar_id) === String(prevF))) filtCalSel.value = prevF;
     }
 
     // Default start datetime-local in event creation form (+1h rounded)
@@ -2004,30 +2013,28 @@
         : (ev.relative_label ? `<span class="pill pill-blue cal-day-pill">${esc(ev.relative_label)}</span>` : "");
 
     const evs = _calEventsLastRows.filter((ev) => {
+      const mf = window.AlfredListKit?.matchesMultiFilter;
       if (personF) {
         const list = Array.isArray(ev.concerns) ? ev.concerns.map((x) => String(x).toLowerCase()) : [];
-        if (personF === "household") {
-          if (list.length && !list.includes("household") && list.length < 2) return false;
-        } else if (!list.includes(personF)) {
-          return false;
-        }
+        const testP = (arr, tok) => {
+          const tl = tok.toLowerCase();
+          if (tl === "household") return !arr.length || arr.includes("household") || arr.length >= 2;
+          return arr.includes(tl);
+        };
+        if (mf ? !mf(list, personF, { test: testP }) : !testP(list, personF)) return false;
       }
       if (bucketF) {
         const t = descTiming(ev);
-        if (bucketF === "today" && t.day_bucket !== "today") return false;
-        if (bucketF === "tomorrow" && t.day_bucket !== "tomorrow") return false;
-        if (bucketF === "this_week") {
-          const inWk0 = t.week_diff !== null ? t.week_diff === 0 : ["today", "tomorrow", "this_week"].includes(t.day_bucket);
-          if (!inWk0) return false;
-        }
-        if (bucketF === "next_week") {
-          const inWk1 = t.day_bucket === "next_week" || t.week_diff === 1;
-          if (!inWk1) return false;
-        }
-        if (bucketF === "later") {
-          const isLater = t.day_bucket === "in_2_weeks" || t.day_bucket === "later" || (t.week_diff !== null && t.week_diff >= 2);
-          if (!isLater) return false;
-        }
+        const testB = (timing, tok) => {
+          const tl = tok.toLowerCase();
+          if (tl === "today") return timing.day_bucket === "today";
+          if (tl === "tomorrow") return timing.day_bucket === "tomorrow";
+          if (tl === "this_week") return timing.week_diff !== null ? timing.week_diff === 0 : ["today", "tomorrow", "this_week"].includes(timing.day_bucket);
+          if (tl === "next_week") return timing.day_bucket === "next_week" || timing.week_diff === 1;
+          if (tl === "later") return timing.day_bucket === "in_2_weeks" || timing.day_bucket === "later" || (timing.week_diff !== null && timing.week_diff >= 2);
+          return true;
+        };
+        if (mf ? !mf(t, bucketF, { test: testB }) : !testB(t, bucketF)) return false;
       }
       return true;
     });
