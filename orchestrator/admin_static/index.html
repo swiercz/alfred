@@ -2895,62 +2895,115 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
           </div>
 
-          <div id="sentiment-filters-wrap">
-          <!-- Primary Category Filter Pills + Granularity Toggle -->
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px" class="mt-8">
-            <div id="sent-cat-pills" class="quick-prompts">
-              <button type="button" class="chip btn-primary" data-sent-cat="all">🌐 Wszystkie źródła</button>
-              <button type="button" class="chip" data-sent-cat="residents_dm">💑 Czaty 1:1 domowników</button>
-              <button type="button" class="chip" data-sent-cat="home_voice">🏠 Wypowiedzi w domu (L1)</button>
-              <button type="button" class="chip" data-sent-cat="group_chats">👥 Czaty grupowe</button>
-              <button type="button" class="chip hidden" id="sent-cat-other-dm" data-sent-cat="other_dm">👤 Pozostałe czaty 1:1</button>
+          <div id="sentiment-filters-wrap" class="sent-filter-dock mt-12">
+            <!-- Tier 1: Source Scope Segmented Bar + Aggregation Mode Switch -->
+            <div class="sent-dock-top">
+              <div class="sent-dock-block sent-dock-sources">
+                <div class="sent-micro-lbl">1. Zakres źródeł <span class="sent-instant-tag">natychmiastowy</span></div>
+                <div id="sent-cat-pills" class="sent-seg-group" role="group" aria-label="Zakres źródeł analizy sentymentu">
+                  <button type="button" class="sent-seg-btn is-active" data-sent-cat="all" aria-pressed="true"><span class="sent-seg-lbl">🌐 Wszystkie</span><span class="sent-seg-cnt hidden" data-sent-cat-cnt="all"></span></button>
+                  <button type="button" class="sent-seg-btn" data-sent-cat="residents_dm" aria-pressed="false"><span class="sent-seg-lbl">💑 1:1 domowników</span><span class="sent-seg-cnt hidden" data-sent-cat-cnt="residents_dm"></span></button>
+                  <button type="button" class="sent-seg-btn" data-sent-cat="home_voice" aria-pressed="false"><span class="sent-seg-lbl">🏠 Dom (L1)</span><span class="sent-seg-cnt hidden" data-sent-cat-cnt="home_voice"></span></button>
+                  <button type="button" class="sent-seg-btn" data-sent-cat="group_chats" aria-pressed="false"><span class="sent-seg-lbl">👥 Grupy</span><span class="sent-seg-cnt hidden" data-sent-cat-cnt="group_chats"></span></button>
+                  <button type="button" class="sent-seg-btn hidden" id="sent-cat-other-dm" data-sent-cat="other_dm" aria-pressed="false"><span class="sent-seg-lbl">👤 Pozostałe 1:1</span><span class="sent-seg-cnt hidden" data-sent-cat-cnt="other_dm"></span></button>
+                </div>
+              </div>
+              <div class="sent-dock-block sent-dock-mode">
+                <div class="sent-micro-lbl">Poziom analizy</div>
+                <div id="sent-view-pills" class="sent-mode-switch" role="group" aria-label="Poziom agregacji analizy" title="Przełącz między analizą całych wątków rozmów a pojedynczymi wypowiedziami">
+                  <button type="button" class="sent-mode-btn is-active" data-sent-view="threads" aria-pressed="true">🧵 Wątki</button>
+                  <button type="button" class="sent-mode-btn" data-sent-view="messages" aria-pressed="false">💬 Wiadomości</button>
+                </div>
+              </div>
             </div>
-            <div id="sent-view-pills" class="quick-prompts" title="Przełącz między analizą całych wątków rozmów a pojedynczymi wypowiedziami (z kontekstem wątku)">
-              <button type="button" class="chip btn-primary" data-sent-view="threads">🧵 Wątki rozmów (kontekst)</button>
-              <button type="button" class="chip" data-sent-view="messages">💬 Wiadomości (z korektą)</button>
-            </div>
-          </div>
 
-          <!-- Granular Async Filters (Row 1: Time Range, Channel, Chat, Person, Sentiment) -->
-          <div class="filter-bar mt-8" style="flex-wrap:wrap;gap:8px;align-items:center">
-            <select id="sent-days" class="select-sm" title="Szybki zakres czasowy (wg oryginalnej daty rozmowy)">
-              <option value="1">Ostatnie 24 h</option>
-              <option value="7">Ostatnie 7 dni</option>
-              <option value="30">Ostatnie 30 dni</option>
-              <option value="90" selected>Ostatnie 90 dni</option>
-              <option value="365">Ostatni rok (365 dni)</option>
-              <option value="0">Cała dostępna historia</option>
-            </select>
-            <label class="sent-date-lbl" title="Początek własnego zakresu dat (nadpisuje szybki preset)">
-              <span>Od:</span>
-              <input type="date" id="sent-date-from" class="select-sm" />
-            </label>
-            <label class="sent-date-lbl" title="Koniec własnego zakresu dat (włącznie)">
-              <span>Do:</span>
-              <input type="date" id="sent-date-to" class="select-sm" />
-            </label>
-            <select id="sent-platform" class="select-sm" title="Filtruj po kanale komunikacji">
-              <option value="">🌐 Wszystkie kanały</option>
-              <option value="voice">🏠 Mikrofony w domu (L1)</option>
-              <option value="whatsapp">💚 WhatsApp</option>
-              <option value="messenger">💙 Messenger</option>
-              <option value="signal">💬 Signal</option>
-            </select>
-            <select id="sent-chat" class="select-sm" style="max-width:240px" title="Wybierz konkretny czat lub strefę domu">
-              <option value="">💬 Wszystkie czaty / strefy…</option>
-            </select>
-            <select id="sent-speaker" class="select-sm" style="max-width:210px" title="Filtruj po osobie / mówcy / nadawcy">
-              <option value="">👤 Wszystkie osoby…</option>
-            </select>
-            <select id="sent-label" class="select-sm" title="Filtruj po przypisanym sentymencie">
-              <option value="">🎭 Wszystkie sentymenty</option>
-              <option value="positive">😊 Pozytywne</option>
-              <option value="neutral">⚖️ Neutralne</option>
-              <option value="negative">⚡ Napięte / negatywne</option>
-            </select>
-            <button type="button" id="btn-sent-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
-          </div>
-          <div id="sent-date-presets" class="mt-4"></div>
+            <!-- Tier 2: Single Unified Time Period Bar (No duplicate conflicting selectors) -->
+            <div class="sent-period-row">
+              <div class="sent-dock-block sent-period-block">
+                <div class="sent-micro-lbl">2. Okres czasu <span class="sent-instant-tag">natychmiastowy</span></div>
+                <div class="sent-period-controls">
+                  <div id="sent-period-pills" class="sent-seg-group sent-seg-compact" role="group" aria-label="Zakres czasu analizy">
+                    <button type="button" class="sent-seg-btn" data-sent-period="1" aria-pressed="false">24 h</button>
+                    <button type="button" class="sent-seg-btn" data-sent-period="7" aria-pressed="false">7 dni</button>
+                    <button type="button" class="sent-seg-btn" data-sent-period="30" aria-pressed="false">30 dni</button>
+                    <button type="button" class="sent-seg-btn is-active" data-sent-period="90" aria-pressed="true">90 dni</button>
+                    <button type="button" class="sent-seg-btn" data-sent-period="365" aria-pressed="false">Rok</button>
+                    <button type="button" class="sent-seg-btn" data-sent-period="0" aria-pressed="false">Cała historia</button>
+                    <button type="button" class="sent-seg-btn" data-sent-period="custom" id="btn-sent-period-custom" aria-pressed="false">📅 Własny zakres</button>
+                  </div>
+                  <select id="sent-days" class="hidden" aria-hidden="true" tabindex="-1">
+                    <option value="1">Ostatnie 24 h</option>
+                    <option value="7">Ostatnie 7 dni</option>
+                    <option value="30">Ostatnie 30 dni</option>
+                    <option value="90" selected>Ostatnie 90 dni</option>
+                    <option value="365">Ostatni rok (365 dni)</option>
+                    <option value="0">Cała dostępna historia</option>
+                  </select>
+                  <div id="sent-custom-dates-wrap" class="sent-custom-dates hidden">
+                    <label class="sent-date-lbl" title="Początek własnego zakresu dat (włącznie)">
+                      <span>Od:</span>
+                      <input type="date" id="sent-date-from" class="select-sm" />
+                    </label>
+                    <span class="muted-note">–</span>
+                    <label class="sent-date-lbl" title="Koniec własnego zakresu dat (włącznie)">
+                      <span>Do:</span>
+                      <input type="date" id="sent-date-to" class="select-sm" />
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tier 3: Structured Labeled Filters (Commit via Zastosuj / Szukaj) -->
+            <div class="sent-filter-grid">
+              <div class="sent-filter-field" data-sent-field="platform">
+                <label class="sent-field-lbl" for="sent-platform">Kanał</label>
+                <select id="sent-platform" class="select-sm" title="Filtruj po kanale komunikacji">
+                  <option value="">🌐 Wszystkie kanały</option>
+                  <option value="voice">🏠 Mikrofony w domu (L1)</option>
+                  <option value="whatsapp">💚 WhatsApp</option>
+                  <option value="messenger">💙 Messenger</option>
+                  <option value="signal">💬 Signal</option>
+                </select>
+              </div>
+              <div class="sent-filter-field" data-sent-field="chat">
+                <label class="sent-field-lbl" for="sent-chat">Czat / strefa</label>
+                <select id="sent-chat" class="select-sm" title="Wybierz konkretny czat lub strefę domu">
+                  <option value="">💬 Wszystkie czaty / strefy…</option>
+                </select>
+              </div>
+              <div class="sent-filter-field" data-sent-field="speaker">
+                <label class="sent-field-lbl" for="sent-speaker">Osoba / mówca</label>
+                <select id="sent-speaker" class="select-sm" title="Filtruj po osobie / mówcy / nadawcy">
+                  <option value="">👤 Wszystkie osoby…</option>
+                </select>
+              </div>
+              <div class="sent-filter-field" data-sent-field="label">
+                <label class="sent-field-lbl" for="sent-label">Sentyment</label>
+                <select id="sent-label" class="select-sm" title="Filtruj po przypisanym sentymencie">
+                  <option value="">🎭 Wszystkie sentymenty</option>
+                  <option value="positive">😊 Pozytywne</option>
+                  <option value="neutral">⚖️ Neutralne</option>
+                  <option value="negative">⚡ Napięte / negatywne</option>
+                </select>
+              </div>
+              <div class="sent-filter-actions">
+                <button type="button" id="btn-sent-search" class="btn btn-primary btn-sm">🔎 Zastosuj filtry</button>
+              </div>
+            </div>
+
+            <!-- Tier 4: Always-Visible Live Scope Readout + Interactive Removable Chips -->
+            <div id="sent-scope-bar" class="sent-scope-bar" role="status" aria-live="polite">
+              <div class="sent-scope-left">
+                <span class="sent-scope-dot" aria-hidden="true"></span>
+                <span id="sent-scope-summary" class="sent-scope-summary">Pokazuję: <strong>Wszystkie źródła</strong> • <strong>Ostatnie 90 dni</strong></span>
+                <div id="sent-active-filters" class="sent-active-chips hidden"></div>
+              </div>
+              <div class="sent-scope-right">
+                <span id="sent-pending-pill" class="pill pill-warn hidden" title="Zmieniono filtry powyżej — kliknij „Zastosuj filtry”, aby przeliczyć widok">● Niezastosowane zmiany</span>
+                <button type="button" id="btn-sent-reset-filters" class="btn btn-ghost btn-xs sent-reset-btn hidden" title="Przywróć domyślny widok (Wszystkie źródła, 90 dni)">✖ Wyczyść filtry</button>
+              </div>
+            </div>
           </div>
           <div class="subtab-bar mt-12" data-subtab-group="sentiment">
             <button type="button" class="subtab-btn active" data-subtab="dashboard">📊 Podsumowanie i Trendy</button>
@@ -2964,7 +3017,10 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         <div class="card sent-narrative-card">
           <div class="card-header">
             <div>
-              <h2>📝 Zbiorczy opisowy wynik analizy sentymentu</h2>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <h2>📝 Zbiorczy opisowy wynik analizy sentymentu</h2>
+                <span id="sent-narrative-scope-pill" class="pill pill-blue" style="font-size:11px">Wszystkie źródła • 90 dni</span>
+              </div>
               <div id="sent-narrative-meta" class="muted-note mt-4">Opis automatyczny dla aktywnych filtrów — kliknij przycisk obok, aby wygenerować głębszą syntezę lokalną na Gemmie-4-12B.</div>
             </div>
             <div class="btn-row">
@@ -3021,8 +3077,11 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         <div class="grid-2">
           <div class="card">
             <div class="card-header">
-              <h2>👥 Sentyment wg osób / mówców</h2>
-              <span class="muted-note">Kliknij osobę, aby przefiltrować</span>
+              <div>
+                <h2>👥 Sentyment wg osób / mówców</h2>
+                <div class="muted-note mt-4" style="font-size:11.5px">Kliknij wiersz, aby zawęzić (lub odznaczyć) osobę w całej analizie</div>
+              </div>
+              <div id="sent-speakers-filter-badge" class="btn-row"></div>
             </div>
             <div class="table-wrap mt-8" style="max-height:340px;overflow-y:auto">
               <table class="data-table">
@@ -3036,8 +3095,11 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
           <div class="card">
             <div class="card-header">
-              <h2>💬 Sentyment wg czatów i stref domu</h2>
-              <span class="muted-note">Kliknij czat/strefę, aby przefiltrować</span>
+              <div>
+                <h2>💬 Sentyment wg czatów i stref domu</h2>
+                <div class="muted-note mt-4" style="font-size:11.5px">Kliknij wiersz, aby zawęzić (lub odznaczyć) czat / strefę w całej analizie</div>
+              </div>
+              <div id="sent-chats-filter-badge" class="btn-row"></div>
             </div>
             <div class="table-wrap mt-8" style="max-height:340px;overflow-y:auto">
               <table class="data-table">
@@ -3053,38 +3115,51 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
         <div id="subpanel-sentiment-threads" class="subpanel">
           <div class="card">
-          <!-- Async Full-Text Search & Advanced Filters (Row 2: Live Search, Arc, Override State, Sort) -->
-          <div class="filter-bar mt-8" style="flex-wrap:wrap;gap:8px;align-items:center">
-            <div class="sent-search-input-wrap" style="flex:1;min-width:230px">
-              <input type="search" id="sent-q" placeholder="🔎 Szukaj asynchronicznie po treści rozmów, temacie, osobie, notatce…" autocomplete="off" />
+          <div class="sent-micro-lbl">Filtry szczegółowe listy wątków i wiadomości (łączą się z zakresem powyżej)</div>
+          <!-- Async Full-Text Search & Advanced Filters (Live Search, Arc, Override State, Sort) -->
+          <div class="sent-threads-filter-grid mt-6">
+            <div class="sent-filter-field sent-field-grow" data-sent-field="q">
+              <label class="sent-field-lbl" for="sent-q">Szukaj w treści</label>
+              <div class="sent-search-input-wrap">
+                <input type="search" id="sent-q" placeholder="🔎 Temat, słowo kluczowe, osoba, notatka…" autocomplete="off" />
+              </div>
             </div>
-            <select id="sent-arc" class="select-sm" title="Filtruj wątki po przebiegu emocji">
-              <option value="">🌊 Wszystkie przebiegi</option>
-              <option value="resolution_positive">📉→📈 Napięcie → uspokojenie</option>
-              <option value="escalation">📈→📉 Eskalacja napięcia</option>
-              <option value="sustained_positive">☀️ Stabilnie ciepłe</option>
-              <option value="sustained_negative">⛈️ Utrzymujące się napięcie</option>
-              <option value="mixed_dynamic">🌊 Zmienna dynamika</option>
-              <option value="steady_neutral">⚖️ Rzeczowe / organizacyjne</option>
-            </select>
-            <select id="sent-override-filter" class="select-sm" title="Filtruj wg sposobu oceny (ręczne korekty vs kontekst vs auto)">
-              <option value="">🏷️ Wszystkie oceny</option>
-              <option value="manual">✍️ Tylko ręcznie zmienione</option>
-              <option value="context_adjusted">🎯 Skorygowane kontekstem</option>
-              <option value="auto">🤖 Tylko automatyczne</option>
-            </select>
-            <select id="sent-sort" class="select-sm" title="Kolejność wyników">
-              <option value="date_desc" selected>🕒 Najnowsze</option>
-              <option value="date_asc">🕒 Najstarsze</option>
-              <option value="score_asc">⚡ Najbardziej napięte</option>
-              <option value="score_desc">😊 Najbardziej pozytywne</option>
-              <option value="msgs_desc">🧵 Najdłuższe wątki</option>
-            </select>
-            <button type="button" id="btn-sent-threads-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
-            <span id="sent-search-status" class="pill pill-muted">⚡ Gotowe</span>
-            <button type="button" id="btn-sent-reset-filters" class="btn btn-secondary btn-sm hidden" title="Wyczyść wszystkie aktywne filtry i wyszukiwanie">✖ Wyczyść filtry</button>
+            <div class="sent-filter-field" data-sent-field="arc">
+              <label class="sent-field-lbl" for="sent-arc">Przebieg emocji</label>
+              <select id="sent-arc" class="select-sm" title="Filtruj wątki po przebiegu emocji">
+                <option value="">🌊 Wszystkie przebiegi</option>
+                <option value="resolution_positive">📉→📈 Napięcie → uspokojenie</option>
+                <option value="escalation">📈→📉 Eskalacja napięcia</option>
+                <option value="sustained_positive">☀️ Stabilnie ciepłe</option>
+                <option value="sustained_negative">⛈️ Utrzymujące się napięcie</option>
+                <option value="mixed_dynamic">🌊 Zmienna dynamika</option>
+                <option value="steady_neutral">⚖️ Rzeczowe / organizacyjne</option>
+              </select>
+            </div>
+            <div class="sent-filter-field" data-sent-field="override">
+              <label class="sent-field-lbl" for="sent-override-filter">Źródło oceny</label>
+              <select id="sent-override-filter" class="select-sm" title="Filtruj wg sposobu oceny (ręczne korekty vs kontekst vs auto)">
+                <option value="">🏷️ Wszystkie oceny</option>
+                <option value="manual">✍️ Tylko ręcznie zmienione</option>
+                <option value="context_adjusted">🎯 Skorygowane kontekstem</option>
+                <option value="auto">🤖 Tylko automatyczne</option>
+              </select>
+            </div>
+            <div class="sent-filter-field" data-sent-field="sort">
+              <label class="sent-field-lbl" for="sent-sort">Sortowanie</label>
+              <select id="sent-sort" class="select-sm" title="Kolejność wyników">
+                <option value="date_desc" selected>🕒 Najnowsze</option>
+                <option value="date_asc">🕒 Najstarsze</option>
+                <option value="score_asc">⚡ Najbardziej napięte</option>
+                <option value="score_desc">😊 Najbardziej pozytywne</option>
+                <option value="msgs_desc">🧵 Najdłuższe wątki</option>
+              </select>
+            </div>
+            <div class="sent-filter-actions">
+              <button type="button" id="btn-sent-threads-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
+              <span id="sent-search-status" class="pill pill-muted">⚡ Gotowe</span>
+            </div>
           </div>
-          <div id="sent-active-filters" class="dbg-pills mt-4 hidden"></div>
           </div>
         <!-- Drilldown Table: Scored Conversation Threads (Primary) & Contextual Messages -->
         <div class="card">

@@ -464,7 +464,10 @@
 
       // 8. Dynamic UI labels (residents DM, solo preset chip, calendar descriptions)
       const dmChip = document.querySelector('[data-sent-cat="residents_dm"]');
-      if (dmChip) dmChip.textContent = `💑 Czaty 1:1 domowników (${_hh.adults_label_pair})`;
+      if (dmChip) {
+        const dmLbl = dmChip.querySelector(".sent-seg-lbl") || dmChip;
+        dmLbl.textContent = `💑 1:1 domowników (${_hh.adults_label_pair})`;
+      }
       const dmOpt = document.querySelector('#sent-bf-category option[value="residents_dm"]');
       if (dmOpt) dmOpt.textContent = `💑 Czaty 1:1 domowników (${_hh.adults_label_pair})`;
 

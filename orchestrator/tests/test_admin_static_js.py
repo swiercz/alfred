@@ -504,6 +504,51 @@ class TestAdminStaticJs(unittest.TestCase):
         self.assertIn("fmtDateOnly(dateIso)", led_src)
         self.assertIn("fmtDateOnly(p.last_purchased_at)", led_src)
 
+    def test_sentiment_filter_dock_unified_scope_bar_and_removable_chips(self) -> None:
+        html_src = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        app_src = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+        css_src = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+        lk_src = (STATIC_DIR / "list_kit.js").read_text(encoding="utf-8")
+
+        # Always-visible shared scope bar, unified period pills (no duplicate sent-date-presets), labeled fields
+        for dom_id in (
+            "sent-period-pills",
+            "sent-custom-dates-wrap",
+            "sent-scope-bar",
+            "sent-scope-summary",
+            "sent-active-filters",
+            "sent-pending-pill",
+            "btn-sent-reset-filters",
+            "sent-narrative-scope-pill",
+            "sent-speakers-filter-badge",
+            "sent-chats-filter-badge",
+        ):
+            self.assertIn(f'id="{dom_id}"', html_src, f"Missing sentiment filter dock element #{dom_id}")
+        self.assertNotIn('id="sent-date-presets"', html_src)
+        self.assertNotIn('container: "sent-date-presets"', lk_src)
+
+        # Shared #sent-scope-bar & #sent-active-filters must live inside #sentiment-filters-wrap (visible on Dashboard too)
+        wrap_pos = html_src.index('id="sentiment-filters-wrap"')
+        scope_pos = html_src.index('id="sent-scope-bar"')
+        dash_pos = html_src.index('id="subpanel-sentiment-dashboard"')
+        self.assertLess(wrap_pos, scope_pos)
+        self.assertLess(scope_pos, dash_pos)
+
+        # Human-readable Polish labels, 1-click chip clearing, row active highlights & synced multi-filters
+        for sym in (
+            "SENT_CAT_LABELS",
+            "function syncSentimentPeriodUI()",
+            "function clearSingleSentimentFilter(",
+            "data-sent-clear-filter",
+            "sent-row-active",
+            'syncMultiFilter("#sent-speaker")',
+            'syncMultiFilter("#sent-chat")',
+        ):
+            self.assertIn(sym, app_src)
+
+        for sel in (".sent-filter-dock", ".sent-seg-group", ".sent-mode-switch", ".sent-scope-bar", ".sent-active-chip", "tr.sent-row-active"):
+            self.assertIn(sel, css_src)
+
 
 if __name__ == "__main__":
     unittest.main()

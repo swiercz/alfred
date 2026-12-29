@@ -123,6 +123,8 @@ let backfillPollTimer = null;
 let sentimentPollTimer = null;
 let sentimentActiveCat = "all";
 let sentimentActiveView = "threads";
+let sentimentCustomDatesOpen = false;
+let sentimentCatCountsCache = { key: "", map: {} };
 let sentimentHeaderSortOverride = "";
 let sentimentLastOverview = null;
 let sentimentBackfillTargetsCache = [];
@@ -9953,39 +9955,280 @@ function highlightSearchTextHtml(text, query) {
   return baseHtml.replace(/(<[^>]+>)|([^<]+)/g, (m, tag, txt) => (tag ? tag : txt.replace(re, '<mark class="sent-hl">$1</mark>')));
 }
 
-function updateSentimentActiveFilterChips(params) {
+const SENT_CAT_LABELS = {
+  all: "🌐 Wszystkie źródła",
+  residents_dm: "💑 Czaty 1:1 domowników",
+  home_voice: "🏠 Wypowiedzi w domu (L1)",
+  group_chats: "👥 Czaty grupowe",
+  other_dm: "👤 Pozostałe czaty 1:1",
+};
+const SENT_PLAT_LABELS = {
+  voice: "🏠 Mikrofony (L1)",
+  whatsapp: "💚 WhatsApp",
+  messenger: "💙 Messenger",
+  signal: "💬 Signal",
+};
+const SENT_LABEL_LABELS = {
+  positive: "😊 Pozytywne",
+  neutral: "⚖️ Neutralne",
+  negative: "⚡ Napięte / negatywne",
+};
+const SENT_ARC_LABELS = {
+  resolution_positive: "📉→📈 Napięcie → uspokojenie",
+  escalation: "📈→📉 Eskalacja napięcia",
+  sustained_positive: "☀️ Stabilnie ciepłe",
+  sustained_negative: "⛈️ Utrzymujące się napięcie",
+  mixed_dynamic: "🌊 Zmienna dynamika",
+  steady_neutral: "⚖️ Rzeczowe / organizacyjne",
+};
+const SENT_OVERRIDE_LABELS = {
+  manual: "✍️ Ręcznie zmienione",
+  context_adjusted: "🎯 Skorygowane kontekstem",
+  auto: "🤖 Automatyczne",
+};
+const SENT_SORT_LABELS = {
+  date_desc: "Najnowsze",
+  date_asc: "Najstarsze",
+  score_asc: "Najbardziej napięte",
+  score_desc: "Najbardziej pozytywne",
+  msgs_desc: "Najdłuższe wątki",
+};
+const SENT_DAYS_LABELS = {
+  1: "Ostatnie 24 h",
+  7: "Ostatnie 7 dni",
+  30: "Ostatnie 30 dni",
+  90: "Ostatnie 90 dni",
+  365: "Ostatni rok (365 dni)",
+  0: "Cała historia",
+};
+
+function _sentCatDisplayLabel(catKey) {
+  if (catKey === "residents_dm") {
+    const dmLbl = document.querySelector('[data-sent-cat="residents_dm"] .sent-seg-lbl')?.textContent?.trim();
+    if (dmLbl) return dmLbl;
+  }
+  return SENT_CAT_LABELS[catKey] || catKey || "🌐 Wszystkie źródła";
+}
+
+function _sentPeriodDisplayLabel(params) {
+  if (params.date_from || params.date_to) {
+    const df = params.date_from ? fmtDateOnly(params.date_from) : "…";
+    const dt = params.date_to ? fmtDateOnly(params.date_to) : "dziś";
+    return `📅 ${df} – ${dt}`;
+  }
+  return SENT_DAYS_LABELS[Number(params.days ?? 90)] || `Ostatnie ${params.days} dni`;
+}
+
+function syncSentimentPeriodUI() {
+  const df = ($("#sent-date-from")?.value || "").trim();
+  const dt = ($("#sent-date-to")?.value || "").trim();
+  const hasCustom = Boolean(df || dt);
+  const daysVal = String($("#sent-days")?.value ?? "90");
+  const activeKey = hasCustom || sentimentCustomDatesOpen ? "custom" : daysVal;
+
+  $$("#sent-period-pills [data-sent-period]").forEach((btn) => {
+    const isAct = (btn.getAttribute("data-sent-period") || "") === activeKey;
+    btn.classList.toggle("is-active", isAct);
+    btn.setAttribute("aria-pressed", isAct ? "true" : "false");
+  });
+  const customWrap = $("#sent-custom-dates-wrap");
+  if (customWrap) {
+    customWrap.classList.toggle("hidden", !(hasCustom || sentimentCustomDatesOpen));
+  }
+}
+
+function clearSingleSentimentFilter(filterKey, tokenVal = "") {
+  const removeTokenFromSelect = (selId, tok) => {
+    const el = $(selId);
+    if (!el) return;
+    if (!tok) {
+      el.value = "";
+    } else if (window.AlfredListKit?.splitMultiFilter) {
+      const rest = window.AlfredListKit.splitMultiFilter(el.value).filter((x) => x !== tok);
+      if (window.AlfredListKit.restoreSelectValue) {
+        window.AlfredListKit.restoreSelectValue(el, rest.join(","), "");
+      } else {
+        el.value = rest.join(",");
+      }
+    } else {
+      el.value = "";
+    }
+    if (window.AlfredListKit?.syncMultiFilter) window.AlfredListKit.syncMultiFilter(selId);
+  };
+
+  if (filterKey === "category") {
+    sentimentActiveCat = "all";
+  } else if (filterKey === "dates") {
+    sentimentCustomDatesOpen = false;
+    if ($("#sent-date-from")) $("#sent-date-from").value = "";
+    if ($("#sent-date-to")) $("#sent-date-to").value = "";
+    if ($("#sent-days")) $("#sent-days").value = "90";
+    syncSentimentPeriodUI();
+  } else if (filterKey === "days") {
+    if ($("#sent-days")) $("#sent-days").value = "90";
+    syncSentimentPeriodUI();
+  } else if (filterKey === "platform") {
+    removeTokenFromSelect("#sent-platform", tokenVal);
+  } else if (filterKey === "chat") {
+    removeTokenFromSelect("#sent-chat", tokenVal);
+  } else if (filterKey === "speaker") {
+    removeTokenFromSelect("#sent-speaker", tokenVal);
+  } else if (filterKey === "label") {
+    removeTokenFromSelect("#sent-label", tokenVal);
+  } else if (filterKey === "arc") {
+    removeTokenFromSelect("#sent-arc", tokenVal);
+  } else if (filterKey === "override") {
+    removeTokenFromSelect("#sent-override-filter", tokenVal);
+  } else if (filterKey === "q") {
+    if ($("#sent-q")) $("#sent-q").value = "";
+  } else if (filterKey === "sort") {
+    if ($("#sent-sort")) $("#sent-sort").value = "date_desc";
+    sentimentHeaderSortOverride = "";
+    window.AlfredListKit?.getEnhanced?.("sent-items-tbody")?.sortHandle?.clearSort?.();
+  }
+}
+
+function updateSentimentActiveFilterChips(params, summaryOverride = null) {
   const wrap = $("#sent-active-filters");
   const resetBtn = $("#btn-sent-reset-filters");
-  const chips = [];
-  if (params.category && params.category !== "all") chips.push(`Kategoria: ${params.category}`);
-  if (params.date_from || params.date_to) chips.push(`Daty: ${params.date_from || "…"} → ${params.date_to || "…"}`);
-  if (params.platform) chips.push(`Kanał: ${params.platform}`);
-  if (params.chat_id) {
-    const toks = window.AlfredListKit?.splitMultiFilter ? window.AlfredListKit.splitMultiFilter(params.chat_id) : [params.chat_id];
-    const lbls = toks.map((v) => {
-      const opt = $(`#sent-chat option[value="${CSS.escape(v)}"]`);
-      return opt ? opt.textContent : v;
-    });
-    chips.push(`Czat: ${lbls.join(", ")}`);
-  }
-  if (params.speaker) {
-    const toks = window.AlfredListKit?.splitMultiFilter ? window.AlfredListKit.splitMultiFilter(params.speaker) : [params.speaker];
-    const lbls = toks.map((v) => {
-      const opt = $(`#sent-speaker option[value="${CSS.escape(v)}"]`);
-      return opt ? opt.textContent : v;
-    });
-    chips.push(`Osoba: ${lbls.join(", ")}`);
-  }
-  if (params.label) chips.push(`Sentyment: ${params.label}`);
-  if (params.arc) chips.push(`Przebieg: ${params.arc}`);
-  if (params.override_filter) chips.push(`Ocena: ${params.override_filter}`);
-  if (params.q) chips.push(`Fraza: „${params.q}”`);
-  if (params.sort && params.sort !== "date_desc") chips.push(`Sort: ${params.sort}`);
+  const scopeSummaryEl = $("#sent-scope-summary");
+  const narScopePill = $("#sent-narrative-scope-pill");
+  const spBadge = $("#sent-speakers-filter-badge");
+  const chBadge = $("#sent-chats-filter-badge");
 
-  if (resetBtn) resetBtn.classList.toggle("hidden", chips.length === 0);
+  syncSentimentPeriodUI();
+
+  // Toggle .is-active visual highlight on every individual filter field
+  const fieldActiveMap = {
+    platform: Boolean(params.platform),
+    chat: Boolean(params.chat_id),
+    speaker: Boolean(params.speaker),
+    label: Boolean(params.label),
+    arc: Boolean(params.arc),
+    override: Boolean(params.override_filter),
+    q: Boolean(params.q),
+    sort: Boolean(params.sort && params.sort !== "date_desc"),
+  };
+  Object.entries(fieldActiveMap).forEach(([fk, isOn]) => {
+    const fld = document.querySelector(`.sent-filter-field[data-sent-field="${fk}"]`);
+    if (fld) fld.classList.toggle("is-active", isOn);
+  });
+
+  const splitToks = (raw) => (window.AlfredListKit?.splitMultiFilter ? window.AlfredListKit.splitMultiFilter(raw) : (raw ? [raw] : []));
+  const chips = [];
+
+  if (params.category && params.category !== "all") {
+    chips.push({ key: "category", val: "", text: _sentCatDisplayLabel(params.category), subtab: "" });
+  }
+  if (params.date_from || params.date_to) {
+    chips.push({ key: "dates", val: "", text: _sentPeriodDisplayLabel(params), subtab: "" });
+  } else if (Number(params.days ?? 90) !== 90) {
+    chips.push({ key: "days", val: "", text: `📅 ${_sentPeriodDisplayLabel(params)}`, subtab: "" });
+  }
+  if (params.platform) {
+    for (const tok of splitToks(params.platform)) {
+      chips.push({ key: "platform", val: tok, text: `Kanał: ${SENT_PLAT_LABELS[tok] || tok}`, subtab: "" });
+    }
+  }
+  const chatLabels = [];
+  if (params.chat_id) {
+    for (const tok of splitToks(params.chat_id)) {
+      const opt = $(`#sent-chat option[value="${CSS.escape(tok)}"]`);
+      const lbl = opt ? opt.textContent.trim() : tok;
+      chatLabels.push({ tok, lbl });
+      chips.push({ key: "chat", val: tok, text: `Czat: ${lbl}`, subtab: "" });
+    }
+  }
+  const speakerLabels = [];
+  if (params.speaker) {
+    for (const tok of splitToks(params.speaker)) {
+      const opt = $(`#sent-speaker option[value="${CSS.escape(tok)}"]`);
+      const lbl = opt ? opt.textContent.replace(/\s*\(\d+\)\s*$/, "").trim() : tok;
+      speakerLabels.push({ tok, lbl });
+      chips.push({ key: "speaker", val: tok, text: `Osoba: ${lbl}`, subtab: "" });
+    }
+  }
+  if (params.label) {
+    for (const tok of splitToks(params.label)) {
+      chips.push({ key: "label", val: tok, text: `Sentyment: ${SENT_LABEL_LABELS[tok] || tok}`, subtab: "" });
+    }
+  }
+  if (params.arc) {
+    for (const tok of splitToks(params.arc)) {
+      chips.push({ key: "arc", val: tok, text: `Przebieg: ${SENT_ARC_LABELS[tok] || tok}`, subtab: "Wątki" });
+    }
+  }
+  if (params.override_filter) {
+    for (const tok of splitToks(params.override_filter)) {
+      chips.push({ key: "override", val: tok, text: `Ocena: ${SENT_OVERRIDE_LABELS[tok] || tok}`, subtab: "Wątki" });
+    }
+  }
+  if (params.q) {
+    chips.push({ key: "q", val: "", text: `🔍 „${params.q}”`, subtab: "Wątki" });
+  }
+  if (params.sort && params.sort !== "date_desc") {
+    chips.push({ key: "sort", val: "", text: `Sort: ${SENT_SORT_LABELS[params.sort] || params.sort}`, subtab: "Wątki" });
+  }
+
+  // Live human-readable Scope Summary (always visible on Dashboard & Threads!)
+  const sum = summaryOverride || sentimentLastOverview?.summary || null;
+  const catShort = _sentCatDisplayLabel(params.category || "all");
+  const periodShort = _sentPeriodDisplayLabel(params);
+  const modeShort = (params.view || "threads") === "threads" ? "Wątki" : "Wiadomości";
+  const countPart = sum
+    ? (params.view === "messages"
+        ? ` • <strong>${sum.total ?? 0}</strong> wiad. (${sum.threads_total ?? 0} wątków)`
+        : ` • <strong>${sum.threads_total ?? sum.total ?? 0}</strong> wątków (${sum.messages_total ?? 0} wiad.)`)
+    : "";
+
+  if (scopeSummaryEl) {
+    scopeSummaryEl.innerHTML =
+      `Pokazuję: <strong>${esc(catShort)}</strong> • <strong>${esc(periodShort)}</strong> • <span class="muted-note">${esc(modeShort)}</span>${countPart}`;
+  }
+  if (narScopePill) {
+    const narBits = [catShort, periodShort];
+    if (speakerLabels.length) narBits.push(`👤 ${speakerLabels.map((x) => x.lbl).join(", ")}`);
+    if (chatLabels.length) narBits.push(`💬 ${chatLabels.map((x) => x.lbl.replace(/^[^\w\p{L}]+/u, "")).join(", ")}`);
+    if (params.label) narBits.push(splitToks(params.label).map((t) => SENT_LABEL_LABELS[t] || t).join(", "));
+    narScopePill.textContent = narBits.join(" • ");
+  }
+
+  // Header active-filter badges on Breakdown cards ("Wg osób" & "Wg czatów")
+  if (spBadge) {
+    spBadge.innerHTML = speakerLabels.length
+      ? speakerLabels
+          .map(
+            (x) =>
+              `<button type="button" class="sent-active-chip" data-sent-clear-filter="speaker" data-sent-clear-val="${esc(x.tok)}" title="Kliknij, aby usunąć filtr osoby"><span>✓ ${esc(x.lbl)}</span><span class="sent-chip-x" aria-hidden="true">×</span></button>`
+          )
+          .join("")
+      : "";
+  }
+  if (chBadge) {
+    chBadge.innerHTML = chatLabels.length
+      ? chatLabels
+          .map(
+            (x) =>
+              `<button type="button" class="sent-active-chip" data-sent-clear-filter="chat" data-sent-clear-val="${esc(x.tok)}" title="Kliknij, aby usunąć filtr czatu"><span>✓ ${esc(x.lbl)}</span><span class="sent-chip-x" aria-hidden="true">×</span></button>`
+          )
+          .join("")
+      : "";
+  }
+
+  if (resetBtn) {
+    resetBtn.classList.toggle("hidden", chips.length === 0);
+    if (chips.length > 0) {
+      resetBtn.textContent = `✖ Wyczyść filtry (${chips.length})`;
+    }
+  }
   if (wrap) {
     if (chips.length) {
-      wrap.innerHTML = `<span class="muted-note" style="font-size:11.5px">Aktywne filtry:</span> ` + chips.map((c) => `<span class="pill pill-blue">${esc(c)}</span>`).join(" ");
+      wrap.innerHTML = chips
+        .map((c) => {
+          const tag = c.subtab ? `<span class="sent-chip-origin">${esc(c.subtab)}</span>` : "";
+          return `<button type="button" class="sent-active-chip" data-sent-clear-filter="${esc(c.key)}" data-sent-clear-val="${esc(c.val)}" title="Kliknij, aby usunąć ten filtr">${tag}<span>${esc(c.text)}</span><span class="sent-chip-x" aria-hidden="true">×</span></button>`;
+        })
+        .join("");
       wrap.classList.remove("hidden");
     } else {
       wrap.innerHTML = "";
@@ -10873,12 +11116,16 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
 
   const effectiveView = data.view || "threads";
 
-  // Highlight active category & view pills
+  // Highlight active category & view segmented buttons
   $$("#sent-cat-pills [data-sent-cat]").forEach((b) => {
-    b.classList.toggle("btn-primary", (b.getAttribute("data-sent-cat") || "all") === sentimentActiveCat);
+    const isAct = (b.getAttribute("data-sent-cat") || "all") === sentimentActiveCat;
+    b.classList.toggle("is-active", isAct);
+    b.setAttribute("aria-pressed", isAct ? "true" : "false");
   });
   $$("#sent-view-pills [data-sent-view]").forEach((b) => {
-    b.classList.toggle("btn-primary", (b.getAttribute("data-sent-view") || "threads") === sentimentActiveView);
+    const isAct = (b.getAttribute("data-sent-view") || "threads") === sentimentActiveView;
+    b.classList.toggle("is-active", isAct);
+    b.setAttribute("aria-pressed", isAct ? "true" : "false");
   });
 
   // Coverage & Analyzer pills
@@ -10913,7 +11160,12 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
   const chatSel = $("#sent-chat");
   if (chatSel) {
     const prevC = chatSel.value || "";
-    const chats = (meta.chats || []).filter((c) => sentimentActiveCat === "all" || c.category === sentimentActiveCat);
+    const activePlats = window.AlfredListKit?.splitMultiFilter ? window.AlfredListKit.splitMultiFilter(params.platform) : (params.platform ? [params.platform] : []);
+    const chats = (meta.chats || []).filter((c) => {
+      if (sentimentActiveCat !== "all" && c.category !== sentimentActiveCat) return false;
+      if (activePlats.length && !activePlats.includes(c.platform)) return false;
+      return true;
+    });
     const opts = [`<option value="">💬 Wszystkie czaty / strefy (${chats.length})…</option>`];
     for (const c of chats) {
       const icon = c.platform === "voice" ? "🏠" : (c.is_group ? "👥" : "👤");
@@ -10991,6 +11243,33 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
   ].filter(Boolean).join(" ");
   const catMap = {};
   for (const c of (data.by_category || [])) catMap[c.category] = c;
+  // Refresh category pill counts cleanly (invalidate cached sibling counts if time/filters changed)
+  const catCountScopeKey = `${params.view}|${params.days}|${params.date_from}|${params.date_to}|${params.platform}|${params.speaker}|${params.label}|${params.arc}|${params.override_filter}|${params.q}`;
+  if (sentimentActiveCat === "all") {
+    const nextMap = { all: Number(effectiveView === "messages" ? (s.total ?? 0) : (s.threads_total ?? s.total ?? 0)) };
+    for (const c of (data.by_category || [])) {
+      nextMap[c.category] = Number(c.total ?? 0);
+    }
+    sentimentCatCountsCache = { key: catCountScopeKey, map: nextMap };
+  } else {
+    if (sentimentCatCountsCache.key !== catCountScopeKey) {
+      sentimentCatCountsCache = { key: catCountScopeKey, map: {} };
+    }
+    sentimentCatCountsCache.map[sentimentActiveCat] = Number(
+      catMap[sentimentActiveCat]?.total ?? (effectiveView === "messages" ? (s.total ?? 0) : (s.threads_total ?? s.total ?? 0))
+    );
+  }
+  $$("#sent-cat-pills [data-sent-cat-cnt]").forEach((cntEl) => {
+    const ck = cntEl.getAttribute("data-sent-cat-cnt") || "";
+    const v = sentimentCatCountsCache.map[ck];
+    if (typeof v === "number" && Number.isFinite(v)) {
+      cntEl.textContent = String(v);
+      cntEl.classList.remove("hidden");
+    } else {
+      cntEl.classList.add("hidden");
+    }
+  });
+
   const catCompareHtml = [
     ["residents_dm", "💑 1:1 domowników"],
     ["home_voice", "🏠 W domu (L1)"],
@@ -10999,7 +11278,8 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
     const it = catMap[ck];
     const vTxt = it ? `${it.avg_score >= 0 ? "+" : ""}${Number(it.avg_score).toFixed(2)} (${it.total})` : "brak";
     const col = it ? sentScoreColor(it.avg_score) : "#64748b";
-    return `<button type="button" class="chip" style="padding:3px 8px;font-size:11.5px" data-sent-jump-cat="${ck}">${lbl}: <strong style="color:${col}">${vTxt}</strong></button>`;
+    const isAct = sentimentActiveCat === ck;
+    return `<button type="button" class="chip${isAct ? " is-active" : ""}" style="padding:3px 8px;font-size:11.5px" data-sent-jump-cat="${ck}" title="${isAct ? "Aktywny filtr — kliknij ponownie, aby pokazać wszystkie źródła" : "Kliknij, aby przefiltrować do tej kategorii"}">${isAct ? "✓ " : ""}${lbl}: <strong style="color:${col}">${vTxt}</strong></button>`;
   }).join(" ");
 
   const unitBadge = effectiveView === "threads"
@@ -11037,18 +11317,30 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
   // Daily SVG trend chart
   renderSentimentTrendSvg(data.timeline || []);
 
+  // Refresh active chips & scope summary now that dropdown options and live counts are populated
+  updateSentimentActiveFilterChips(getSentimentQueryParams(), s);
+
+  const activeSpeakerSet = new Set(
+    window.AlfredListKit?.splitMultiFilter ? window.AlfredListKit.splitMultiFilter(params.speaker) : (params.speaker ? [params.speaker] : [])
+  );
+  const activeChatSet = new Set(
+    window.AlfredListKit?.splitMultiFilter ? window.AlfredListKit.splitMultiFilter(params.chat_id) : (params.chat_id ? [params.chat_id] : [])
+  );
+
   // By Speaker table
   const spTbody = $("#sent-speakers-tbody");
   if (spTbody) {
     const sps = data.by_speaker || [];
     spTbody.innerHTML = sps.map((sp) => {
       const pVal = sp.speaker_id || sp.speaker_key;
+      const isSel = activeSpeakerSet.has(String(pVal));
       const pHtml = sp.speaker_id
         ? personLinkPillHtml(sp.speaker_id, { label: sp.speaker_name })
         : `<strong>${esc(sp.speaker_name)}</strong>`;
+      const selTag = isSel ? ' <span class="pill pill-blue sent-row-badge">✓ Aktywny filtr</span>' : "";
       const thPart = sp.threads_cnt != null ? `<strong>${sp.threads_cnt}</strong> w. / ` : "";
-      return `<tr class="sent-row-clickable" data-sent-pick-speaker="${esc(pVal)}" title="Kliknij, aby filtrować analizę dla tej osoby">
-        <td>${pHtml}</td>
+      return `<tr class="sent-row-clickable${isSel ? " sent-row-active" : ""}" data-sent-pick-speaker="${esc(pVal)}" title="${isSel ? "Aktywny filtr — kliknij ponownie, aby usunąć" : "Kliknij, aby filtrować analizę dla tej osoby"}">
+        <td>${pHtml}${selTag}</td>
         <td>${sentMeterHtml(sp.avg_score)}</td>
         <td class="muted-note">${thPart}<strong>${sp.total}</strong> (😊${sp.positive_cnt} / ⚖️${sp.neutral_cnt} / ⚡${sp.negative_cnt})</td>
       </tr>`;
@@ -11060,15 +11352,17 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
   if (chTbody) {
     const chs = data.by_chat || [];
     chTbody.innerHTML = chs.map((ch) => {
+      const isSel = activeChatSet.has(String(ch.chat_id));
       const thrBtn = ch.platform !== "voice"
         ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(ch.platform)}" data-chat-id="${esc(ch.chat_id)}" data-chat-name="${esc(ch.chat_name)}" title="Otwórz pełny wątek czatu">💬</button>`
         : "";
       const bfChatBtn = ` <button type="button" class="btn btn-secondary btn-xs" data-sent-bf-chat="${esc(ch.chat_id)}" data-sent-bf-plat="${esc(ch.platform)}" data-sent-bf-name="${esc(ch.chat_name)}" title="Przelicz backfill sentymentu dla tego czatu / strefy (zachowuje korekty ręczne)">🔁</button>`;
+      const selTag = isSel ? ' <span class="pill pill-blue sent-row-badge">✓ Aktywny filtr</span>' : "";
       const cntTxt = ch.threads_cnt != null && ch.messages_cnt != null
         ? `<strong>${ch.threads_cnt}</strong> w. / ${ch.messages_cnt} wiad. (😊${ch.positive_cnt} / ⚡${ch.negative_cnt})`
         : `<strong>${ch.total}</strong> (😊${ch.positive_cnt} / ⚡${ch.negative_cnt})`;
-      return `<tr class="sent-row-clickable" data-sent-pick-chat="${esc(ch.chat_id)}" title="Kliknij, aby filtrować analizę dla tego czatu / strefy">
-        <td><strong>${esc(ch.chat_name)}</strong>${thrBtn}${bfChatBtn}<div class="mt-4">${sentCatBadgeHtml(ch.category)} <span class="pill pill-muted">${esc(ch.platform)}</span></div></td>
+      return `<tr class="sent-row-clickable${isSel ? " sent-row-active" : ""}" data-sent-pick-chat="${esc(ch.chat_id)}" title="${isSel ? "Aktywny filtr — kliknij ponownie, aby usunąć" : "Kliknij, aby filtrować analizę dla tego czatu / strefy"}">
+        <td><strong>${esc(ch.chat_name)}</strong>${selTag}${thrBtn}${bfChatBtn}<div class="mt-4">${sentCatBadgeHtml(ch.category)} <span class="pill pill-muted">${esc(ch.platform)}</span></div></td>
         <td>${sentMeterHtml(ch.avg_score)}</td>
         <td class="muted-note">${cntTxt}</td>
       </tr>`;
@@ -13620,7 +13914,7 @@ document.addEventListener("DOMContentLoaded", () => {
     showToast("Zrestartowano orchestrator i audio-gateway");
   });
 
-  // Sentiment Analysis Tab (Explicit "Szukaj" for filters; quick category/view/date-preset pills apply immediately!)
+  // Sentiment Analysis Tab (Explicit "Zastosuj filtry" for dropdown/date edits; quick source/view/period pills apply immediately!)
   const sentSearchBar = _wireSearch({
     controls: [
       "#sent-days",
@@ -13638,6 +13932,9 @@ document.addEventListener("DOMContentLoaded", () => {
     buttons: ["#btn-sent-search", "#btn-sent-threads-search"],
     target: ["#sent-items-tbody", ".sent-narrative-card", "#sent-kpi-grid"],
     label: "⏳ Analizowanie sentymentu…",
+    onDirtyChange: (dirty) => {
+      $("#sent-pending-pill")?.classList.toggle("hidden", !dirty);
+    },
     onSearch: () => triggerSentimentFilterUpdate(),
   });
 
@@ -13679,8 +13976,23 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#sent-cat-pills")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-sent-cat]");
     if (!btn) return;
-    sentimentActiveCat = btn.getAttribute("data-sent-cat") || "all";
+    const nextCat = btn.getAttribute("data-sent-cat") || "all";
+    sentimentActiveCat = nextCat;
     if ($("#sent-chat")) $("#sent-chat").value = "";
+    // Prevent contradictory Category + Platform combinations (e.g. Dom L1 + WhatsApp)
+    const platEl = $("#sent-platform");
+    if (platEl && platEl.value) {
+      const pToks = window.AlfredListKit?.splitMultiFilter ? window.AlfredListKit.splitMultiFilter(platEl.value) : [platEl.value];
+      const hasVoice = pToks.includes("voice");
+      const hasMsg = pToks.some((t) => t !== "voice");
+      if (nextCat === "home_voice" && hasMsg) {
+        platEl.value = "";
+        if (window.AlfredListKit?.syncMultiFilter) window.AlfredListKit.syncMultiFilter("#sent-platform");
+      } else if ((nextCat === "residents_dm" || nextCat === "group_chats" || nextCat === "other_dm") && hasVoice && !hasMsg) {
+        platEl.value = "";
+        if (window.AlfredListKit?.syncMultiFilter) window.AlfredListKit.syncMultiFilter("#sent-platform");
+      }
+    }
     if (window.AlfredListKit?.syncMultiFilter) window.AlfredListKit.syncMultiFilter("#sent-chat");
     triggerSentimentFilterUpdate(btn);
   });
@@ -13690,12 +14002,52 @@ document.addEventListener("DOMContentLoaded", () => {
     sentimentActiveView = btn.getAttribute("data-sent-view") || "threads";
     triggerSentimentFilterUpdate(btn);
   });
-  $("#sent-days")?.addEventListener("change", () => {
+  $("#sent-period-pills")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-sent-period]");
+    if (!btn) return;
+    const val = btn.getAttribute("data-sent-period") || "90";
+    if (val === "custom") {
+      sentimentCustomDatesOpen = true;
+      syncSentimentPeriodUI();
+      const dfEl = $("#sent-date-from");
+      const dfVis = dfEl?.closest(".uni-date-wrap")?.querySelector(".uni-date-display");
+      (dfVis || dfEl)?.focus();
+      return;
+    }
+    sentimentCustomDatesOpen = false;
+    if ($("#sent-days")) $("#sent-days").value = val;
     if ($("#sent-date-from")) $("#sent-date-from").value = "";
     if ($("#sent-date-to")) $("#sent-date-to").value = "";
+    syncSentimentPeriodUI();
+    triggerSentimentFilterUpdate(btn);
+  });
+  ["#sent-date-from", "#sent-date-to"].forEach((sel) => {
+    $(sel)?.addEventListener("change", () => {
+      if (($(sel)?.value || "").trim()) sentimentCustomDatesOpen = true;
+      syncSentimentPeriodUI();
+    });
+  });
+  $("#sent-days")?.addEventListener("change", () => {
+    sentimentCustomDatesOpen = false;
+    if ($("#sent-date-from")) $("#sent-date-from").value = "";
+    if ($("#sent-date-to")) $("#sent-date-to").value = "";
+    syncSentimentPeriodUI();
+  });
+  // Interactive 1-click removal on any active filter chip (both in top Scope Bar & Breakdown card headers)
+  ["#sent-active-filters", "#sent-speakers-filter-badge", "#sent-chats-filter-badge"].forEach((sel) => {
+    $(sel)?.addEventListener("click", (e) => {
+      const chipBtn = e.target.closest("[data-sent-clear-filter]");
+      if (!chipBtn) return;
+      const fKey = chipBtn.getAttribute("data-sent-clear-filter") || "";
+      const fVal = chipBtn.getAttribute("data-sent-clear-val") || "";
+      if (!fKey) return;
+      clearSingleSentimentFilter(fKey, fVal);
+      triggerSentimentFilterUpdate();
+    });
   });
   $("#btn-sent-reset-filters")?.addEventListener("click", () => {
     sentimentActiveCat = "all";
+    sentimentCustomDatesOpen = false;
     if ($("#sent-days")) $("#sent-days").value = "90";
     ["#sent-date-from", "#sent-date-to", "#sent-platform", "#sent-chat", "#sent-speaker", "#sent-label", "#sent-arc", "#sent-override-filter", "#sent-q"].forEach((s) => {
       if ($(s)) $(s).value = "";
@@ -13704,6 +14056,7 @@ document.addEventListener("DOMContentLoaded", () => {
     sentimentHeaderSortOverride = "";
     window.AlfredListKit?.getEnhanced?.("sent-items-tbody")?.sortHandle?.clearSort?.();
     if (window.AlfredListKit?.syncAllMultiFilters) window.AlfredListKit.syncAllMultiFilters();
+    syncSentimentPeriodUI();
     triggerSentimentFilterUpdate();
   });
   $("#btn-sent-load-more")?.addEventListener("click", () => {
@@ -13879,7 +14232,13 @@ document.addEventListener("DOMContentLoaded", () => {
     const sp = tr.getAttribute("data-sent-pick-speaker") || "";
     const sel = $("#sent-speaker");
     if (sel) {
-      sel.value = sel.value === sp ? "" : sp;
+      const nextSp = sel.value === sp ? "" : sp;
+      if (window.AlfredListKit?.restoreSelectValue) {
+        window.AlfredListKit.restoreSelectValue(sel, nextSp, "");
+      } else {
+        sel.value = nextSp;
+      }
+      if (window.AlfredListKit?.syncMultiFilter) window.AlfredListKit.syncMultiFilter("#sent-speaker");
       triggerSentimentFilterUpdate();
     }
   });
@@ -13918,16 +14277,24 @@ document.addEventListener("DOMContentLoaded", () => {
     const cid = tr.getAttribute("data-sent-pick-chat") || "";
     const sel = $("#sent-chat");
     if (sel) {
-      sel.value = sel.value === cid ? "" : cid;
+      const nextCid = sel.value === cid ? "" : cid;
+      if (window.AlfredListKit?.restoreSelectValue) {
+        window.AlfredListKit.restoreSelectValue(sel, nextCid, "");
+      } else {
+        sel.value = nextCid;
+      }
+      if (window.AlfredListKit?.syncMultiFilter) window.AlfredListKit.syncMultiFilter("#sent-chat");
       triggerSentimentFilterUpdate();
     }
   });
   $("#sent-kpi-grid")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-sent-jump-cat]");
     if (!btn) return;
-    sentimentActiveCat = btn.getAttribute("data-sent-jump-cat") || "all";
+    const targetCat = btn.getAttribute("data-sent-jump-cat") || "all";
+    sentimentActiveCat = sentimentActiveCat === targetCat ? "all" : targetCat;
     if ($("#sent-chat")) $("#sent-chat").value = "";
-    triggerSentimentFilterUpdate();
+    if (window.AlfredListKit?.syncMultiFilter) window.AlfredListKit.syncMultiFilter("#sent-chat");
+    triggerSentimentFilterUpdate(btn);
   });
 
   // Logs (explicit "Szukaj" on filter; quick service chips apply immediately!)

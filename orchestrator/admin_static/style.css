@@ -4787,6 +4787,359 @@ tr.uni-sort-group-hidden {
   padding-top: 8px;
   border-top: 1px solid rgba(148, 163, 184, 0.16);
 }
+
+/* =========================================================================
+   MODERN SENTIMENT ANALYSIS FILTER DOCK, SEGMENTED CONTROLS & ACTIVE CHIPS
+   ========================================================================= */
+.sent-filter-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+.sent-dock-top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.sent-dock-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.sent-dock-sources {
+  flex: 1 1 420px;
+}
+.sent-dock-mode {
+  flex: 0 0 auto;
+}
+.sent-micro-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sent-instant-tag {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+}
+.sent-seg-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  width: fit-content;
+  max-width: 100%;
+}
+.sent-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.2px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.sent-seg-btn:hover {
+  color: var(--text);
+  background: rgba(148, 163, 184, 0.12);
+}
+.sent-seg-btn.is-active {
+  background: rgba(14, 165, 233, 0.22);
+  border-color: rgba(56, 189, 248, 0.68);
+  color: #f0f9ff;
+  font-weight: 700;
+  box-shadow: 0 1px 4px rgba(2, 132, 199, 0.22);
+}
+.sent-seg-cnt {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+.sent-seg-btn.is-active .sent-seg-cnt {
+  background: rgba(56, 189, 248, 0.3);
+  color: #fff;
+}
+.sent-seg-compact .sent-seg-btn {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+.sent-mode-switch {
+  display: inline-flex;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(168, 85, 247, 0.32);
+}
+.sent-mode-btn {
+  padding: 5px 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.2px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.sent-mode-btn:hover {
+  color: var(--text);
+  background: rgba(168, 85, 247, 0.12);
+}
+.sent-mode-btn.is-active {
+  background: rgba(168, 85, 247, 0.24);
+  border-color: rgba(192, 132, 252, 0.65);
+  color: #faf5ff;
+  font-weight: 700;
+}
+.sent-period-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+.sent-period-block {
+  width: 100%;
+}
+.sent-period-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.sent-custom-dates {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+}
+.sent-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(150px, 1fr)) auto;
+  gap: 8px 10px;
+  align-items: end;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+.sent-threads-filter-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.8fr) repeat(3, minmax(150px, 1fr)) auto;
+  gap: 8px 10px;
+  align-items: end;
+}
+.sent-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.sent-field-lbl {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sent-filter-field.is-active .sent-field-lbl {
+  color: #7dd3fc;
+}
+.sent-filter-field.is-active .sent-field-lbl::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #38bdf8;
+  display: inline-block;
+}
+.sent-filter-field select,
+.sent-filter-field .uni-mf-wrap,
+.sent-filter-field .uni-mf-btn {
+  width: 100%;
+  max-width: 100%;
+}
+.sent-filter-field.is-active select,
+.sent-filter-field.is-active input,
+.sent-filter-field.is-active .uni-mf-btn {
+  border-color: rgba(56, 189, 248, 0.72) !important;
+  background-color: rgba(14, 165, 233, 0.1) !important;
+}
+.sent-filter-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sent-scope-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: rgba(2, 6, 23, 0.56);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+}
+.sent-scope-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 9px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.sent-scope-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sent-scope-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2);
+  flex-shrink: 0;
+}
+.sent-scope-summary {
+  font-size: 12.2px;
+  color: var(--text);
+}
+.sent-active-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.sent-active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  background: rgba(14, 165, 233, 0.16);
+  color: #e0f2fe;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1.45;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.sent-active-chip:hover {
+  background: rgba(244, 63, 94, 0.2);
+  border-color: rgba(244, 63, 94, 0.65);
+  color: #ffe4e6;
+}
+.sent-chip-origin {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.28);
+  color: #e9d5ff;
+}
+.sent-chip-x {
+  font-size: 13px;
+  font-weight: 700;
+  opacity: 0.78;
+  line-height: 1;
+}
+.sent-active-chip:hover .sent-chip-x {
+  opacity: 1;
+}
+.sent-reset-btn {
+  color: #fda4af;
+  border: 1px solid rgba(244, 63, 94, 0.35);
+}
+.sent-reset-btn:hover {
+  background: rgba(244, 63, 94, 0.16);
+  color: #ffe4e6;
+}
+tr.sent-row-active {
+  background: rgba(14, 165, 233, 0.14) !important;
+  box-shadow: inset 3px 0 0 #38bdf8;
+}
+.sent-row-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  margin-left: 5px;
+}
+
+@media (max-width: 1080px) {
+  .sent-filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sent-filter-grid .sent-filter-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+  .sent-threads-filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sent-threads-filter-grid .sent-field-grow,
+  .sent-threads-filter-grid .sent-filter-actions {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 760px) {
+  .sent-filter-dock {
+    padding: 10px;
+  }
+  .sent-filter-grid,
+  .sent-threads-filter-grid {
+    grid-template-columns: 1fr;
+  }
+  .sent-filter-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .sent-seg-btn,
+  .sent-mode-btn {
+    min-height: 36px;
+  }
+}
 @media (max-width: 760px) {
   .uni-date-wrap.uni-date-inline {
     min-width: 146px;

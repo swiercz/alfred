@@ -945,6 +945,9 @@
           b.title = b.dataset.origTitle;
         }
       }
+      if (typeof c.onDirtyChange === "function") {
+        try { c.onDirtyChange(!!dirty); } catch {}
+      }
     };
 
     const runSearch = () => {
@@ -2449,29 +2452,7 @@
       });
     }
 
-    // 4. Sentiment Search & Threads (#sent-items-tbody) — server date presets + bulk override
-    const sentPresetsHandle = attachServerDatePresets({
-      container: "sent-date-presets",
-      fromInput: "sent-date-from",
-      toInput: "sent-date-to",
-      target: "#sent-items-tbody",
-      presets: DATE_PRESETS,
-      onApply: (key) => {
-        const daysSel = $id("sent-days");
-        if (daysSel) {
-          if (key === "all") daysSel.value = "0";
-          else if (key === "last_1") daysSel.value = "1";
-          else if (key === "last_7") daysSel.value = "7";
-          else if (key === "last_30") daysSel.value = "30";
-        }
-        if (B().triggerSentimentFilterUpdate) B().triggerSentimentFilterUpdate();
-      },
-    });
-    const sentResetBtn = $id("btn-sent-reset-filters");
-    if (sentResetBtn && sentPresetsHandle) {
-      sentResetBtn.addEventListener("click", () => sentPresetsHandle.setActiveChip("all"));
-    }
-
+    // 4. Sentiment Search & Threads (#sent-items-tbody) — bulk override (time presets live in unified #sent-period-pills)
     enhanceList({
       id: "sent-items-tbody",
       showSearch: false,
