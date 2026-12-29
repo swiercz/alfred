@@ -1143,6 +1143,143 @@ class TestExpensesOverviewFlexiblePeriodAndDecoupling(unittest.TestCase):
             self.assertEqual(res["classification"]["expense_section"], "vehicles")
             self.assertEqual(res["classification"]["vehicle_expense_type"], "fuel")
 
+    def test_receipt_item_query_eggs_pack_sizes_lidl_discounts_and_retrieval_triggers(self) -> None:
+        from orchestrator.fast_retrieval import (
+            _EXPENSE_READ_RE,
+            _EXPLICIT_WRITE_VERB_RE,
+            _INTERROGATIVE_PREFIX_RE,
+            _LEDGER_ACTION_RE,
+        )
+        from orchestrator.household_ledger import ExpenseManager
+        from orchestrator.pantry_agent import _extract_pack_info, canonicalize_grocery_item
+
+        # 1. Natural Polish product / quantity / store / fuel queries trigger live expense lookup (and NOT write action!)
+        read_questions = [
+            "Ile sztuk jajek kupiliśmy w 2026 roku?",
+            "Ile kilogramów bananów kupiliśmy w tym roku?",
+            "Ile litrów paliwa zatankowaliśmy w 2026?",
+            "Kiedy ostatnio kupiliśmy jajka?",
+            "Ile wydaliśmy w Lidlu w 2026 roku?",
+            "Czy kupiliśmy ostatnio mleko w Biedronce?",
+            "Ile kupiliśmy na zakupach w grudniu?",
+        ]
+        for q in read_questions:
+            is_interr = bool(_INTERROGATIVE_PREFIX_RE.search(q)) and not bool(_EXPLICIT_WRITE_VERB_RE.search(q))
+            is_act = bool(_LEDGER_ACTION_RE.search(q)) and not is_interr
+            is_exp = bool(_EXPENSE_READ_RE.search(q)) and not is_act
+            self.assertFalse(is_act, f"Question misclassified as write action: {q!r}")
+            self.assertTrue(is_exp, f"Question failed to trigger expense/receipt read: {q!r}")
+
+        # Write commands still trigger ledger action
+        for cmd in ("Dodaj jajka do listy zakupów", "Kupiłem chleb za 5 zł", "Zapłaciłem 120 zł za prąd"):
+            is_interr = bool(_INTERROGATIVE_PREFIX_RE.search(cmd)) and not bool(_EXPLICIT_WRITE_VERB_RE.search(cmd))
+            is_act = bool(_LEDGER_ACTION_RE.search(cmd)) and not is_interr
+            self.assertTrue(is_act, f"Write command failed to trigger ledger action: {cmd!r}")
+
+        # 2. Period inference from Polish query
+        p_yr = ExpenseManager.infer_period_from_query("Ile sztuk jajek kupiliśmy w 2026 roku?", today_override=dt.date(2026, 12, 29))
+        self.assertEqual(p_yr["period_mode"], "year")
+        self.assertEqual(p_yr["year"], 2026)
+        self.assertEqual(p_yr["date_from"], "2026-01-01")
+        self.assertEqual(p_yr["date_to"], "2026-12-31")
+
+        p_all = ExpenseManager.infer_period_from_query("Ile jajek kupiliśmy w ogóle?", today_override=dt.date(2026, 12, 29))
+        self.assertEqual(p_all["period_mode"], "all")
+
+        # 3. Pantry pack extraction & false-positive protection for eggs
+        self.assertEqual(_extract_pack_info("Jaja wolny wybieg 20"), (20.0, "szt"))
+        self.assertEqual(_extract_pack_info("Jaja W Wyb L 10szt"), (10.0, "szt"))
+        self.assertEqual(canonicalize_grocery_item("Jaja wolny wybieg 20")["canonical_name"], "jajka")
+        self.assertNotEqual((canonicalize_grocery_item("Lubella Makaron 5jaj") or {}).get("canonical_name"), "jajka")
+        self.assertNotEqual((canonicalize_grocery_item("JajkoNiespKind20g") or {}).get("canonical_name"), "jajka")
+
+        # 4. End-to-end query_purchase_items & priority-first format_for_llm_context
+        sample_exps = [
+            {
+                "expense_id": 1,
+                "expense_date": "2026-12-28",
+                "merchant": "Lidl — ul. Hubska",
+                "title": "Lidl",
+                "amount": 13.99,
+                "currency": "PLN",
+                "category": "spożywcze",
+                "items": [
+                    {"name": "Jaja k. zielononóżka", "quantity": 1, "unit": "szt.", "amount": 13.99, "unit_price": 13.99, "effective_category": "nabial_jaja"},
+                ],
+            },
+            {
+                "expense_id": 2,
+                "expense_date": "2026-12-12",
+                "merchant": "Lidl — ul. Hubska",
+                "title": "Lidl",
+                "amount": 32.10,
+                "currency": "PLN",
+                "category": "spożywcze",
+                "items": [
+                    # Lidl coupon-prorated qty 0.901 (18.92 / 20.99) MUST count as 1 full 20-pack!
+                    {"name": "Jaja wolny wybieg 20", "quantity": 0.901, "unit": "szt.", "amount": 18.92, "unit_price": 20.99, "effective_category": "nabial_jaja"},
+                    # False positives that MUST NOT be counted as chicken eggs:
+                    {"name": "Lubella Makaron 5jaj", "quantity": 1, "unit": "szt.", "amount": 4.99, "unit_price": 4.99, "effective_category": "spizarnia_sypkie"},
+                    {"name": "JajkoNiespKind20g", "quantity": 4, "unit": "szt.", "amount": 11.98, "unit_price": 5.99, "effective_category": "slodycze_przekaski"},
+                ],
+            },
+            {
+                "expense_id": 3,
+                "expense_date": "2026-11-10",
+                "merchant": "Biedronka — ul. Św. Jerzego",
+                "title": "Biedronka",
+                "amount": 25.98,
+                "currency": "PLN",
+                "category": "spożywcze",
+                "items": [
+                    {"name": "Jaja W Wyb L 10szt", "quantity": 2, "unit": "opa", "amount": 25.98, "unit_price": 12.99, "effective_category": "nabial_jaja"},
+                    {"name": "Banany luz", "quantity": 1.75, "unit": "kg", "amount": 8.75, "unit_price": 5.00, "effective_category": "warzywa_owoce"},
+                ],
+            },
+            {
+                "expense_id": 4,
+                "expense_date": "2025-05-01",
+                "merchant": "Lidl — ul. Hubska",
+                "title": "Lidl",
+                "amount": 12.99,
+                "currency": "PLN",
+                "category": "spożywcze",
+                "items": [
+                    {"name": "Jaja W Wyb L 10szt", "quantity": 1, "unit": "opa", "amount": 12.99, "unit_price": 12.99, "effective_category": "nabial_jaja"},
+                ],
+            },
+        ]
+
+        mgr = ExpenseManager(MagicMock())
+
+        def _fake_list(**kw):
+            df = kw.get("date_from") or ""
+            dt_to = kw.get("date_to") or ""
+            return [e for e in sample_exps if (not df or e["expense_date"] >= df) and (not dt_to or e["expense_date"] <= dt_to)]
+
+        with unittest.mock.patch.object(mgr, "list_expenses", side_effect=_fake_list):
+            res_eggs = mgr.query_purchase_items(query="Ile sztuk jajek kupiliśmy w 2026 roku?", allowed_scopes=["HOUSEHOLD"])
+            self.assertTrue(res_eggs["matched"])
+            self.assertEqual(res_eggs["purchases_count"], 3)  # excludes 2025!
+            self.assertEqual(res_eggs["receipt_lines_count"], 3)  # excludes pasta & Kinder!
+            self.assertEqual(res_eggs["total_packs"], 4.0)  # 1 + 1 (0.901 fixed!) + 2
+            self.assertEqual(res_eggs["confirmed_pieces"], 40)  # 1*20 + 2*10 = 40 confirmed
+            self.assertEqual(res_eggs["unlabeled_packs"], 1.0)  # Jaja k. zielononóżka
+            self.assertEqual(res_eggs["estimated_unlabeled_pieces"], 10)  # 13.99 zł -> 10 est
+            self.assertEqual(res_eggs["estimated_total_pieces"], 50)
+            self.assertAlmostEqual(res_eggs["total_spent_pln"], 58.89, places=2)
+
+            ctx_txt = mgr.format_for_llm_context(allowed_scopes=["HOUSEHOLD"], query="Ile sztuk jajek kupiliśmy w 2026 roku?")
+            self.assertTrue(ctx_txt.startswith("DOKŁADNE ZESTAWIENIE Z PARAGONÓW — Jajka"))
+            self.assertIn("40 sztuk potwierdzonych", ctx_txt)
+            self.assertIn("ok. 50 sztuk", ctx_txt)
+            self.assertLess(len(ctx_txt), 1800)  # Fits comfortably inside TurnHandler 2400-char budget!
+
+            res_ban = mgr.query_purchase_items(query="Ile kilogramów bananów kupiliśmy w 2026 roku?", allowed_scopes=["HOUSEHOLD"])
+            self.assertTrue(res_ban["matched"])
+            self.assertAlmostEqual(res_ban["total_weight_kg"], 1.75, places=3)
+            self.assertTrue(res_ban["all_weight_lines"])
+
 
 if __name__ == "__main__":
     unittest.main()

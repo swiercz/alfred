@@ -10797,6 +10797,19 @@ print(json.dumps(tokens))
                         }
                         for it in agenda_items
                     ],
+                    "domain_context": [
+                        {
+                            "kind": d.get("kind"),
+                            "title": d.get("title"),
+                            "scope": d.get("scope"),
+                            "category": d.get("category"),
+                            "strict_local": bool(d.get("strict_local")),
+                            "chars": len(str(d.get("text") or "")),
+                            "preview": str(d.get("text") or "")[:400],
+                        }
+                        for d in domain_context
+                        if isinstance(d, Mapping)
+                    ],
                     "daily_agenda_query": is_agenda,
                     "household_roster": household_roster if res.route != RouteTarget.LOCAL_HA else "",
                     "l3_withheld": [

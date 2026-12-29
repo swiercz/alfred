@@ -240,13 +240,17 @@ MCP_TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
     {
         "name": "alfred_expenses",
-        "description": "Odczytuje podsumowanie/listę wydatków (w tym pozycje z paragonów) lub dodaje wydatek pojedynczy albo powtarzalny (akcje: summary, list, add, add_recurring, list_recurring).",
+        "description": "Odczytuje podsumowanie, listę wydatków, dokładną analitykę pozycji z paragonów (np. ile sztuk jajek / kg bananów / litrów paliwa w wybranym roku lub okresie) albo dodaje wydatek pojedynczy/powtarzalny (akcje: summary, query_items, list, add, add_recurring, list_recurring).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["summary", "list", "add", "add_recurring", "list_recurring"], "default": "summary"},
+                "action": {"type": "string", "enum": ["summary", "query_items", "list", "add", "add_recurring", "list_recurring"], "default": "summary"},
                 "month": {"type": "string", "default": "", "description": "Miesiąc YYYY-MM"},
-                "q": {"type": "string", "default": "", "description": "Szukaj w nazwie, sklepie lub pozycjach paragonów"},
+                "year": {"type": "string", "default": "", "description": "Rok YYYY (np. 2026)"},
+                "date_from": {"type": "string", "default": "", "description": "Data od YYYY-MM-DD"},
+                "date_to": {"type": "string", "default": "", "description": "Data do YYYY-MM-DD"},
+                "period_mode": {"type": "string", "default": "", "description": "Tryb okresu: month | year | range | all"},
+                "q": {"type": "string", "default": "", "description": "Zapytanie lub nazwa produktu / sklepu (np. jajka, mleko, Lidl, paliwo)"},
                 "title": {"type": "string", "default": ""},
                 "amount": {"type": "number"},
                 "currency": {"type": "string", "default": "PLN"},
@@ -896,11 +900,31 @@ class AlfredMemoryMCPServer:
         allow_v = self._effective_allow_vaults()
         mgr = ExpenseManager(self.ctx.pg)
         if act == "summary":
-            return mgr.get_analytics(month=str(args.get("month") or ""), include_vaults=allow_v)
+            return mgr.get_analytics(
+                month=str(args.get("month") or ""),
+                year=str(args.get("year") or ""),
+                date_from=str(args.get("date_from") or ""),
+                date_to=str(args.get("date_to") or ""),
+                period_mode=str(args.get("period_mode") or ""),
+                include_vaults=allow_v,
+            )
+        if act == "query_items":
+            return mgr.query_purchase_items(
+                query=str(args.get("q") or args.get("merchant") or ""),
+                period_mode=str(args.get("period_mode") or ""),
+                month=str(args.get("month") or ""),
+                year=str(args.get("year") or ""),
+                date_from=str(args.get("date_from") or ""),
+                date_to=str(args.get("date_to") or ""),
+                include_vaults=allow_v,
+            )
         if act == "list":
             return {
                 "items": mgr.list_expenses(
                     month=str(args.get("month") or ""),
+                    year=str(args.get("year") or ""),
+                    date_from=str(args.get("date_from") or ""),
+                    date_to=str(args.get("date_to") or ""),
                     category=str(args.get("category") or ""),
                     paid_by=str(args.get("paid_by") or ""),
                     beneficiary=str(args.get("beneficiary") or ""),

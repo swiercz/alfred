@@ -120,7 +120,7 @@ POLISH_STAPLES: tuple[StapleSpec, ...] = (
     StapleSpec("mleko_roslinne", "Mleko roślinne", "nabiał", True, "l", 5.0, _cp(r"\b(?:mleko|napoj)\s+(?:owsian\w*|sojow\w*|migdalow\w*|kokosow\w*|roslinn\w*)\b"), 2.0),
     StapleSpec("mleko", "Mleko", "nabiał", True, "l", 3.5, _cp(r"\bmlek[oa]\b"), 2.0),
     StapleSpec("maslo", "Masło", "nabiał", True, "kg", 7.0, _cp(r"\bmasl[oa]\b"), 0.2),
-    StapleSpec("jajka", "Jajka", "nabiał", True, "szt", 7.0, _cp(r"\b(?:jajk[ai]|jaja)\b"), 10.0),
+    StapleSpec("jajka", "Jajka", "nabiał", True, "szt", 7.0, _cp(r"^(?!.*(?:makaron|maka\d*jaj|niteczk|kinder|niesp|likier|majonez|biszkopt|babk[ai]|ciast)).*(?:\b(?:jajk(?:a|i|o|u|em|ach|ami)?|jajek|jaja|jaj)\b|\bjajawol\w*)"), 10.0),
     StapleSpec("ser_zolty", "Ser żółty", "nabiał", True, "kg", 7.0, _cp(r"\bser(?:ek)?\s+(?:zolt\w*|gouda|edamsk\w*|cheddar|radamer|maasdam|emental\w*|krolewsk\w*|podlask\w*|morski|tylzyck\w*|w\s+plastr)\b|\bgouda\b|\bcheddar\b|\bradamer\b"), 0.25),
     StapleSpec("twarog", "Twaróg / Serek", "nabiał", True, "szt", 6.0, _cp(r"\b(?:twarog\w*|twarozek|bieluch\w*|serek(?:\s+\w+)?|ser\s+top\w*|hochland|almette|philadelphia)\b"), 2.0),
     StapleSpec("jogurt", "Jogurt", "nabiał", True, "szt", 5.0, _cp(r"\b(?:jogurt\w*|skyr\w*)\b"), 3.0),
@@ -203,16 +203,23 @@ def _norm_unit_and_factor(raw_unit: str) -> tuple[str, float]:
 
 
 def _extract_pack_info(raw_name: str) -> tuple[float | None, str]:
-    """Extract embedded pack volume/weight/count like `1L`, `500G`, `6x1,5L`, `10SZT`."""
+    """Extract embedded pack volume/weight/count like `1L`, `500G`, `6x1,5L`, `10SZT`, or Lidl `Jaja wolny wybieg 20`."""
     folded = _fold_pl(raw_name)
     m = _PACK_SIZE_RE.search(folded)
-    if not m:
-        return None, ""
-    mult = int(m.group("mult") or 1)
-    num = float(m.group("num").replace(",", "."))
-    base_unit, scale = _norm_unit_and_factor(m.group("unit"))
-    val = round(mult * num * scale, 4)
-    return (val if val > 0 else None), base_unit
+    if m:
+        mult = int(m.group("mult") or 1)
+        num = float(m.group("num").replace(",", "."))
+        base_unit, scale = _norm_unit_and_factor(m.group("unit"))
+        val = round(mult * num * scale, 4)
+        return (val if val > 0 else None), base_unit
+    # Lidl egg labels often encode carton size as a trailing count: "Jaja wolny wybieg 20", "Jaja wolny wybieg 10"
+    if re.search(r"\b(?:jaja|jajk\w*|jajawol\w*)\b", folded) and not re.search(
+        r"(?:makaron|maka\d*jaj|niteczk|kinder|niesp|likier|majonez)", folded
+    ):
+        m_egg = re.search(r"(?:^|[\s./-])(4|6|8|10|12|15|18|20|24|30)(?:\s*$|\s*(?:m|l|xl|s)\b)", folded)
+        if m_egg:
+            return float(int(m_egg.group(1))), "szt"
+    return None, ""
 
 
 def canonicalize_grocery_item(

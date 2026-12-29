@@ -62,18 +62,31 @@ _SHOPPING_READ_RE = re.compile(
     re.IGNORECASE,
 )
 _EXPENSE_READ_RE = re.compile(
-    r"\b("
-    r"wydat(?:ek|ki|k[óo]w)|ile\s+(?:wydali[śs]my|wyda[łl](?:em|am|a)?|zap[łl]ac\w*|kosztuj\w*|wynosi\w*|posz[łl]o)|"
+    r"(?:"
+    r"\b(?:wydat(?:ek|ki|k[óo]w)|ile\s+(?:wydali[śs]my|wyda[łl](?:em|am|a)?|zap[łl]ac\w*|kosztuj\w*|kosztowa[łl]\w*|wynosi\w*|posz[łl]o)|"
     r"kto\s+ile\s+(?:wyda[łl]|zap[łl]aci[łl])|rozliczeni\w*|po\s+po[łl]owie|50\s*/\s*50|win(?:ien|na|ny)|"
     r"bud[żz]et\w*|sta[łl]e\s+op[łl]at\w*|rachun(?:ek|ki|k[óo]w)|faktur\w*|subskrypcj\w*|abonament\w*|paragon\w*|"
-    r"czynsz\w*|kiedy\s+p[łl]acimy|ile\s+(?:sztuk|kilo|kg|banan\w*|mlek\w*)\s+kupil\w*"
-    r")\b",
+    r"czynsz\w*|kiedy\s+p[łl]acimy|pojazd\w*|przegl[ąa]d\w*\s+techn|ubezpieczeni\w*\s+(?:oc|ac|samoch|aut|motocykl)|"
+    r"zatankowali[śs]my|zatankowa[łl]\w*|tankowali[śs]my|tankowa[łl]\w*|litr[óo]w\s+paliw\w*)\b"
+    r"|\bile\b.{0,45}\b(?:kupili[śs]my|kupi[łl](?:em|am|a)?|kupowali[śs]my|kupowa[łl]\w*|zjedli[śs]my|wypili[śs]my|zu[żz]yli[śs]my|zatankow\w*|tankow\w*)\b"
+    r"|\b(?:kiedy\s+(?:ostatnio\s+)?|co\s+|czy\s+(?:ostatnio\s+)?|gdzie\s+)(?:kupili[śs]my|kupi[łl](?:em|am|a)?|kupowali[śs]my|zatankow\w*)\b"
+    r"|\b(?:w\s+(?:lidlu|biedronce|[żz]abce|auchan|kaufland\w*|carrefour\w*|rossmann\w*|orlen\w*|dino|ikei|allegro))\b"
+    r")",
+    re.IGNORECASE,
+)
+_INTERROGATIVE_PREFIX_RE = re.compile(
+    r"^\s*(?:alfred(?:zie)?[\s,]*)?(?:ile|kiedy|co|czy|jakie|jaki|jaka|gdzie|kto|jak\s+du[żz]o|jak\s+cz[ęe]sto)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_WRITE_VERB_RE = re.compile(
+    r"\b(dodaj|dopisz|wpisz|zanotuj|zapisz|skre[śs]l|odhacz|usu[ńn]|przypomnij\s+mi|ustaw\s+przypomnieni\w*|dodaj\s+przypomnieni\w*)\b",
     re.IGNORECASE,
 )
 _LEDGER_ACTION_RE = re.compile(
     r"(?:"
     r"\b(dodaj|dopisz|wpisz|zanotuj|zapisz|skre[śs]l|odhacz|usu[ńn]|kupili[śs]my|kupi[łl](?:em|am|a))\b.{0,50}\b(list[aęy]\s+zakup|zakup\w*|wydatek|wydatki|rachunek|op[łl]at[ęe]|paragon\w*)\b"
     r"|\b(wyda[łl](?:em|am|a)|zap[łl]aci[łl](?:em|am|a))\s+\d+"
+    r"|\b(kupili[śs]my|kupi[łl](?:em|am|a))\b.{0,35}\bza\s+\d+"
     r"|\b(sko[ńn]czy[łl][ao]?\s+si[ęe]|brakuje)\s+\w+"
     r"|\b(odhacz|skre[śs]l)\s+\w+"
     r"|\b(przypomnij\s+mi|ustaw\s+przypomnieni\w*|dodaj\s+przypomnieni\w*)\b"
@@ -235,7 +248,8 @@ class FastMemoryRetriever:
             )
 
         is_agenda = is_daily_agenda_query(q)
-        is_ledger_action = bool(_LEDGER_ACTION_RE.search(q))
+        is_interrogative_read = bool(_INTERROGATIVE_PREFIX_RE.search(q)) and not bool(_EXPLICIT_WRITE_VERB_RE.search(q))
+        is_ledger_action = bool(_LEDGER_ACTION_RE.search(q)) and not is_interrogative_read
         is_shopping_read = bool(_SHOPPING_READ_RE.search(q)) and not is_ledger_action
         is_pantry_query = bool(
             re.search(
