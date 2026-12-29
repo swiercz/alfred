@@ -21,6 +21,24 @@
   const apiJson = (url, opts) => window.apiJson(url, opts);
   const showToast = (msg, isErr) => (typeof window.showToast === "function" ? window.showToast(msg, !!isErr) : null);
   const fmtTime = (iso) => (typeof window.fmtTime === "function" ? window.fmtTime(iso) : String(iso || "—"));
+  const fmtDateOnly = (val) => (typeof window.fmtDateOnly === "function" ? window.fmtDateOnly(val) : String(val || "—"));
+  const fmtMonthOnly = (val) => (typeof window.fmtMonthOnly === "function" ? window.fmtMonthOnly(val) : String(val || "—"));
+  const _fmtPeriodLabel = (val) => {
+    const s = String(val || "").trim();
+    return /^\d{4}-\d{2}$/.test(s) ? fmtMonthOnly(s) : s;
+  };
+  const _fmtMonthAxis = (ym, yearOnly) => {
+    const m = String(ym || "").match(/^(\d{4})-(\d{2})$/);
+    if (!m) return String(ym || "");
+    const loc = typeof window.getAppLocale === "function" ? window.getAppLocale() : "pl-PL";
+    try {
+      const d = new Date(Number(m[1]), Number(m[2]) - 1, 1, 12, 0, 0);
+      const mon = new Intl.DateTimeFormat(loc, { month: "short" }).format(d).replace(/\.$/, "");
+      return yearOnly ? mon : `${mon} ${m[1].slice(2)}`;
+    } catch {
+      return yearOnly ? m[2] : `${m[2]}.${m[1].slice(2)}`;
+    }
+  };
   const scopePillHtml = (sc, fl) =>
     typeof window.scopePillHtml === "function" ? window.scopePillHtml(sc, fl) : `<span class="pill pill-ok">${esc(sc)}</span>`;
 
@@ -639,8 +657,8 @@
       if (vEl && typeof data.receipt_ocr_config.vault_local_only === "boolean") vEl.checked = data.receipt_ocr_config.vault_local_only;
     }
 
-    const periodLabel = an.period_label || an.month || "";
-    const prevLbl = an.prev_period_label || an.prev_month || "";
+    const periodLabel = _fmtPeriodLabel(an.period_label || an.month || "");
+    const prevLbl = _fmtPeriodLabel(an.prev_period_label || an.prev_month || "");
     const momPct = an.mom_delta_pct;
     const momBadge =
       momPct === null || momPct === undefined || !prevLbl
@@ -824,10 +842,10 @@
             (pFromYm && pToYm ? pt.month >= pFromYm && pt.month <= pToYm : pt.month === an.month);
           const barW = Math.max(11, bw - (dense ? 8 : 16));
           const barX = x + Math.floor((bw - barW) / 2);
-          const lbl = an.period_mode === "year" ? pt.month.slice(5) : pt.month.slice(2);
+          const lbl = _fmtMonthAxis(pt.month, an.period_mode === "year");
           const purchColor = inPeriod ? "#38bdf8" : "#475569";
           const billsColor = inPeriod ? "#f59e0b" : "#92400e";
-          const tip = `${pt.month}: Łącznie ${fmtPln(val)} • Zakupy: ${fmtPln(purchVal)} • Opłaty: ${fmtPln(billsVal)}${vehVal > 0 ? ` (w tym Pojazdy: ${fmtPln(vehVal)})` : ""}`;
+          const tip = `${fmtMonthOnly(pt.month)}: Łącznie ${fmtPln(val)} • Zakupy: ${fmtPln(purchVal)} • Opłaty: ${fmtPln(billsVal)}${vehVal > 0 ? ` (w tym Pojazdy: ${fmtPln(vehVal)})` : ""}`;
 
           let rects = "";
           if (val <= 0) {
@@ -882,7 +900,7 @@
               ? `<span class="pill pill-warn" style="font-size:11px">〰️ Zmienna${u.last_actual_amount ? ` (ost. ${fmtPln(u.last_actual_amount, u.currency)})` : ""}</span>`
               : `<strong>${fmtPln(u.amount, u.currency)}</strong>`;
             return `<div class="kv-row">
-              <span><strong>${esc(u.title)}</strong> <span class="pill ${u.days_until <= 2 ? "pill-warn" : "pill-muted"}">${esc(u.next_due_date)} (${esc(dLbl)})</span></span>
+              <span><strong>${esc(u.title)}</strong> <span class="pill ${u.days_until <= 2 ? "pill-warn" : "pill-muted"}">${esc(fmtDateOnly(u.next_due_date))} (${esc(dLbl)})</span></span>
               <span>${amtHtml} <button type="button" class="btn btn-secondary btn-sm" data-rec-log-now="${u.recurring_id}" style="margin-left:6px">💸 Zaksięguj</button></span>
             </div>`;
           })
@@ -919,7 +937,7 @@
     const metaParts = [];
     if (it.quantity_display) metaParts.push(it.quantity_display);
     if (it.merchant) metaParts.push(it.merchant);
-    if (it.expense_date) metaParts.push(it.expense_date);
+    if (it.expense_date) metaParts.push(fmtDateOnly(it.expense_date));
     const src = String(it.classification_source || "");
     const srcGrp = _basketSrcGroup(it);
     let srcBadge = "";
@@ -933,7 +951,7 @@
       const pct = Math.round(Number(it.classification_confidence || 0) * 100);
       srcBadge = ` <span class="pill pill-ok" style="font-size:10px;padding:0 5px" title="Sklasyfikowane lokalnym modelem ML (${esc(src)}) bez zapytań Gemini">🤖 ML ${pct}%</span>`;
     }
-    const hay = `${it.name || ""} ${it.merchant || ""} ${it.expense_date || ""} ${cat.label || ""}`.toLowerCase();
+    const hay = `${it.name || ""} ${it.merchant || ""} ${it.expense_date || ""} ${it.expense_date ? fmtDateOnly(it.expense_date) : ""} ${cat.label || ""}`.toLowerCase();
     const itemKey = `${it.expense_id}:${it.item_index}`;
     return `<div class="basket-item-line uni-card-item" data-basket-hay="${esc(hay)}" data-basket-src="${esc(srcGrp)}" data-basket-cat="${esc(cat.id)}">
       <input type="checkbox" class="basket-item-chk" value="${esc(itemKey)}" data-exp-id="${it.expense_id}" data-item-idx="${it.item_index}" data-basket-ctx="${esc(contextKey)}" data-basket-cat="${esc(cat.id)}" style="width:15px;height:15px;flex-shrink:0;margin-right:6px" title="Zaznacz do masowej zmiany kategorii (Shift+klik zaznacza zakres)" />
@@ -979,7 +997,7 @@
     const allItems = Array.isArray(cat.top_items) ? cat.top_items : [];
     const matched = allItems.filter((it) => {
       if (q) {
-        const hay = `${it.name || ""} ${it.merchant || ""} ${it.expense_date || ""} ${cat.label || ""}`.toLowerCase();
+        const hay = `${it.name || ""} ${it.merchant || ""} ${it.expense_date || ""} ${it.expense_date ? fmtDateOnly(it.expense_date) : ""} ${cat.label || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (src && !_mfMatch(_basketSrcGroup(it), src)) return false;
@@ -1225,7 +1243,7 @@
       totalAll += allItems.length;
       const matchedCnt = allItems.filter((it) => {
         if (q) {
-          const hay = `${it.name || ""} ${it.merchant || ""} ${it.expense_date || ""} ${cat?.label || ""}`.toLowerCase();
+          const hay = `${it.name || ""} ${it.merchant || ""} ${it.expense_date || ""} ${it.expense_date ? fmtDateOnly(it.expense_date) : ""} ${cat?.label || ""}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         if (src && !_mfMatch(_basketSrcGroup(it), src)) return false;
@@ -1698,7 +1716,7 @@
     const l3Tag = ex.l3_fact_id ? ` <span class="pill pill-muted" style="font-size:10px;padding:1px 5px">🧠 L3 #${ex.l3_fact_id}</span>` : "";
     const srcLbl = SOURCE_LABELS[ex.source] || DOC_TYPE_LABELS[ex.document_type] || ex.source || "manual";
     return `<tr data-exp-id="${ex.expense_id}">
-      <td style="white-space:nowrap">${esc(ex.expense_date || "—")}</td>
+      <td style="white-space:nowrap" data-sort-value="${esc(ex.expense_date || "")}">${esc(fmtDateOnly(ex.expense_date))}</td>
       <td>
         <div style="font-weight:600">${esc(ex.title)}${secTag}${recTag}${docBadge}${docNumTag}${vehTag}${itemsTag}</div>
         ${ex.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(ex.merchant)}</div>` : ""}
@@ -1784,12 +1802,8 @@
       ? `<span class="exp-single-stat" title="Średnia oraz maksymalna kwota pojedynczego wpisu w filtrze"><span class="exp-single-stat-lbl">📊 Śr.:</span><strong>${fmtPln(plnSum / plnCount)}</strong><span class="exp-single-stat-lbl">• maks. ${fmtPln(plnMax)}</span></span>`
       : "";
 
-    const fmtShortDate = (iso) => {
-      const p = iso.split("-");
-      return p.length === 3 ? `${p[2]}.${p[1]}.${p[0]}` : iso;
-    };
     const dateRangeHtml = minDate
-      ? `<span class="exp-single-stat"><span class="exp-single-stat-lbl">📅 Okres:</span><strong>${minDate === maxDate ? esc(fmtShortDate(minDate)) : `${esc(fmtShortDate(minDate))} – ${esc(fmtShortDate(maxDate))}`}</strong></span>`
+      ? `<span class="exp-single-stat"><span class="exp-single-stat-lbl">📅 Okres:</span><strong>${minDate === maxDate ? esc(fmtDateOnly(minDate)) : `${esc(fmtDateOnly(minDate))} – ${esc(fmtDateOnly(maxDate))}`}</strong></span>`
       : "";
 
     const recSub =
@@ -1823,7 +1837,7 @@
     const allRows = expensesSingleRowsCache || [];
     const matched = allRows.filter((ex) => {
       if (q) {
-        const hay = `${ex.title || ""} ${ex.merchant || ""} ${ex.notes || ""} ${ex.category || ""} ${payerLbl(ex.paid_by)} ${benLbl(ex.beneficiary, ex.beneficiary_label)} ${ex.expense_date || ""} ${ex.amount || ""}`.toLowerCase();
+        const hay = `${ex.title || ""} ${ex.merchant || ""} ${ex.notes || ""} ${ex.category || ""} ${payerLbl(ex.paid_by)} ${benLbl(ex.beneficiary, ex.beneficiary_label)} ${ex.expense_date || ""} ${ex.expense_date ? fmtDateOnly(ex.expense_date) : ""} ${ex.amount || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (f.dateFrom || f.dateTo) {
@@ -1982,11 +1996,11 @@
           ? '<span class="pill pill-blue">Zrealizowana</span>'
           : '<span class="pill pill-muted">Wstrzymana</span>';
         return `<tr data-rec-id="${r.recurring_id}" style="${r.active ? "" : "opacity:.58"}">
-          <td style="white-space:nowrap"><strong>${esc(r.next_due_date || "—")}</strong>${dueStatus}</td>
+          <td style="white-space:nowrap" data-sort-value="${esc(r.next_due_date || "")}"><strong>${esc(fmtDateOnly(r.next_due_date))}</strong>${dueStatus}</td>
           <td>
             <div style="font-weight:600">${esc(r.title)}${vehTag}</div>
             ${r.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(r.merchant)}</div>` : ""}
-            ${r.end_date ? `<div class="muted-note" style="font-size:11px">🏁 Do: ${esc(r.end_date)}</div>` : ""}
+            ${r.end_date ? `<div class="muted-note" style="font-size:11px">🏁 Do: ${esc(fmtDateOnly(r.end_date))}</div>` : ""}
             ${r.notes ? `<div class="muted-note" style="font-size:11px">${esc(r.notes)}</div>` : ""}
           </td>
           <td style="white-space:nowrap">${amtCell}</td>
@@ -2092,7 +2106,7 @@
         : daysLeft === 0
         ? " (dzisiaj!)"
         : ` (za ${daysLeft}d)`;
-    return `<span class="pill ${cls}">${esc(label)}: <strong>${esc(dateIso)}</strong>${esc(sub)}</span>`;
+    return `<span class="pill ${cls}">${esc(label)}: <strong>${esc(fmtDateOnly(dateIso))}</strong>${esc(sub)}</span>`;
   }
 
   function renderVehiclesGarage(vehicles) {
@@ -2202,10 +2216,10 @@
       metaBits.push(`⛽ ${Number(ex.fuel_liters).toFixed(2)} L${ppl}`);
     }
     if (ex.odometer_km != null) metaBits.push(`🛣️ ${Number(ex.odometer_km).toLocaleString("pl-PL")} km`);
-    if (ex.valid_until) metaBits.push(`📅 ważne do ${ex.valid_until}`);
+    if (ex.valid_until) metaBits.push(`📅 ważne do ${fmtDateOnly(ex.valid_until)}`);
     const docLbl = DOC_TYPE_LABELS[ex.document_type] || SOURCE_LABELS[ex.source] || "✍️ Ręczny";
     return `<tr data-exp-id="${ex.expense_id}">
-      <td style="white-space:nowrap">${esc(ex.expense_date || "—")}</td>
+      <td style="white-space:nowrap" data-sort-value="${esc(ex.expense_date || "")}">${esc(fmtDateOnly(ex.expense_date))}</td>
       <td>
         <div>${vehBadge} <strong style="margin-left:4px">${esc(ex.title)}</strong>${ex.document_number ? ` <span class="pill pill-muted" style="font-size:10px;padding:1px 5px">${esc(ex.document_number)}</span>` : ""}</div>
         ${ex.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(ex.merchant)}</div>` : ""}
@@ -2242,7 +2256,7 @@
     const allRows = vehicleExpensesRowsCache || [];
     const matched = allRows.filter((ex) => {
       if (q) {
-        const hay = `${ex.title || ""} ${ex.merchant || ""} ${ex.vehicle_name || ""} ${ex.vehicle_expense_type || ""} ${VEH_EXP_LABELS[ex.vehicle_expense_type] || ""} ${ex.document_number || ""} ${ex.notes || ""} ${payerLbl(ex.paid_by)} ${ex.expense_date || ""}`.toLowerCase();
+        const hay = `${ex.title || ""} ${ex.merchant || ""} ${ex.vehicle_name || ""} ${ex.vehicle_expense_type || ""} ${VEH_EXP_LABELS[ex.vehicle_expense_type] || ""} ${ex.document_number || ""} ${ex.notes || ""} ${payerLbl(ex.paid_by)} ${ex.expense_date || ""} ${ex.expense_date ? fmtDateOnly(ex.expense_date) : ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (f.dateFrom || f.dateTo) {
@@ -2308,7 +2322,7 @@
     card.classList.remove("hidden");
     list.innerHTML = recurring
       .map((r) => `<div class="kv-row">
-        <span><strong>${esc(r.title)}</strong>${r.vehicle_name ? ` <span class="pill pill-warn" style="font-size:10.5px">🚗 ${esc(r.vehicle_name)}</span>` : ""} <span class="pill pill-muted">${esc(CADENCE_LABELS[r.cadence] || r.cadence)} • termin ${esc(r.next_due_date || "—")}</span></span>
+        <span><strong>${esc(r.title)}</strong>${r.vehicle_name ? ` <span class="pill pill-warn" style="font-size:10.5px">🚗 ${esc(r.vehicle_name)}</span>` : ""} <span class="pill pill-muted">${esc(CADENCE_LABELS[r.cadence] || r.cadence)} • termin ${esc(fmtDateOnly(r.next_due_date))}</span></span>
         <span><strong>${fmtPln(r.amount, r.currency)}</strong> <button type="button" class="btn btn-secondary btn-xs" data-rec-log-now="${r.recurring_id}" style="margin-left:6px">💸 Zaksięguj</button></span>
       </div>`)
       .join("");
@@ -2477,7 +2491,7 @@
       if (sug.fuel_liters) clfDetails.push(`${sug.fuel_liters} L`);
       if (sug.odometer_km) clfDetails.push(`${sug.odometer_km} km`);
       if (sug.document_number) clfDetails.push(`Nr: ${sug.document_number}`);
-      if (sug.valid_until) clfDetails.push(`Ważne do: ${sug.valid_until}`);
+      if (sug.valid_until) clfDetails.push(`Ważne do: ${fmtDateOnly(sug.valid_until)}`);
       if (clf.reason) clfDetails.push(clf.reason);
 
       const clfBanner = `<div class="scan-clf-banner">
@@ -2760,7 +2774,7 @@
       (expensesCache?.analytics?.upcoming_14d || []).find((x) => x.recurring_id === Number(recurringId));
     if (!r) return;
     $("#rec-log-id").value = String(r.recurring_id);
-    $("#rec-log-title-sub").textContent = `${r.title} • termin: ${r.next_due_date || todayIso()}`;
+    $("#rec-log-title-sub").textContent = `${r.title} • termin: ${fmtDateOnly(r.next_due_date || todayIso())}`;
     const defAmt = r.amount != null ? r.amount : (r.last_actual_amount != null ? r.last_actual_amount : "");
     $("#rec-log-amount").value = defAmt !== "" ? String(defAmt) : "";
     $("#rec-log-date").value = r.next_due_date || todayIso();
@@ -2855,13 +2869,13 @@
       ex.vehicle_name ? `Pojazd: ${ex.vehicle_name}` : "",
       ex.fuel_liters != null ? `Paliwo: ${ex.fuel_liters} L` : "",
       ex.odometer_km != null ? `Przebieg: ${Number(ex.odometer_km).toLocaleString("pl-PL")} km` : "",
-      ex.valid_until ? `Ważne do: ${ex.valid_until}` : "",
+      ex.valid_until ? `Ważne do: ${fmtDateOnly(ex.valid_until)}` : "",
     ].filter(Boolean);
     box.innerHTML = `<div class="alert alert-info" style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">
       ${imgHtml}
       <div style="flex:1;min-width:260px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-          <strong>${esc(docTag)} • ${esc(ex.title)} — ${fmtPln(ex.amount, ex.currency)} (${esc(ex.expense_date)})</strong>
+          <strong>${esc(docTag)} • ${esc(ex.title)} — ${fmtPln(ex.amount, ex.currency)} (${esc(fmtDateOnly(ex.expense_date))})</strong>
           <div class="btn-row" style="gap:6px">
             <button type="button" class="btn btn-secondary btn-sm" data-exp-edit="${ex.expense_id}">✏️ Edytuj</button>
             <button type="button" class="btn btn-secondary btn-sm" data-close-preview-box="${esc(boxSelector)}">✕ Zamknij</button>
@@ -3165,7 +3179,7 @@
           });
           showToast(`📅 Zaplanowano jednorazową opłatę: ${res.recurring?.title || ""}`);
           const ls = $("#exp-add-last-saved");
-          if (ls) ls.innerHTML = `<div class="alert alert-ok">✅ Zaplanowano jednorazową opłatę <strong>${esc(res.recurring?.title || "")}</strong> (termin ${esc(res.recurring?.next_due_date || "")}). <button type="button" class="btn btn-secondary btn-xs" onclick="switchTab('expenses','recurring')">Przejdź do Opłat →</button></div>`;
+          if (ls) ls.innerHTML = `<div class="alert alert-ok">✅ Zaplanowano jednorazową opłatę <strong>${esc(res.recurring?.title || "")}</strong> (termin ${esc(fmtDateOnly(res.recurring?.next_due_date))}). <button type="button" class="btn btn-secondary btn-xs" onclick="switchTab('expenses','recurring')">Przejdź do Opłat →</button></div>`;
         } else {
           const srcVal =
             docType === "invoice"
@@ -3270,7 +3284,7 @@
         showToast(cad === "once" ? "1️⃣ Dodano jednorazową opłatę do harmonogramu" : "🔁 Dodano opłatę cykliczną");
         const ls = $("#exp-add-last-saved");
         if (ls && res.recurring) {
-          ls.innerHTML = `<div class="alert alert-ok">✅ Dodano opłatę <strong>${esc(res.recurring.title)}</strong> (${esc(CADENCE_LABELS[res.recurring.cadence] || res.recurring.cadence)} • termin ${esc(res.recurring.next_due_date || "—")}). <button type="button" class="btn btn-secondary btn-xs" onclick="switchTab('expenses','recurring')">Przejdź do Opłat →</button></div>`;
+          ls.innerHTML = `<div class="alert alert-ok">✅ Dodano opłatę <strong>${esc(res.recurring.title)}</strong> (${esc(CADENCE_LABELS[res.recurring.cadence] || res.recurring.cadence)} • termin ${esc(fmtDateOnly(res.recurring.next_due_date))}). <button type="button" class="btn btn-secondary btn-xs" onclick="switchTab('expenses','recurring')">Przejdź do Opłat →</button></div>`;
         }
         await loadExpensesTab();
       } catch (err) {
@@ -3481,7 +3495,7 @@
           }),
         });
         closeLogModal();
-        showToast(res.active ? `💸 Zaksięgowano opłatę (kolejny termin: ${res.next_due_date || "—"})` : "✅ Zaksięgowano i zakończono jednorazową opłatę");
+        showToast(res.active ? `💸 Zaksięgowano opłatę (kolejny termin: ${fmtDateOnly(res.next_due_date)})` : "✅ Zaksięgowano i zakończono jednorazową opłatę");
         await loadExpensesTab();
       } catch (err) {
         showToast(err.message, true);
@@ -4471,7 +4485,7 @@
           ? `~co ${p.avg_interval_days} dn. <span class="muted-note">(${Math.round((p.confidence || 0) * 100)}%)</span>`
           : '<span class="muted-note">—</span>';
         const lastTxt = p.last_purchased_at
-          ? `<strong>${esc(p.last_purchased_at)}</strong><div class="muted-note">${p.last_quantity} ${esc(p.last_unit)}${p.last_store ? ` • ${esc(p.last_store)}` : ""}</div>`
+          ? `<strong>${esc(fmtDateOnly(p.last_purchased_at))}</strong><div class="muted-note">${p.last_quantity} ${esc(p.last_unit)}${p.last_store ? ` • ${esc(p.last_store)}` : ""}</div>`
           : '<span class="muted-note">brak zakupów</span>';
         const tripHtml = p.trip_adjustment_note
           ? `<div style="font-size:11.5px;color:#fcd34d;margin-bottom:3px">${esc(p.trip_adjustment_note)}</div>`
@@ -4493,9 +4507,9 @@
           </td>
           <td style="white-space:nowrap">
             <div>${urgBadge(p)}</div>
-            ${p.estimated_runout_date ? `<div class="muted-note mt-4" style="font-size:11px">~${esc(p.estimated_runout_date)}</div>` : ""}
+            ${p.estimated_runout_date ? `<div class="muted-note mt-4" style="font-size:11px">~${esc(fmtDateOnly(p.estimated_runout_date))}</div>` : ""}
           </td>
-          <td style="white-space:nowrap">${lastTxt}</td>
+          <td style="white-space:nowrap" data-sort-value="${esc(p.last_purchased_at || "")}">${lastTxt}</td>
           <td style="white-space:nowrap">${cadTxt}</td>
           <td style="font-size:11.5px;max-width:340px">
             ${tripHtml}
@@ -4585,7 +4599,7 @@
                 ${trips
                   .map(
                     (t) =>
-                      `<span class="pill pill-warn" style="margin-left:6px">${esc(t.title)} (${esc(t.date_short || `${t.start_date}–${t.end_date}`)} • zużycie ${Math.round((t.factor ?? 1) * 100)}%)</span>`
+                      `<span class="pill pill-warn" style="margin-left:6px">${esc(t.title)} (${esc(t.date_short || `${fmtDateOnly(t.start_date)}–${fmtDateOnly(t.end_date)}`)} • zużycie ${Math.round((t.factor ?? 1) * 100)}%)</span>`
                   )
                   .join("")}
               </div>`

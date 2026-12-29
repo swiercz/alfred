@@ -4506,3 +4506,301 @@ tr.uni-sort-group-hidden {
   padding-top: 6px;
   border-top: 1px solid rgba(148, 163, 184, 0.12);
 }
+
+/* =========================================================================
+   UNIVERSAL LOCALE-AWARE DATE / DATETIME / MONTH PICKER
+   ========================================================================= */
+.uni-date-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+}
+.uni-date-wrap.uni-date-block {
+  display: flex;
+  width: 100%;
+}
+.uni-date-wrap.uni-date-inline {
+  display: inline-flex;
+  width: 138px;
+}
+.uni-date-wrap.uni-date-inline[data-kind="month"] {
+  width: 174px;
+  min-width: 162px;
+}
+.uni-date-wrap.uni-date-inline[data-kind="datetime-local"] {
+  width: 186px;
+  min-width: 176px;
+}
+.uni-date-wrap.hidden {
+  display: none !important;
+}
+.uni-date-wrap .uni-date-native {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  overflow: hidden !important;
+  clip-path: inset(50%) !important;
+}
+.uni-date-wrap .uni-date-display {
+  width: 100%;
+  padding-right: 30px !important;
+  font-variant-numeric: tabular-nums;
+}
+.uni-date-wrap.uni-date-sm .uni-date-display {
+  padding: 5px 28px 5px 9px !important;
+  font-size: 12.2px !important;
+}
+.uni-date-wrap.is-invalid .uni-date-display {
+  border-color: var(--err, #f43f5e);
+  box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.22);
+}
+.uni-date-wrap.is-disabled {
+  opacity: 0.58;
+}
+.uni-date-btn {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  bottom: 1px;
+  width: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  border-radius: 0 6px 6px 0;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+.uni-date-btn:hover:not(:disabled) {
+  color: var(--primary);
+  background: rgba(56, 189, 248, 0.12);
+}
+.uni-date-btn:disabled {
+  cursor: not-allowed;
+}
+.sent-date-lbl .uni-date-wrap {
+  width: 138px;
+  min-width: 132px;
+}
+.dream-date-field .uni-date-wrap {
+  width: 142px;
+  min-width: 136px;
+}
+
+.uni-cal-pop {
+  position: fixed;
+  z-index: 1600;
+  width: 284px;
+  max-width: calc(100vw - 16px);
+  background: #0f172a;
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  border-radius: 12px;
+  box-shadow: 0 18px 42px rgba(2, 6, 23, 0.72);
+  padding: 10px;
+  color: var(--text);
+  user-select: none;
+}
+.uni-cal-pop.hidden {
+  display: none !important;
+}
+.uni-cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.uni-cal-selectors {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  justify-content: center;
+}
+.uni-cal-month-sel,
+.uni-cal-year-sel {
+  width: auto !important;
+  min-height: 0 !important;
+  padding: 3px 6px !important;
+  font-size: 12.2px !important;
+  font-weight: 600;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  cursor: pointer;
+}
+.uni-cal-month-sel {
+  max-width: 118px;
+}
+.uni-cal-year-sel {
+  max-width: 72px;
+}
+.uni-cal-nav {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: rgba(30, 41, 59, 0.75);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.uni-cal-nav:hover {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.16);
+  color: #fff;
+}
+.uni-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+  margin-bottom: 4px;
+}
+.uni-cal-wd {
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 2px 0;
+}
+.uni-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+.uni-cal-day {
+  height: 31px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.uni-cal-day.is-weekend {
+  color: #93c5fd;
+}
+.uni-cal-day.is-outside {
+  color: rgba(148, 163, 184, 0.36);
+}
+.uni-cal-day:hover {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.uni-cal-day.is-today {
+  border-color: rgba(56, 189, 248, 0.72);
+  font-weight: 700;
+}
+.uni-cal-day.is-selected {
+  background: var(--primary-dark, #0284c7);
+  border-color: var(--primary, #38bdf8);
+  color: #fff;
+  font-weight: 700;
+}
+.uni-cal-month-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 4px 0;
+}
+.uni-cal-month-cell {
+  height: 36px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 8px;
+  background: rgba(30, 41, 59, 0.55);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.uni-cal-month-cell:hover {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.5);
+}
+.uni-cal-month-cell.is-today {
+  border-color: rgba(56, 189, 248, 0.75);
+}
+.uni-cal-month-cell.is-selected {
+  background: var(--primary-dark, #0284c7);
+  border-color: var(--primary, #38bdf8);
+  color: #fff;
+}
+.uni-cal-time-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+.uni-cal-time-lbl {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.uni-cal-time-sel {
+  width: 56px !important;
+  min-height: 0 !important;
+  padding: 3px 6px !important;
+  font-size: 12.5px !important;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.uni-cal-time-sep {
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.uni-cal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+@media (max-width: 760px) {
+  .uni-date-wrap.uni-date-inline {
+    min-width: 146px;
+  }
+  .uni-date-wrap.uni-date-sm .uni-date-display {
+    font-size: 15px !important;
+    min-height: 38px;
+    padding: 6px 32px 6px 10px !important;
+  }
+  .uni-date-btn {
+    width: 34px;
+  }
+  .uni-cal-day {
+    height: 36px;
+    font-size: 13.5px;
+  }
+}

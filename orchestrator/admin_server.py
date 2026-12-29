@@ -208,7 +208,7 @@ def _render_versioned_index_html(raw_html: bytes, asset_version: str | None = No
     """Inject asset version attribute + `?v=` query strings onto static JS/CSS references."""
     ver = asset_version or _static_asset_version()
     text = raw_html.decode("utf-8")
-    text = text.replace('<html lang="pl">', f'<html lang="pl" data-asset-version="{ver}">', 1)
+    text = re.sub(r'(<html\s+lang="[^"]+")>', rf'\1 data-asset-version="{ver}">', text, count=1)
     for fname in _VERSIONED_STATIC_ASSETS:
         text = text.replace(f'"/static/{fname}"', f'"/static/{fname}?v={ver}"')
     return text.encode("utf-8")

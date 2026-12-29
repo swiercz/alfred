@@ -969,6 +969,10 @@
             runSearch();
           }
         });
+      } else if (tag === "INPUT" && (typ === "date" || typ === "month" || typ === "datetime-local")) {
+        el.addEventListener("input", mark);
+        el.addEventListener("change", mark);
+        el.addEventListener("uni:dateenter", () => runSearch());
       } else {
         el.addEventListener("change", mark);
       }
@@ -1603,6 +1607,8 @@
       }
 
       mountAnchor.parentNode.insertBefore(toolbarEl, mountAnchor);
+      if (dateFromEl) enhanceLocaleDateInput(dateFromEl);
+      if (dateToEl) enhanceLocaleDateInput(dateToEl);
     }
 
     // 2. Build unified sticky bulk action bar (if list has bulk actions)
@@ -2261,9 +2267,11 @@
     }
     if (dateFromEl) {
       dateFromEl.addEventListener("change", () => setUniSearchDirty(true));
+      dateFromEl.addEventListener("uni:dateenter", commitUniToolbarFilters);
     }
     if (dateToEl) {
       dateToEl.addEventListener("change", () => setUniSearchDirty(true));
+      dateToEl.addEventListener("uni:dateenter", commitUniToolbarFilters);
     }
     if (resetBtn) {
       resetBtn.addEventListener("click", () => {
@@ -4335,11 +4343,916 @@
     initAllMultiFilters();
     // Activate clickable Polish-aware column sorting on every remaining <table>
     initAllTableSorting();
+    // Ensure all date / datetime-local / month inputs render strictly in app locale (never US m/d/y)
+    initLocaleDateInputs();
+  }
+
+  // ---------------------------------------------------------------------------
+  // UNIVERSAL LOCALE-AWARE DATE / DATETIME / MONTH PICKER ENGINE
+  // Eliminates browser-UI American mm/dd/yyyy masks in Safari/Chrome regardless
+  // of OS UI language while keeping underlying ISO .value contracts 100% intact.
+  // ---------------------------------------------------------------------------
+
+  const LOCALE_DATE_SELECTOR = 'input[type="date"], input[type="datetime-local"], input[type="month"]';
+  const localeDateRegistry = new WeakMap();
+  const nativeInputValDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  let localeDateObserverStarted = false;
+  let sharedCalPop = null;
+  let sharedCalState = null;
+
+  function getAppLocale() {
+    if (typeof window.getAppLocale === "function") return window.getAppLocale();
+    const docLang = (document.documentElement && document.documentElement.lang || "").trim();
+    if (docLang) {
+      if (docLang.toLowerCase() === "pl") return "pl-PL";
+      return docLang;
+    }
+    return (typeof navigator !== "undefined" && navigator.language && navigator.language.trim()) || "pl-PL";
+  }
+
+  function _getLocaleDateMeta() {
+    const loc = getAppLocale();
+    const isPl = loc.toLowerCase().startsWith("pl");
+    let order = ["day", "month", "year"];
+    let sep = ".";
+    try {
+      const parts = new Intl.DateTimeFormat(loc, { day: "2-digit", month: "2-digit", year: "numeric" }).formatToParts(
+        new Date(2026, 11, 29, 12, 0, 0)
+      );
+      const ord = [];
+      for (const pt of parts) {
+        if (pt.type === "day" || pt.type === "month" || pt.type === "year") ord.push(pt.type);
+        else if (pt.type === "literal" && ord.length === 1 && pt.value.trim()) sep = pt.value.trim();
+      }
+      if (ord.length === 3) order = ord;
+    } catch {}
+
+    let firstDay = 1; // Monday (ISO / Europe / Poland)
+    try {
+      if (typeof Intl.Locale === "function") {
+        const il = new Intl.Locale(loc);
+        const wi = typeof il.getWeekInfo === "function" ? il.getWeekInfo() : il.weekInfo;
+        if (wi && (wi.firstDay === 7 || wi.firstDay === 1 || wi.firstDay === 6)) {
+          firstDay = wi.firstDay;
+        }
+      } else if (/^en-US\b/i.test(loc)) {
+        firstDay = 7;
+      }
+    } catch {}
+
+    const monthLong = [];
+    const monthShort = [];
+    const fmtML = new Intl.DateTimeFormat(loc, { month: "long" });
+    const fmtMS = new Intl.DateTimeFormat(loc, { month: "short" });
+    for (let mo = 0; mo < 12; mo++) {
+      const refD = new Date(2026, mo, 15, 12, 0, 0);
+      const ml = fmtML.format(refD);
+      const ms = fmtMS.format(refD).replace(/\.$/, "");
+      monthLong.push(ml.charAt(0).toUpperCase() + ml.slice(1));
+      monthShort.push(ms.charAt(0).toUpperCase() + ms.slice(1));
+    }
+
+    // Weekday headers ordered according to firstDay (1=Mon..7=Sun)
+    // 2026-01-05 is Monday
+    const weekdays = [];
+    const fmtWd = new Intl.DateTimeFormat(loc, { weekday: "short" });
+    const startOffset = firstDay === 7 ? -1 : firstDay === 6 ? -2 : 0;
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(2026, 0, 5 + startOffset + i, 12, 0, 0);
+      let lbl = fmtWd.format(d).replace(/\.$/, "");
+      if (lbl.length > 3) lbl = lbl.slice(0, 2);
+      weekdays.push(lbl.charAt(0).toUpperCase() + lbl.slice(1));
+    }
+
+    const tokenLabel = (t) => {
+      if (t === "day") return "dd";
+      if (t === "month") return "mm";
+      return isPl ? "rrrr" : "yyyy";
+    };
+    const datePlaceholder = order.map(tokenLabel).join(sep);
+    const dtPlaceholder = isPl ? `${datePlaceholder}, gg:mm` : `${datePlaceholder}, hh:mm`;
+    const monthPlaceholder = isPl ? "mm.rrrr" : "mm/yyyy";
+
+    return {
+      locale: loc,
+      isPl,
+      order,
+      sep,
+      firstDay,
+      monthLong,
+      monthShort,
+      weekdays,
+      datePlaceholder,
+      dtPlaceholder,
+      monthPlaceholder,
+    };
+  }
+
+  function _pad2(n) {
+    return String(n).padStart(2, "0");
+  }
+
+  function _validYmd(y, m, d) {
+    if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+    if (y < 1900 || y > 2199 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+    const dt = new Date(y, m - 1, d, 12, 0, 0);
+    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+  }
+
+  function formatIsoToLocale(isoVal, kind) {
+    const raw = String(isoVal || "").trim();
+    if (!raw) return "";
+    const meta = _getLocaleDateMeta();
+    if (kind === "month") {
+      const m = raw.match(/^(\d{4})-(\d{2})/);
+      if (!m) return raw;
+      const y = Number(m[1]);
+      const mo = Number(m[2]);
+      if (mo < 1 || mo > 12) return raw;
+      try {
+        const s = new Intl.DateTimeFormat(meta.locale, { month: "long", year: "numeric" }).format(new Date(y, mo - 1, 1, 12, 0, 0));
+        return s.charAt(0).toUpperCase() + s.slice(1);
+      } catch {
+        return `${_pad2(mo)}${meta.sep}${y}`;
+      }
+    }
+    if (kind === "datetime-local") {
+      const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+      if (!m) return raw;
+      const y = Number(m[1]);
+      const mo = Number(m[2]);
+      const dy = Number(m[3]);
+      const hr = m[4] != null ? Number(m[4]) : 0;
+      const mi = m[5] != null ? Number(m[5]) : 0;
+      if (!_validYmd(y, mo, dy)) return raw;
+      try {
+        const d = new Date(y, mo - 1, dy, hr, mi, 0);
+        const datePart = new Intl.DateTimeFormat(meta.locale, { day: "2-digit", month: "2-digit", year: "numeric" }).format(d);
+        return `${datePart}, ${_pad2(hr)}:${_pad2(mi)}`;
+      } catch {
+        return `${_pad2(dy)}.${_pad2(mo)}.${y}, ${_pad2(hr)}:${_pad2(mi)}`;
+      }
+    }
+    // kind === "date"
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return raw;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const dy = Number(m[3]);
+    if (!_validYmd(y, mo, dy)) return raw;
+    try {
+      return new Intl.DateTimeFormat(meta.locale, { day: "2-digit", month: "2-digit", year: "numeric" }).format(
+        new Date(y, mo - 1, dy, 12, 0, 0)
+      );
+    } catch {
+      return `${_pad2(dy)}.${_pad2(mo)}.${y}`;
+    }
+  }
+
+  function parseLocaleToIso(text, kind, prevIso) {
+    const raw = String(text || "").trim();
+    if (!raw) return { ok: true, iso: "" };
+    const meta = _getLocaleDateMeta();
+
+    if (kind === "month") {
+      // ISO YYYY-MM
+      const isoM = raw.match(/^(\d{4})[-./](\d{1,2})$/);
+      if (isoM) {
+        const y = Number(isoM[1]);
+        const mo = Number(isoM[2]);
+        if (y >= 1900 && y <= 2199 && mo >= 1 && mo <= 12) return { ok: true, iso: `${y}-${_pad2(mo)}` };
+      }
+      // MM.YYYY or MM/YYYY or MM-YYYY
+      const myM = raw.match(/^(\d{1,2})[./-](\d{4})$/);
+      if (myM) {
+        const mo = Number(myM[1]);
+        const y = Number(myM[2]);
+        if (y >= 1900 && y <= 2199 && mo >= 1 && mo <= 12) return { ok: true, iso: `${y}-${_pad2(mo)}` };
+      }
+      // Localized month name + year (e.g. "grudzień 2026", "gru 2026")
+      const nameM = raw.match(/^([^\d\s]+)\s+(\d{4})$/);
+      if (nameM) {
+        const tok = nameM[1].toLowerCase().replace(/\.$/, "");
+        const y = Number(nameM[2]);
+        if (y >= 1900 && y <= 2199) {
+          for (let i = 0; i < 12; i++) {
+            const fl = meta.monthLong[i].toLowerCase();
+            const fs = meta.monthShort[i].toLowerCase();
+            if (fl === tok || fs === tok || (tok.length >= 3 && fl.startsWith(tok))) {
+              return { ok: true, iso: `${y}-${_pad2(i + 1)}` };
+            }
+          }
+        }
+      }
+      return { ok: false, iso: "" };
+    }
+
+    // Helper: parse a date portion into {y, m, d}
+    const parseDatePart = (ds) => {
+      const s = ds.trim();
+      // ISO YYYY-MM-DD
+      const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+      if (iso) {
+        const y = Number(iso[1]);
+        const mo = Number(iso[2]);
+        const dy = Number(iso[3]);
+        return _validYmd(y, mo, dy) ? { y, m: mo, d: dy } : null;
+      }
+      // Compact 8 digits according to locale order (e.g. 29122026 in pl-PL)
+      const digits8 = s.match(/^(\d{8})$/);
+      if (digits8) {
+        const a = digits8[1];
+        let y = 0;
+        let mo = 0;
+        let dy = 0;
+        if (meta.order[0] === "year") {
+          y = Number(a.slice(0, 4));
+          mo = Number(a.slice(4, 6));
+          dy = Number(a.slice(6, 8));
+        } else if (meta.order[0] === "month") {
+          mo = Number(a.slice(0, 2));
+          dy = Number(a.slice(2, 4));
+          y = Number(a.slice(4, 8));
+        } else {
+          dy = Number(a.slice(0, 2));
+          mo = Number(a.slice(2, 4));
+          y = Number(a.slice(4, 8));
+        }
+        return _validYmd(y, mo, dy) ? { y, m: mo, d: dy } : null;
+      }
+      // Delimited parts (., /, -) following locale order (day-month-year for pl-PL)
+      const parts = s.match(/^(\d{1,4})[./-](\d{1,2})[./-](\d{1,4})$/);
+      if (parts) {
+        const p1 = Number(parts[1]);
+        const p2 = Number(parts[2]);
+        const p3 = Number(parts[3]);
+        // Explicit 4-digit year first -> Y-M-D
+        if (parts[1].length === 4) {
+          return _validYmd(p1, p2, p3) ? { y: p1, m: p2, d: p3 } : null;
+        }
+        const y = parts[3].length === 2 ? (p3 >= 70 ? 1900 + p3 : 2000 + p3) : p3;
+        if (meta.order[0] === "month") {
+          return _validYmd(y, p1, p2) ? { y, m: p1, d: p2 } : null;
+        }
+        return _validYmd(y, p2, p1) ? { y, m: p2, d: p1 } : null;
+      }
+      return null;
+    };
+
+    if (kind === "datetime-local") {
+      const mDt = raw.match(/^(.+?)(?:[T,\s]+(\d{1,2}):(\d{2})(?::\d{2})?)$/);
+      if (mDt) {
+        const dp = parseDatePart(mDt[1]);
+        const hr = Number(mDt[2]);
+        const mi = Number(mDt[3]);
+        if (dp && hr >= 0 && hr <= 23 && mi >= 0 && mi <= 59) {
+          return { ok: true, iso: `${dp.y}-${_pad2(dp.m)}-${_pad2(dp.d)}T${_pad2(hr)}:${_pad2(mi)}` };
+        }
+        return { ok: false, iso: "" };
+      }
+      // Date only entered into datetime-local -> keep previous HH:MM or default 09:00
+      const dpOnly = parseDatePart(raw);
+      if (dpOnly) {
+        const prevTime = String(prevIso || "").match(/T(\d{2}:\d{2})/);
+        const hhmm = prevTime ? prevTime[1] : "09:00";
+        return { ok: true, iso: `${dpOnly.y}-${_pad2(dpOnly.m)}-${_pad2(dpOnly.d)}T${hhmm}` };
+      }
+      return { ok: false, iso: "" };
+    }
+
+    const dp = parseDatePart(raw);
+    if (dp) return { ok: true, iso: `${dp.y}-${_pad2(dp.m)}-${_pad2(dp.d)}` };
+    return { ok: false, iso: "" };
+  }
+
+  function _ensureSharedCalPop() {
+    if (sharedCalPop && document.body.contains(sharedCalPop)) return sharedCalPop;
+    sharedCalPop = document.createElement("div");
+    sharedCalPop.id = "uni-locale-cal-pop";
+    sharedCalPop.className = "uni-cal-pop hidden";
+    sharedCalPop.setAttribute("role", "dialog");
+    sharedCalPop.setAttribute("aria-label", "Wybór daty");
+    document.body.appendChild(sharedCalPop);
+
+    document.addEventListener("mousedown", (e) => {
+      if (!sharedCalPop || sharedCalPop.classList.contains("hidden")) return;
+      if (sharedCalPop.contains(e.target)) return;
+      if (sharedCalState && sharedCalState.wrap && sharedCalState.wrap.contains(e.target)) return;
+      if (sharedCalState && typeof sharedCalState.commitDisplayText === "function") {
+        sharedCalState.commitDisplayText(true);
+      }
+      _closeSharedCalPop(false);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && sharedCalPop && !sharedCalPop.classList.contains("hidden")) {
+        e.stopPropagation();
+        _closeSharedCalPop(true);
+      }
+    });
+    window.addEventListener("resize", () => {
+      if (sharedCalPop && !sharedCalPop.classList.contains("hidden")) _positionSharedCalPop();
+    });
+    window.addEventListener(
+      "scroll",
+      () => {
+        if (sharedCalPop && !sharedCalPop.classList.contains("hidden")) _positionSharedCalPop();
+      },
+      true
+    );
+    return sharedCalPop;
+  }
+
+  function _closeSharedCalPop(returnFocus) {
+    if (!sharedCalPop) return;
+    sharedCalPop.classList.add("hidden");
+    const prev = sharedCalState;
+    sharedCalState = null;
+    if (prev && prev.btn) prev.btn.setAttribute("aria-expanded", "false");
+    if (returnFocus && prev && prev.display && document.contains(prev.display)) {
+      prev.display.focus();
+    }
+  }
+
+  function _positionSharedCalPop() {
+    if (!sharedCalPop || !sharedCalState || !sharedCalState.wrap) return;
+    if (!document.contains(sharedCalState.wrap)) {
+      _closeSharedCalPop(false);
+      return;
+    }
+    const rect = sharedCalState.wrap.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+    const popW = Math.min(286, vw - 16);
+    sharedCalPop.style.width = `${popW}px`;
+    const popH = sharedCalPop.offsetHeight || 310;
+
+    let top = rect.bottom + 6;
+    if (top + popH > vh - 8 && rect.top - popH - 6 >= 8) {
+      top = rect.top - popH - 6;
+    } else if (top + popH > vh - 8) {
+      top = Math.max(8, vh - popH - 8);
+    }
+    let left = rect.left;
+    if (left + popW > vw - 8) left = vw - popW - 8;
+    if (left < 8) left = 8;
+    sharedCalPop.style.top = `${Math.round(top)}px`;
+    sharedCalPop.style.left = `${Math.round(left)}px`;
+  }
+
+  function _renderSharedCalPop() {
+    if (!sharedCalPop || !sharedCalState) return;
+    const st = sharedCalState;
+    const meta = _getLocaleDateMeta();
+    const now = new Date();
+    const todayY = now.getFullYear();
+    const todayM = now.getMonth();
+    const todayD = now.getDate();
+
+    const curIso = nativeInputValDesc ? nativeInputValDesc.get.call(st.native) : st.native.value;
+    let selY = null;
+    let selM = null;
+    let selD = null;
+    if (st.kind === "month") {
+      const mm = String(curIso || "").match(/^(\d{4})-(\d{2})/);
+      if (mm) {
+        selY = Number(mm[1]);
+        selM = Number(mm[2]) - 1;
+      }
+    } else {
+      const dm = String(curIso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (dm) {
+        selY = Number(dm[1]);
+        selM = Number(dm[2]) - 1;
+        selD = Number(dm[3]);
+      }
+    }
+
+    const minYear = Math.min(2005, st.viewYear - 10);
+    const maxYear = Math.max(todayY + 10, st.viewYear + 10);
+    let yearOpts = "";
+    for (let y = minYear; y <= maxYear; y++) {
+      yearOpts += `<option value="${y}"${y === st.viewYear ? " selected" : ""}>${y}</option>`;
+    }
+
+    if (st.kind === "month") {
+      const cells = meta.monthShort
+        .map((lbl, idx) => {
+          const isSel = selY === st.viewYear && selM === idx;
+          const isToday = todayY === st.viewYear && todayM === idx;
+          return `<button type="button" class="uni-cal-month-cell${isSel ? " is-selected" : ""}${isToday ? " is-today" : ""}" data-cal-pick-month="${idx}">${_esc(lbl)}</button>`;
+        })
+        .join("");
+
+      sharedCalPop.innerHTML = `
+        <div class="uni-cal-head">
+          <button type="button" class="uni-cal-nav" data-cal-nav="prev-year" title="Poprzedni rok">‹</button>
+          <div class="uni-cal-selectors">
+            <select class="uni-cal-year-sel" aria-label="Rok">${yearOpts}</select>
+          </div>
+          <button type="button" class="uni-cal-nav" data-cal-nav="next-year" title="Następny rok">›</button>
+        </div>
+        <div class="uni-cal-month-grid">${cells}</div>
+        <div class="uni-cal-foot">
+          <button type="button" class="btn btn-secondary btn-xs" data-cal-act="today">Bieżący miesiąc</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-cal-act="clear">Wyczyść</button>
+        </div>
+      `;
+    } else {
+      let monthOpts = "";
+      for (let mo = 0; mo < 12; mo++) {
+        monthOpts += `<option value="${mo}"${mo === st.viewMonth ? " selected" : ""}>${_esc(meta.monthLong[mo])}</option>`;
+      }
+
+      const wdHtml = meta.weekdays.map((w) => `<span class="uni-cal-wd">${_esc(w)}</span>`).join("");
+
+      const firstOfMonth = new Date(st.viewYear, st.viewMonth, 1, 12, 0, 0);
+      const jsDow = firstOfMonth.getDay(); // 0=Sun..6=Sat
+      const firstColDow = meta.firstDay === 7 ? 0 : meta.firstDay === 6 ? 6 : 1;
+      const leading = (jsDow - firstColDow + 7) % 7;
+      const startDate = new Date(st.viewYear, st.viewMonth, 1 - leading, 12, 0, 0);
+
+      let dayBtns = "";
+      for (let i = 0; i < 42; i++) {
+        const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + i, 12, 0, 0);
+        const dy = d.getFullYear();
+        const dm = d.getMonth();
+        const dd = d.getDate();
+        const iso = `${dy}-${_pad2(dm + 1)}-${_pad2(dd)}`;
+        const outside = dm !== st.viewMonth;
+        const isToday = dy === todayY && dm === todayM && dd === todayD;
+        const isSel = selY === dy && selM === dm && selD === dd;
+        const isWknd = d.getDay() === 0 || d.getDay() === 6;
+        dayBtns += `<button type="button" class="uni-cal-day${outside ? " is-outside" : ""}${isToday ? " is-today" : ""}${isSel ? " is-selected" : ""}${isWknd ? " is-weekend" : ""}" data-cal-day="${iso}">${dd}</button>`;
+      }
+
+      let timeBarHtml = "";
+      if (st.kind === "datetime-local") {
+        let hrOpts = "";
+        for (let h = 0; h < 24; h++) {
+          hrOpts += `<option value="${_pad2(h)}"${h === st.hour ? " selected" : ""}>${_pad2(h)}</option>`;
+        }
+        let minOpts = "";
+        for (let m = 0; m < 60; m++) {
+          minOpts += `<option value="${_pad2(m)}"${m === st.minute ? " selected" : ""}>${_pad2(m)}</option>`;
+        }
+        timeBarHtml = `
+          <div class="uni-cal-time-row">
+            <span class="uni-cal-time-lbl">🕒 Godzina (24h):</span>
+            <select class="uni-cal-time-sel" data-cal-time="hour" aria-label="Godzina">${hrOpts}</select>
+            <span class="uni-cal-time-sep">:</span>
+            <select class="uni-cal-time-sel" data-cal-time="minute" aria-label="Minuta">${minOpts}</select>
+          </div>
+        `;
+      }
+
+      sharedCalPop.innerHTML = `
+        <div class="uni-cal-head">
+          <button type="button" class="uni-cal-nav" data-cal-nav="prev-year" title="Poprzedni rok">«</button>
+          <button type="button" class="uni-cal-nav" data-cal-nav="prev-month" title="Poprzedni miesiąc">‹</button>
+          <div class="uni-cal-selectors">
+            <select class="uni-cal-month-sel" aria-label="Miesiąc">${monthOpts}</select>
+            <select class="uni-cal-year-sel" aria-label="Rok">${yearOpts}</select>
+          </div>
+          <button type="button" class="uni-cal-nav" data-cal-nav="next-month" title="Następny miesiąc">›</button>
+          <button type="button" class="uni-cal-nav" data-cal-nav="next-year" title="Następny rok">»</button>
+        </div>
+        <div class="uni-cal-weekdays">${wdHtml}</div>
+        <div class="uni-cal-grid">${dayBtns}</div>
+        ${timeBarHtml}
+        <div class="uni-cal-foot">
+          <button type="button" class="btn btn-secondary btn-xs" data-cal-act="today">${st.kind === "datetime-local" ? "Teraz" : "Dzisiaj"}</button>
+          ${st.kind === "datetime-local" ? '<button type="button" class="btn btn-primary btn-xs" data-cal-act="done">Gotowe</button>' : ""}
+          <button type="button" class="btn btn-ghost btn-xs" data-cal-act="clear">Wyczyść</button>
+        </div>
+      `;
+    }
+
+    // Wire popover controls
+    sharedCalPop.querySelectorAll("[data-cal-nav]").forEach((b) => {
+      b.addEventListener("click", (e) => {
+        e.preventDefault();
+        const dir = b.getAttribute("data-cal-nav");
+        if (dir === "prev-year") st.viewYear -= 1;
+        else if (dir === "next-year") st.viewYear += 1;
+        else if (dir === "prev-month") {
+          st.viewMonth -= 1;
+          if (st.viewMonth < 0) {
+            st.viewMonth = 11;
+            st.viewYear -= 1;
+          }
+        } else if (dir === "next-month") {
+          st.viewMonth += 1;
+          if (st.viewMonth > 11) {
+            st.viewMonth = 0;
+            st.viewYear += 1;
+          }
+        }
+        _renderSharedCalPop();
+      });
+    });
+
+    const moSel = sharedCalPop.querySelector(".uni-cal-month-sel");
+    if (moSel) {
+      moSel.addEventListener("change", () => {
+        st.viewMonth = Number(moSel.value);
+        _renderSharedCalPop();
+      });
+    }
+    const yrSel = sharedCalPop.querySelector(".uni-cal-year-sel");
+    if (yrSel) {
+      yrSel.addEventListener("change", () => {
+        st.viewYear = Number(yrSel.value);
+        _renderSharedCalPop();
+      });
+    }
+
+    sharedCalPop.querySelectorAll("[data-cal-day]").forEach((b) => {
+      b.addEventListener("click", (e) => {
+        e.preventDefault();
+        const dayIso = b.getAttribute("data-cal-day") || "";
+        if (st.kind === "datetime-local") {
+          const val = `${dayIso}T${_pad2(st.hour)}:${_pad2(st.minute)}`;
+          st.commitIso(val, true);
+          const p = dayIso.split("-").map(Number);
+          if (p.length === 3) {
+            st.viewYear = p[0];
+            st.viewMonth = p[1] - 1;
+          }
+          _renderSharedCalPop();
+        } else {
+          st.commitIso(dayIso, true);
+          _closeSharedCalPop(true);
+        }
+      });
+    });
+
+    sharedCalPop.querySelectorAll("[data-cal-pick-month]").forEach((b) => {
+      b.addEventListener("click", (e) => {
+        e.preventDefault();
+        const mIdx = Number(b.getAttribute("data-cal-pick-month"));
+        st.commitIso(`${st.viewYear}-${_pad2(mIdx + 1)}`, true);
+        _closeSharedCalPop(true);
+      });
+    });
+
+    sharedCalPop.querySelectorAll("[data-cal-time]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const which = sel.getAttribute("data-cal-time");
+        if (which === "hour") st.hour = Number(sel.value);
+        else st.minute = Number(sel.value);
+        const cur = nativeInputValDesc ? nativeInputValDesc.get.call(st.native) : st.native.value;
+        const baseDay = (String(cur || "").match(/^(\d{4}-\d{2}-\d{2})/) || [])[1] || `${todayY}-${_pad2(todayM + 1)}-${_pad2(todayD)}`;
+        st.commitIso(`${baseDay}T${_pad2(st.hour)}:${_pad2(st.minute)}`, true);
+      });
+    });
+
+    sharedCalPop.querySelectorAll("[data-cal-act]").forEach((b) => {
+      b.addEventListener("click", (e) => {
+        e.preventDefault();
+        const act = b.getAttribute("data-cal-act");
+        if (act === "clear") {
+          st.commitIso("", true);
+          _closeSharedCalPop(true);
+        } else if (act === "done") {
+          _closeSharedCalPop(true);
+        } else if (act === "today") {
+          const n = new Date();
+          if (st.kind === "month") {
+            st.commitIso(`${n.getFullYear()}-${_pad2(n.getMonth() + 1)}`, true);
+          } else if (st.kind === "datetime-local") {
+            st.hour = n.getHours();
+            st.minute = n.getMinutes();
+            st.viewYear = n.getFullYear();
+            st.viewMonth = n.getMonth();
+            st.commitIso(`${n.getFullYear()}-${_pad2(n.getMonth() + 1)}-${_pad2(n.getDate())}T${_pad2(st.hour)}:${_pad2(st.minute)}`, true);
+          } else {
+            st.commitIso(`${n.getFullYear()}-${_pad2(n.getMonth() + 1)}-${_pad2(n.getDate())}`, true);
+          }
+          _closeSharedCalPop(true);
+        }
+      });
+    });
+
+    _positionSharedCalPop();
+  }
+
+  function _openSharedCalPop(entry) {
+    if (!entry || entry.native.disabled) return;
+    const pop = _ensureSharedCalPop();
+    const curIso = nativeInputValDesc ? nativeInputValDesc.get.call(entry.native) : entry.native.value;
+    const now = new Date();
+    let viewYear = now.getFullYear();
+    let viewMonth = now.getMonth();
+    let hour = entry.kind === "datetime-local" ? now.getHours() : 9;
+    let minute = entry.kind === "datetime-local" ? Math.floor(now.getMinutes() / 5) * 5 : 0;
+
+    const m = String(curIso || "").match(/^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[T ](\d{2}):(\d{2}))?/);
+    if (m) {
+      viewYear = Number(m[1]);
+      viewMonth = Math.max(0, Math.min(11, Number(m[2]) - 1));
+      if (m[4] != null && m[5] != null) {
+        hour = Number(m[4]);
+        minute = Number(m[5]);
+      }
+    }
+
+    if (sharedCalState && sharedCalState.btn && sharedCalState.btn !== entry.btn) {
+      sharedCalState.btn.setAttribute("aria-expanded", "false");
+    }
+    sharedCalState = {
+      native: entry.native,
+      wrap: entry.wrap,
+      display: entry.display,
+      btn: entry.btn,
+      kind: entry.kind,
+      commitIso: entry.commitIso,
+      commitDisplayText: entry.commitDisplayText,
+      viewYear,
+      viewMonth,
+      hour,
+      minute,
+    };
+    entry.btn.setAttribute("aria-expanded", "true");
+    pop.classList.remove("hidden");
+    _renderSharedCalPop();
+  }
+
+  function enhanceLocaleDateInput(nativeEl) {
+    if (!nativeEl || nativeEl.tagName !== "INPUT") return null;
+    if (localeDateRegistry.has(nativeEl)) return localeDateRegistry.get(nativeEl);
+    const kind = (nativeEl.getAttribute("type") || nativeEl.type || "").toLowerCase();
+    if (kind !== "date" && kind !== "datetime-local" && kind !== "month") return null;
+    if (!nativeEl.parentNode) return null;
+    if (nativeEl.closest && nativeEl.closest("#uni-locale-cal-pop")) return null;
+
+    const meta = _getLocaleDateMeta();
+    const wrap = document.createElement("span");
+    wrap.className = "uni-date-wrap";
+    wrap.dataset.kind = kind;
+
+    const hasInlineWidth = Boolean(nativeEl.style.width);
+    const isSm = nativeEl.classList.contains("input-sm") || nativeEl.classList.contains("select-sm");
+    const inCompactCtx = Boolean(
+      hasInlineWidth ||
+        isSm ||
+        nativeEl.closest(".sent-date-lbl, .dream-date-field, .uni-date-lbl, .btn-row, .filter-bar") ||
+        (nativeEl.parentElement &&
+          nativeEl.parentElement.tagName === "LABEL" &&
+          String(nativeEl.parentElement.getAttribute("style") || "").includes("inline-flex"))
+    );
+
+    if (inCompactCtx) wrap.classList.add("uni-date-inline");
+    else wrap.classList.add("uni-date-block");
+    if (isSm) wrap.classList.add("uni-date-sm");
+
+    if (hasInlineWidth) {
+      const pxMatch = String(nativeEl.style.width).match(/^(\d+(?:\.\d+)?)px$/);
+      if (pxMatch) {
+        const minPx = kind === "month" ? 164 : kind === "datetime-local" ? 186 : nativeEl.style.fontSize === "11px" ? 126 : 134;
+        wrap.style.width = `${Math.max(Number(pxMatch[1]), minPx)}px`;
+      } else {
+        wrap.style.width = nativeEl.style.width;
+      }
+    }
+
+    const display = document.createElement("input");
+    display.type = "text";
+    display.className = "uni-date-display";
+    display.autocomplete = "off";
+    display.spellcheck = false;
+    display.inputMode = kind === "month" ? "text" : "numeric";
+    display.placeholder =
+      kind === "month" ? meta.monthPlaceholder : kind === "datetime-local" ? meta.dtPlaceholder : meta.datePlaceholder;
+    if (nativeEl.title) {
+      display.title = nativeEl.title;
+      wrap.title = nativeEl.title;
+    }
+    if (nativeEl.style.fontSize) display.style.fontSize = nativeEl.style.fontSize;
+    if (nativeEl.style.padding) display.style.padding = nativeEl.style.padding;
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "uni-date-btn";
+    btn.tabIndex = -1;
+    btn.setAttribute("aria-label", kind === "month" ? "Wybierz miesiąc" : kind === "datetime-local" ? "Wybierz datę i godzinę" : "Wybierz datę");
+    btn.setAttribute("aria-expanded", "false");
+    btn.title = kind === "month" ? "Otwórz wybór miesiąca" : "Otwórz kalendarz";
+    btn.innerHTML =
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>';
+
+    // Transfer required constraint to visible text input so native HTML5 validation focuses cleanly
+    const wasRequired = nativeEl.hasAttribute("required");
+    if (wasRequired) {
+      nativeEl.removeAttribute("required");
+      nativeEl.dataset.uniRequired = "1";
+      display.required = true;
+    }
+
+    // Place visible display FIRST inside wrap so enclosing <label> focuses display, NOT offscreen native input
+    nativeEl.parentNode.insertBefore(wrap, nativeEl);
+    wrap.appendChild(display);
+    wrap.appendChild(btn);
+    wrap.appendChild(nativeEl);
+
+    nativeEl.classList.add("uni-date-native");
+    nativeEl.dataset.uniDateEnhanced = "1";
+    nativeEl.tabIndex = -1;
+    nativeEl.setAttribute("aria-hidden", "true");
+
+    const syncAttrsFromNative = () => {
+      const dis = !!nativeEl.disabled;
+      display.disabled = dis;
+      btn.disabled = dis;
+      wrap.classList.toggle("is-disabled", dis);
+      const hid = nativeEl.hidden || nativeEl.classList.contains("hidden");
+      wrap.classList.toggle("hidden", hid);
+      if (nativeEl.title && display.title !== nativeEl.title) {
+        display.title = nativeEl.title;
+        wrap.title = nativeEl.title;
+      }
+    };
+
+    const syncDisplayFromNative = () => {
+      const iso = nativeInputValDesc ? nativeInputValDesc.get.call(nativeEl) : nativeEl.value;
+      const formatted = formatIsoToLocale(iso, kind);
+      if (display.value !== formatted) display.value = formatted;
+      display.setCustomValidity("");
+      wrap.classList.remove("is-invalid");
+    };
+
+    const commitIso = (nextIso, fireEvents) => {
+      const prevIso = nativeInputValDesc ? nativeInputValDesc.get.call(nativeEl) : nativeEl.value;
+      if (nativeInputValDesc) nativeInputValDesc.set.call(nativeEl, nextIso);
+      else nativeEl.value = nextIso;
+      syncDisplayFromNative();
+      if (fireEvents && nextIso !== prevIso) {
+        nativeEl.dispatchEvent(new Event("input", { bubbles: true }));
+        nativeEl.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    };
+
+    // Intercept programmatic el.value = "..." assignments so visible locale text stays 100% synced
+    if (nativeInputValDesc && nativeInputValDesc.configurable) {
+      Object.defineProperty(nativeEl, "value", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return nativeInputValDesc.get.call(this);
+        },
+        set(val) {
+          let str = val == null ? "" : String(val).trim();
+          if (kind === "date" && str.length > 10 && /^\d{4}-\d{2}-\d{2}[T ]/.test(str)) {
+            str = str.slice(0, 10);
+          } else if (kind === "month" && str.length > 7 && /^\d{4}-\d{2}-/.test(str)) {
+            str = str.slice(0, 7);
+          }
+          nativeInputValDesc.set.call(this, str);
+          syncDisplayFromNative();
+        },
+      });
+    }
+
+    const commitDisplayText = (allowSilentRevert) => {
+      const prevIso = nativeInputValDesc ? nativeInputValDesc.get.call(nativeEl) : nativeEl.value;
+      const parsed = parseLocaleToIso(display.value, kind, prevIso);
+      if (parsed.ok) {
+        commitIso(parsed.iso, true);
+        return true;
+      }
+      if (allowSilentRevert) {
+        const expected = kind === "month" ? meta.monthPlaceholder : kind === "datetime-local" ? meta.dtPlaceholder : meta.datePlaceholder;
+        display.setCustomValidity(`Nieprawidłowy format daty — użyj ${expected}`);
+        wrap.classList.add("is-invalid");
+      }
+      return false;
+    };
+
+    const entry = { native: nativeEl, wrap, display, btn, kind, commitIso, commitDisplayText, syncDisplayFromNative };
+    localeDateRegistry.set(nativeEl, entry);
+
+    display.addEventListener("input", () => {
+      display.setCustomValidity("");
+      wrap.classList.remove("is-invalid");
+      const prevIso = nativeInputValDesc ? nativeInputValDesc.get.call(nativeEl) : nativeEl.value;
+      const rawTrim = display.value.trim();
+      const isShortYearTyping = /[./-]\d{1,2}$/.test(rawTrim) && kind !== "month";
+      const p = isShortYearTyping ? { ok: false, iso: "" } : parseLocaleToIso(rawTrim, kind, prevIso);
+      if (p.ok && p.iso !== prevIso) {
+        if (nativeInputValDesc) nativeInputValDesc.set.call(nativeEl, p.iso);
+        else nativeEl.value = p.iso;
+        nativeEl.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      nativeEl.dispatchEvent(new Event("input", { bubbles: true }));
+      // If calendar is open and typed text already forms a valid date, live-sync calendar view
+      if (sharedCalState && sharedCalState.native === nativeEl && sharedCalPop && !sharedCalPop.classList.contains("hidden")) {
+        if (p.ok && p.iso) {
+          const mm = p.iso.match(/^(\d{4})-(\d{2})/);
+          if (mm) {
+            sharedCalState.viewYear = Number(mm[1]);
+            sharedCalState.viewMonth = Number(mm[2]) - 1;
+            _renderSharedCalPop();
+          }
+        }
+      }
+    });
+
+    display.addEventListener("blur", () => {
+      // Do not prematurely validate while clicking inside the open calendar popover
+      setTimeout(() => {
+        if (sharedCalState && sharedCalState.native === nativeEl && sharedCalPop && !sharedCalPop.classList.contains("hidden")) {
+          return;
+        }
+        commitDisplayText(true);
+      }, 0);
+    });
+
+    display.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        const ok = commitDisplayText(true);
+        if (sharedCalState && sharedCalState.native === nativeEl) {
+          _closeSharedCalPop(false);
+        }
+        if (ok) {
+          nativeEl.dispatchEvent(new CustomEvent("uni:dateenter", { bubbles: true }));
+        } else {
+          e.preventDefault();
+          display.reportValidity();
+        }
+      } else if (e.key === "ArrowDown" && (!sharedCalPop || sharedCalPop.classList.contains("hidden"))) {
+        e.preventDefault();
+        _openSharedCalPop(entry);
+      }
+    });
+
+    display.addEventListener("click", () => {
+      if (!sharedCalState || sharedCalState.native !== nativeEl || !sharedCalPop || sharedCalPop.classList.contains("hidden")) {
+        _openSharedCalPop(entry);
+      }
+    });
+
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (sharedCalState && sharedCalState.native === nativeEl && sharedCalPop && !sharedCalPop.classList.contains("hidden")) {
+        _closeSharedCalPop(true);
+      } else {
+        _openSharedCalPop(entry);
+      }
+    });
+
+    nativeEl.addEventListener("focus", () => {
+      if (document.contains(display)) display.focus();
+    });
+
+    if (nativeEl.form) {
+      nativeEl.form.addEventListener("reset", () => setTimeout(syncDisplayFromNative, 0));
+    }
+
+    const attrObs = new MutationObserver(() => syncAttrsFromNative());
+    attrObs.observe(nativeEl, { attributes: true, attributeFilter: ["disabled", "hidden", "class", "title"] });
+
+    syncAttrsFromNative();
+    syncDisplayFromNative();
+    return entry;
+  }
+
+  function initLocaleDateInputs(rootEl) {
+    const scope = rootEl || document;
+    if (scope.querySelectorAll) {
+      scope.querySelectorAll(LOCALE_DATE_SELECTOR).forEach((el) => {
+        enhanceLocaleDateInput(el);
+      });
+    }
+    if (!localeDateObserverStarted && document.body && typeof MutationObserver === "function") {
+      localeDateObserverStarted = true;
+      const domObs = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          for (const node of m.addedNodes) {
+            if (!node || node.nodeType !== 1) continue;
+            if (node.id === "uni-locale-cal-pop" || (node.classList && node.classList.contains("uni-date-wrap"))) continue;
+            if (node.matches && node.matches(LOCALE_DATE_SELECTOR)) {
+              enhanceLocaleDateInput(node);
+            } else if (node.querySelectorAll) {
+              const found = node.querySelectorAll(LOCALE_DATE_SELECTOR);
+              if (found.length) {
+                found.forEach((inp) => enhanceLocaleDateInput(inp));
+              }
+            }
+          }
+        }
+      });
+      domObs.observe(document.body, { childList: true, subtree: true });
+    }
   }
 
   window.AlfredListKit = {
     DATE_PRESETS,
     FUTURE_DATE_PRESETS,
+    getAppLocale,
+    formatIsoToLocale,
+    parseLocaleToIso,
+    enhanceLocaleDateInput,
+    initLocaleDateInputs,
     isoDateOffset,
     presetToDateBounds,
     parseAnyDateMs,
@@ -4368,6 +5281,8 @@
   };
 
   const scheduleInitLists = () => {
+    // Enhance all date/datetime/month pickers synchronously so native US masks never flash
+    initLocaleDateInputs();
     if (typeof window.requestIdleCallback === "function") {
       window.requestIdleCallback(() => initAllAdminLists(), { timeout: 600 });
     } else {

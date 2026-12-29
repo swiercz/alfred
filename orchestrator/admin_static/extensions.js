@@ -150,7 +150,7 @@
             : {
                 day_bucket: it.day_bucket || "",
                 relative_label: it.relative_label || "",
-                date_short: it.date_short || String(it.start || "").slice(0, 10),
+                date_short: it.date_short || (typeof fmtDateOnly === "function" ? fmtDateOnly(String(it.start || "").slice(0, 10)) : String(it.start || "").slice(0, 10)),
                 time_label: it.time_label || it.start_hhmm || "—",
               };
         const dayPill = (it) =>
@@ -1039,10 +1039,10 @@
       const verb = isDel ? "ODRZUCIĆ (trwale usunąć)" : "ZATWIERDZIĆ";
       const scopesStr = Object.entries(res.scope_breakdown || {}).map(([k, v]) => `${k}: ${v}`).join(" • ");
       const dateSpan = res.date_min && res.date_max
-        ? (res.date_min === res.date_max ? res.date_min : `${res.date_min} → ${res.date_max}`)
+        ? (res.date_min === res.date_max ? fmtDateOnly(res.date_min) : `${fmtDateOnly(res.date_min)} → ${fmtDateOnly(res.date_max)}`)
         : "—";
       const samplesHtml = (res.sample_facts || [])
-        .map((f) => `<div class="muted-note" style="font-size:12px">• <strong>#${f.fact_id}</strong> [${esc(f.fact_date || "—")} • ${esc(f.category)} • conf ${f.confidence}] ${esc(f.content)}</div>`)
+        .map((f) => `<div class="muted-note" style="font-size:12px">• <strong>#${f.fact_id}</strong> [${esc(fmtDateOnly(f.fact_date))} • ${esc(f.category)} • conf ${f.confidence}] ${esc(f.content)}</div>`)
         .join("");
       if (box) {
         box.className = `alert ${isDel ? "alert-err" : "alert-warn"} mt-8`;

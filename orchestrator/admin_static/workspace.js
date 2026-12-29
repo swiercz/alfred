@@ -42,10 +42,14 @@
 
   function _fmtDateShort(iso) {
     if (!iso) return "—";
+    if (typeof iso === "string" && /^\d{4}-\d{2}-\d{2}$/.test(iso.trim()) && typeof window.fmtDateOnly === "function") {
+      return window.fmtDateOnly(iso);
+    }
     try {
       const d = new Date(iso);
       if (Number.isNaN(d.getTime())) return String(iso);
-      return d.toLocaleString("pl-PL", {
+      const loc = typeof window.getAppLocale === "function" ? window.getAppLocale() : "pl-PL";
+      return d.toLocaleString(loc, {
         day: "2-digit",
         month: "2-digit",
         year: "numeric",
@@ -2006,7 +2010,7 @@
             day_bucket: ev.day_bucket || "",
             bucket_label: ev.bucket_label || ev.relative_label || "",
             relative_label: ev.relative_label || "",
-            date_short: ev.date_short || String(ev.start || "").slice(0, 10),
+            date_short: ev.date_short || (typeof window.fmtDateOnly === "function" ? window.fmtDateOnly(String(ev.start || "").slice(0, 10)) : String(ev.start || "").slice(0, 10)),
             time_label: ev.time_label || (ev.all_day ? "cały dzień" : _fmtDateShort(ev.start)),
             week_diff: typeof ev.week_diff === "number" ? ev.week_diff : null,
           };

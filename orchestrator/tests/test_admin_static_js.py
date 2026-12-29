@@ -464,6 +464,46 @@ class TestAdminStaticJs(unittest.TestCase):
         self.assertIn("expenses-vehicles-tbody", lk_src)
         self.assertIn("expenses-bills-history-tbody", lk_src)
 
+    def test_locale_aware_date_picker_and_formatting_contracts(self) -> None:
+        html_src = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        app_src = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+        lk_src = (STATIC_DIR / "list_kit.js").read_text(encoding="utf-8")
+        led_src = (STATIC_DIR / "ledger.js").read_text(encoding="utf-8")
+        css_src = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+
+        self.assertIn('<html lang="pl-PL">', html_src)
+        for fn in ("function getAppLocale()", "function fmtDateOnly(", "function fmtMonthOnly(", "window.fmtDateOnly = fmtDateOnly"):
+            self.assertIn(fn, app_src)
+
+        for sym in (
+            "LOCALE_DATE_SELECTOR",
+            "function formatIsoToLocale(",
+            "function parseLocaleToIso(",
+            "function enhanceLocaleDateInput(",
+            "function initLocaleDateInputs(",
+            "uni-locale-cal-pop",
+            'Object.defineProperty(nativeEl, "value"',
+            "initLocaleDateInputs();",
+        ):
+            self.assertIn(sym, lk_src)
+
+        for sel in (".uni-date-wrap", ".uni-date-display", ".uni-date-btn", ".uni-date-native", ".uni-cal-pop", ".uni-cal-grid", ".uni-cal-month-grid", ".uni-cal-time-row"):
+            self.assertIn(sel, css_src)
+
+        # No accidental American en-US toLocale* calls anywhere in static JS
+        for path in sorted(STATIC_DIR.glob("*.js")):
+            src = path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                re.search(r'toLocale\w*\(\s*["\']en-US["\']', src),
+                f"{path.name} must not format dates/numbers with en-US locale",
+            )
+
+        # Ledger tables and deadline pills must format dates via fmtDateOnly (not raw YYYY-MM-DD)
+        self.assertIn("fmtDateOnly(ex.expense_date)", led_src)
+        self.assertIn("fmtDateOnly(r.next_due_date)", led_src)
+        self.assertIn("fmtDateOnly(dateIso)", led_src)
+        self.assertIn("fmtDateOnly(p.last_purchased_at)", led_src)
+
 
 if __name__ == "__main__":
     unittest.main()

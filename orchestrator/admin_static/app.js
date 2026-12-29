@@ -302,19 +302,57 @@ function isoDayKey(val) {
   }
 }
 
+function getAppLocale() {
+  const docLang = (document.documentElement && document.documentElement.lang || "").trim();
+  if (docLang) {
+    if (docLang.toLowerCase() === "pl") return "pl-PL";
+    return docLang;
+  }
+  return (typeof navigator !== "undefined" && navigator.language && navigator.language.trim()) || "pl-PL";
+}
+
 function fmtDateOnly(val) {
   if (!val) return "—";
   const s = String(val).trim();
+  const loc = getAppLocale();
   const bare = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (bare) return `${bare[3]}.${bare[2]}.${bare[1]}`;
+  if (bare) {
+    const dLocal = new Date(Number(bare[1]), Number(bare[2]) - 1, Number(bare[3]), 12, 0, 0);
+    if (!Number.isNaN(dLocal.getTime())) {
+      try {
+        return dLocal.toLocaleDateString(loc, { day: "2-digit", month: "2-digit", year: "numeric" });
+      } catch {
+        return `${bare[3]}.${bare[2]}.${bare[1]}`;
+      }
+    }
+    return `${bare[3]}.${bare[2]}.${bare[1]}`;
+  }
   try {
     const d = new Date(s);
     if (Number.isNaN(d.getTime())) return s;
-    return d.toLocaleDateString("pl-PL", { day: "2-digit", month: "2-digit", year: "numeric" });
+    return d.toLocaleDateString(loc, { day: "2-digit", month: "2-digit", year: "numeric" });
   } catch {
     return s;
   }
 }
+
+function fmtMonthOnly(val) {
+  if (!val) return "—";
+  const s = String(val).trim();
+  const m = s.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return s;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, 1, 12, 0, 0);
+  if (Number.isNaN(d.getTime())) return s;
+  try {
+    return d.toLocaleDateString(getAppLocale(), { month: "long", year: "numeric" });
+  } catch {
+    return `${m[2]}.${m[1]}`;
+  }
+}
+
+window.getAppLocale = getAppLocale;
+window.fmtDateOnly = fmtDateOnly;
+window.fmtMonthOnly = fmtMonthOnly;
 
 function factDateSourceMeta(src) {
   const s = String(src || "created").toLowerCase();
@@ -342,11 +380,13 @@ function fmtTime(iso) {
   }
   try {
     const d = new Date(iso);
-    return d.toLocaleString("pl-PL", { dateStyle: "short", timeStyle: "medium" });
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString(getAppLocale(), { dateStyle: "short", timeStyle: "medium" });
   } catch {
     return String(iso);
   }
 }
+window.fmtTime = fmtTime;
 
 function showToast(msg, isErr = false) {
   const stack = $("#toast-stack");
@@ -9091,7 +9131,7 @@ function describeCalendarTimingClient(it) {
       day_bucket: String(it.day_bucket),
       bucket_label: String(it.bucket_label || it.relative_label),
       relative_label: String(it.relative_label),
-      date_short: String(it.date_short || String(it.start || "").slice(0, 10)),
+      date_short: String(it.date_short || fmtDateOnly(String(it.start || "").slice(0, 10))),
       time_label: String(it.time_label || (it.all_day ? "cały dzień" : (it.start_hhmm || ""))),
       week_diff: typeof it.week_diff === "number" ? it.week_diff : null,
     };
@@ -9103,7 +9143,7 @@ function describeCalendarTimingClient(it) {
       day_bucket: "later",
       bucket_label: "Zaplanowane",
       relative_label: "",
-      date_short: raw.slice(0, 10) || "—",
+      date_short: raw ? fmtDateOnly(raw.slice(0, 10)) : "—",
       time_label: it?.all_day ? "cały dzień" : (it?.start_hhmm || "—"),
       week_diff: null,
     };
