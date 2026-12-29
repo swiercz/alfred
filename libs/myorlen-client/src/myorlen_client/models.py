@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import datetime as dt
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -152,6 +153,82 @@ class MyOrlenAgreement:
 
 
 @dataclass(frozen=True)
+class MyOrlenPayment:
+    """Recorded customer payment from `/crm/get-client-payments`."""
+
+    document_date: dt.date | None
+    document_number: str
+    value: Decimal
+    payment_type: str = ""
+    description: str = ""
+    client_number: str = ""
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_api(cls, data: Mapping[str, Any]) -> "MyOrlenPayment":
+        val = parse_decimal(data.get("Value"), Decimal("0.00")) or Decimal("0.00")
+        return cls(
+            document_date=parse_date(data.get("DocumentDate") or data.get("Date")),
+            document_number=_s(data.get("DocumentNumber")),
+            value=val.quantize(Decimal("0.01")),
+            payment_type=_s(data.get("PaymentType")),
+            description=_s(data.get("Description")),
+            client_number=_s(data.get("ClientNumber")),
+            raw=dict(data),
+        )
+
+
+def compute_attributed_period_date(
+    period_start: dt.date | None,
+    period_end: dt.date | None,
+    *,
+    sell_date: dt.date | None = None,
+    issue_date: dt.date | None = None,
+    due_date: dt.date | None = None,
+) -> dt.date:
+    """Determine the accounting date attributed to the invoice's billing period (NOT its issue date).
+
+    Rules:
+    - If both `period_start` and `period_end` are present and valid (`period_start <= period_end`):
+      - Count days covered in each `(year, month)` across `[period_start, period_end]`.
+      - When the period spans 1 dominant calendar month (e.g. `2026-11-01..2026-11-30`, or
+        `2026-07-31..2026-08-31` with a 1-day meter overhang, or `2026-10-01..2026-11-01`),
+        pick the last covered day of that dominant month!
+      - When the period genuinely spans multiple full months (e.g. 2-month settlement
+        `2026-09-01..2026-10-31`), pick `period_end` (the closing month of the settlement;
+        analytics pro-rates multi-month periods across all covered months).
+    - Fallbacks: `period_end` -> `period_start` -> `sell_date` -> `issue_date` -> `due_date` -> today.
+    """
+    if period_start is not None and period_end is not None and period_start <= period_end:
+        if period_start == period_end:
+            return period_end
+        # Count days per (year, month) in [period_start, period_end]
+        counts: list[tuple[tuple[int, int], int, dt.date]] = []
+        y, m = period_start.year, period_start.month
+        while (y, m) <= (period_end.year, period_end.month):
+            m_first = dt.date(y, m, 1)
+            m_last = dt.date(y, m, calendar.monthrange(y, m)[1])
+            seg_lo = max(period_start, m_first)
+            seg_hi = min(period_end, m_last)
+            days_in_m = (seg_hi - seg_lo).days + 1
+            if days_in_m > 0:
+                counts.append(((y, m), days_in_m, seg_hi))
+            if m == 12:
+                y, m = y + 1, 1
+            else:
+                m += 1
+        if counts:
+            total_days = sum(c[1] for c in counts)
+            # If the last month has only a tiny 1-2 day boundary overhang (e.g. 2026-10-01..2026-11-01),
+            # attribute to the dominant preceding month instead of leaking into the next month!
+            best_ym, best_days, best_hi = max(counts, key=lambda c: (c[1], c[0]))
+            if best_days / max(1, total_days) >= 0.70:
+                return best_hi
+            return period_end
+    return period_end or period_start or sell_date or issue_date or due_date or dt.date.today()
+
+
+@dataclass(frozen=True)
 class MyOrlenInvoice:
     """Gas invoice / forecast instalment from `/crm/get-invoices-v2`."""
 
@@ -166,7 +243,7 @@ class MyOrlenInvoice:
     is_paid: bool
     status: str = ""
     invoice_type: str = ""
-    temp_type: str = ""  # 'R' settlement, 'P'/'B' forecast instalment
+    temp_type: str = ""  # 'R'/'E' settlement, 'P'/'B' forecast instalment
     is_credit_note: bool = False
     is_interest_note: bool = False
     agreement_number: str = ""
@@ -175,6 +252,8 @@ class MyOrlenInvoice:
     wear_kwh: Decimal | None = None
     iban: str = ""
     pdf_print_allowed: bool = True
+    automatic_payment_date: dt.date | None = None
+    paid_date: dt.date | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @property
@@ -184,9 +263,20 @@ class MyOrlenInvoice:
         return tt in ("P", "B") or "PROGNOZ" in tt or "FORECAST" in tt or "PROGNOZ" in it
 
     @property
+    def attributed_period_date(self) -> dt.date:
+        """Accounting date attributed to the invoice's billing period (for monthly attribution)."""
+        return compute_attributed_period_date(
+            self.period_start,
+            self.period_end,
+            sell_date=self.sell_date,
+            issue_date=self.issue_date,
+            due_date=self.due_date,
+        )
+
+    @property
     def effective_date(self) -> dt.date:
-        """Best billing date for accounting: issue_date -> due_date -> period_end -> today."""
-        return self.issue_date or self.due_date or self.period_end or dt.date.today()
+        """Billing-period attributed date (use `issue_date` for invoice issuance date)."""
+        return self.attributed_period_date
 
     @property
     def effective_amount(self) -> Decimal:
@@ -237,5 +327,7 @@ class MyOrlenInvoice:
             wear_kwh=wear_kwh,
             iban=_s(data.get("Iban")),
             pdf_print_allowed=bool(data.get("PDFPrintAllowed", True)),
+            automatic_payment_date=parse_date(data.get("AutomaticPaymentDate")),
+            paid_date=parse_date(data.get("PaymentDate") or data.get("DatePaid") or data.get("PaidDate")),
             raw=dict(data),
         )

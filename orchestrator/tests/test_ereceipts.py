@@ -138,6 +138,7 @@ class _FakeCursor:
             "",
             "",
             ex.get("payer_splits") or [],
+            ex.get("utility_meta") or {},
         )
 
     @staticmethod
@@ -204,7 +205,9 @@ class _FakeCursor:
             key = params[0]
             for ex in self.pg.expenses:
                 if ex.get("external_receipt_key") == key:
-                    if q.startswith("select 1 ") or q.startswith("select expense_id from"):
+                    if q.startswith("select expense_id, expense_date, utility_meta_json"):
+                        self._rows = [(ex["expense_id"], ex["expense_date"], ex.get("utility_meta") or {}, ex.get("l3_fact_id"))]
+                    elif q.startswith("select 1 ") or q.startswith("select expense_id from"):
                         self._rows = [(ex["expense_id"],)]
                     else:
                         self._rows = [self._exp_tuple(ex)]
@@ -296,8 +299,17 @@ class _FakeCursor:
                 if r["recurring_id"] == rid:
                     r["next_due_date"] = new_due
                     return
+        elif "update expenses set expense_date = %s, utility_meta_json = %s" in q:
+            new_d, umeta_raw, new_notes, eid = params[0], params[1], params[2], int(params[3])
+            for ex in self.pg.expenses:
+                if ex["expense_id"] == eid:
+                    ex["expense_date"] = new_d
+                    ex["utility_meta"] = json.loads(umeta_raw) if isinstance(umeta_raw, str) else (umeta_raw or {})
+                    ex["notes"] = new_notes
+                    return
         elif "insert into expenses" in q:
             eid = len(self.pg.expenses) + 1
+            has_umeta = "utility_meta_json" in q
             row = {
                 "expense_id": eid,
                 "title": params[0],
@@ -324,7 +336,8 @@ class _FakeCursor:
                 "fuel_liters": params[21],
                 "valid_until": params[22],
                 "items": json.loads(params[23]) if isinstance(params[23], str) else (params[23] or []),
-                "notes": params[24],
+                "utility_meta": (json.loads(params[24]) if isinstance(params[24], str) else (params[24] or {})) if has_umeta else {},
+                "notes": params[25] if has_umeta else params[24],
                 "l3_fact_id": None,
             }
             self.pg.expenses.append(row)
@@ -1500,6 +1513,13 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
                     self._on_upd(mc.MyOrlenSession(auth_token="myorlen_tok_rotated", automatic_login_token="myorlen_auto_2", device_id="dev_abc", username="przemek@example.com", auth_method="orlenid"))
                 yield from self._invs
 
+            def get_client_payments(self):
+                return [
+                    mc.MyOrlenPayment.from_api(
+                        {"DocumentDate": "2026-11-22T00:00:00Z", "DocumentNumber": "KP/555", "Value": 418.70}
+                    )
+                ]
+
             def download_invoice_pdf(self, num: str) -> bytes | None:
                 return f"%PDF-1.4\n{num}".encode("ascii")
 
@@ -1511,6 +1531,13 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         self.assertEqual(pg.expenses[0]["expense_section"], "bills")
         self.assertEqual(pg.expenses[0]["source"], "eparagon_myorlen")
         self.assertEqual(pg.expenses[0]["document_type"], "invoice")
+        # Attributed to billing period end (2026-10-31), NOT issue date (2026-11-14), while preserving BOTH issue_date & paid_date in metadata!
+        self.assertEqual(pg.expenses[0]["expense_date"], dt.date(2026, 10, 31))
+        self.assertEqual(pg.expenses[0]["utility_meta"]["issue_date"], "2026-11-14")
+        self.assertEqual(pg.expenses[0]["utility_meta"]["paid_date"], "2026-11-22")
+        self.assertEqual(pg.expenses[0]["utility_meta"]["period_start"], "2026-09-01")
+        self.assertEqual(pg.expenses[0]["utility_meta"]["period_end"], "2026-10-31")
+        self.assertEqual(pg.expenses[0]["utility_meta"]["wear_m3"], 98.4)
         self.assertIsNone(pg.expenses[0]["recurring_id"])
         # Rotated token persisted!
         raw_after = pg.get_receipt_provider_account(aid, include_secrets=True)

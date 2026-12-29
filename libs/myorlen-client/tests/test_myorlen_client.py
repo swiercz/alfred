@@ -12,7 +12,10 @@ from myorlen_client import (
     MyOrlenClient,
     MyOrlenInvoice,
     MyOrlenMfaRequired,
+    MyOrlenPayment,
     MyOrlenSession,
+    compute_attributed_period_date,
+    match_payments_to_invoices,
 )
 
 
@@ -198,6 +201,8 @@ class TestMyOrlenClient(unittest.TestCase):
         }
 
         def _fake_raw(self_cli, method, url, *, headers=None, json_body=None, form_data=None):
+            if "loadAfter30Days=true" in url:
+                return 200, url, {}, json.dumps({"Code": 0, "HasMoreRecords": False, "InvoicesList": []}).encode("utf-8")
             if "pageNumber=1" in url:
                 return 200, url, {}, json.dumps(page1).encode("utf-8")
             if "pageNumber=2" in url:
@@ -233,6 +238,74 @@ class TestMyOrlenClient(unittest.TestCase):
             pdf = cli.download_invoice_pdf("FV/2026/12/001")
             assert pdf is not None
             self.assertTrue(pdf.startswith(b"%PDF-1.4"))
+
+    def test_billing_period_attribution_and_client_payment_date_matching(self) -> None:
+        # 1. Billing period attribution (NOT issue date!)
+        self.assertEqual(
+            compute_attributed_period_date(dt.date(2026, 11, 1), dt.date(2026, 11, 30), issue_date=dt.date(2026, 12, 2)),
+            dt.date(2026, 11, 30),
+        )
+        # 1-day meter overhang at start (July 31 - Aug 31 -> August!)
+        self.assertEqual(
+            compute_attributed_period_date(dt.date(2026, 7, 31), dt.date(2026, 8, 31), issue_date=dt.date(2026, 9, 1)),
+            dt.date(2026, 8, 31),
+        )
+        # 1-day boundary overhang at end (Oct 1 - Nov 1 -> October!)
+        self.assertEqual(
+            compute_attributed_period_date(dt.date(2026, 10, 1), dt.date(2026, 11, 1), issue_date=dt.date(2026, 11, 3)),
+            dt.date(2026, 10, 31),
+        )
+        # Single-day interest note keeps exact date
+        self.assertEqual(
+            compute_attributed_period_date(dt.date(2026, 12, 2), dt.date(2026, 12, 2), issue_date=dt.date(2026, 12, 2)),
+            dt.date(2026, 12, 2),
+        )
+
+        # 2. Match /crm/get-client-payments onto paid invoices (exact, combined + interest note, slight balance offset)
+        inv_nov = MyOrlenInvoice.from_api(
+            {
+                "Number": "P/0014/26",
+                "Date": "2026-12-02T00:00:00Z",
+                "StartDate": "2026-11-01T00:00:00Z",
+                "EndDate": "2026-11-30T00:00:00Z",
+                "PayingDeadlineDate": "2026-12-16T00:00:00Z",
+                "GrossAmount": 678.11,
+                "IsPaid": True,
+            }
+        )
+        inv_may = MyOrlenInvoice.from_api(
+            {
+                "Number": "P/0005/26",
+                "Date": "2026-06-02T00:00:00Z",
+                "StartDate": "2026-05-01T00:00:00Z",
+                "EndDate": "2026-05-31T00:00:00Z",
+                "PayingDeadlineDate": "2026-06-16T00:00:00Z",
+                "GrossAmount": 323.50,
+                "IsPaid": True,
+            }
+        )
+        note_may = MyOrlenInvoice.from_api(
+            {
+                "Number": "NO/0001/26",
+                "Date": "2026-06-02T00:00:00Z",
+                "StartDate": "2026-06-02T00:00:00Z",
+                "EndDate": "2026-06-02T00:00:00Z",
+                "PayingDeadlineDate": "2026-06-16T00:00:00Z",
+                "GrossAmount": 0.42,
+                "IsPaid": True,
+                "IsInterestNote": True,
+            }
+        )
+        pays = [
+            MyOrlenPayment.from_api({"DocumentDate": "2026-12-10T00:00:00Z", "DocumentNumber": "KP/1", "Value": 674.07}),
+            MyOrlenPayment.from_api({"DocumentDate": "2026-06-05T00:00:00Z", "DocumentNumber": "KP/2", "Value": 323.92}),
+        ]
+        matched = match_payments_to_invoices([inv_nov, inv_may, note_may], pays)
+        self.assertEqual(matched["P/0014/26"], (dt.date(2026, 12, 10), "client_payments"))
+        self.assertEqual(matched["P/0005/26"], (dt.date(2026, 6, 5), "client_payments"))
+        self.assertEqual(matched["NO/0001/26"], (dt.date(2026, 6, 5), "client_payments"))
+        self.assertEqual(inv_nov.effective_date, dt.date(2026, 11, 30))
+        self.assertEqual(inv_nov.issue_date, dt.date(2026, 12, 2))
 
 
 if __name__ == "__main__":

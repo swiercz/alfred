@@ -2097,7 +2097,7 @@ _EXPENSE_SELECT_COLS = """
     e.expense_section, e.document_type, e.document_number, e.vehicle_id,
     e.vehicle_expense_type, e.odometer_km, e.fuel_liters, e.valid_until,
     v.name AS vehicle_name, v.vehicle_type AS vehicle_type,
-    e.payer_splits_json
+    e.payer_splits_json, e.utility_meta_json
 """
 
 _RECURRING_SELECT_COLS = """
@@ -2250,6 +2250,13 @@ class ExpenseManager:
         payer_splits = [dict(s) for s in raw_splits if isinstance(s, Mapping) and s.get("payer")] if isinstance(raw_splits, list) else []
         if len(payer_splits) < 2:
             payer_splits = []
+        raw_umeta = r[30] if len(r) > 30 else {}
+        if isinstance(raw_umeta, str):
+            try:
+                raw_umeta = json.loads(raw_umeta)
+            except Exception:
+                raw_umeta = {}
+        utility_meta = dict(raw_umeta) if isinstance(raw_umeta, Mapping) else {}
         paid_by_s = str(r[7] or "przemek")
         cur_s = str(r[3] or "PLN")
         split_mode = str(payer_splits[0].get("mode") or "percent") if payer_splits else "single"
@@ -2298,6 +2305,7 @@ class ExpenseManager:
             "valid_until": val_until,
             "items": norm_items,
             "items_category_breakdown": item_breakdown,
+            "utility_meta": utility_meta,
             "l3_fact_id": int(r[14]) if r[14] is not None else None,
             "notes": str(r[15] or ""),
             "created_at": r[16].isoformat() if r[16] else None,
@@ -2466,6 +2474,7 @@ class ExpenseManager:
         fuel_liters: Any = None,
         valid_until: Any = None,
         items: Sequence[Any] | None = None,
+        utility_meta: Mapping[str, Any] | None = None,
         notes: str = "",
     ) -> dict[str, Any]:
         clean_title = re.sub(r"\s+", " ", str(title or "").strip())
@@ -2528,6 +2537,7 @@ class ExpenseManager:
                 pass
         eff_valid_until = parse_date_safe(valid_until) if valid_until else None
         eff_items = self._normalize_expense_items(items)
+        eff_umeta = dict(utility_meta) if isinstance(utility_meta, Mapping) else {}
         eff_notes = str(notes or "").strip()[:500]
         eff_ext_key = str(external_receipt_key or "").strip()[:160] or None
 
@@ -2567,9 +2577,9 @@ class ExpenseManager:
                     expense_date, source, expense_section, document_type, document_number,
                     receipt_asset_uri, external_receipt_key, recurring_id, recurring_period_key,
                     vehicle_id, vehicle_expense_type, odometer_km, fuel_liters, valid_until,
-                    items_json, notes
+                    items_json, utility_meta_json, notes
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s)
                 RETURNING expense_id
                 """,
                 (
@@ -2578,7 +2588,9 @@ class ExpenseManager:
                     eff_date, source, eff_sec, eff_doc_type, eff_doc_num,
                     receipt_asset_uri, eff_ext_key, recurring_id, recurring_period_key,
                     eff_vid, eff_vet, eff_odo, eff_liters, eff_valid_until,
-                    json.dumps(eff_items, ensure_ascii=False), eff_notes,
+                    json.dumps(eff_items, ensure_ascii=False),
+                    json.dumps(eff_umeta, ensure_ascii=False),
+                    eff_notes,
                 ),
             )
             new_id = int(cur.fetchone()[0])
@@ -3698,6 +3710,622 @@ class ExpenseManager:
             "skipped_once_count": skipped_once_count,
             "total_amount_pln": float(total_amount.quantize(Decimal("0.01"))),
             "per_rule": per_rule,
+        }
+
+    # ------------------------------------------------------------------
+    # Media / Utilities Analytics (Gas m3/kWh/PLN + YoY Shadow Comparison)
+    # ------------------------------------------------------------------
+
+    _UTILITY_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+        ("gas", re.compile(r"\b(?:gaz\w*|pgnig|myorlen|orlen\s+gaz)\b", re.IGNORECASE)),
+        ("electricity", re.compile(r"\b(?:prad\w*|energi\w*|tauron|pge|enea|energa|stoen|e\.on|innogy)\b", re.IGNORECASE)),
+        ("water", re.compile(r"\b(?:wod\w*|sciek\w*|mpwik|wodociag\w*)\b", re.IGNORECASE)),
+        ("heating", re.compile(r"\b(?:ogrzewan\w*|ciepl\w*|fortum|veolia|mpec)\b", re.IGNORECASE)),
+    )
+    _UTILITY_LABELS: dict[str, dict[str, str]] = {
+        "gas": {"label": "Gaz", "icon": "🔥", "unit": "m³", "energy_unit": "kWh"},
+        "electricity": {"label": "Prąd", "icon": "⚡", "unit": "kWh", "energy_unit": "kWh"},
+        "water": {"label": "Woda i ścieki", "icon": "💧", "unit": "m³", "energy_unit": ""},
+        "heating": {"label": "Ogrzewanie / Ciepło", "icon": "🌡️", "unit": "GJ", "energy_unit": ""},
+        "all": {"label": "Wszystkie media", "icon": "🌐", "unit": "", "energy_unit": ""},
+    }
+    _PL_MONTH_SHORT = ("", "Sty", "Lut", "Mar", "Kwi", "Maj", "Cze", "Lip", "Sie", "Wrz", "Paź", "Lis", "Gru")
+    _PL_MONTH_FULL = (
+        "",
+        "Styczeń", "Luty", "Marzec", "Kwiecień", "Maj", "Czerwiec",
+        "Lipiec", "Sierpień", "Wrzesień", "Październik", "Listopad", "Grudzień",
+    )
+    _NOTE_PERIOD_RE = re.compile(r"okres\s+(\d{4}-\d{2}-\d{2})\s*[–-]\s*(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
+    _NOTE_M3_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*m[³3]", re.IGNORECASE)
+    _NOTE_KWH_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*kwh", re.IGNORECASE)
+    _NOTE_ISSUE_RE = re.compile(r"wystawiona:\s*(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
+    _NOTE_PAID_RE = re.compile(r"opłacona:\s*(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
+    _NOTE_DUE_RE = re.compile(r"termin\s+płatności:\s*(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
+
+    @classmethod
+    def _detect_utility_type(cls, exp: Mapping[str, Any]) -> str | None:
+        um = exp.get("utility_meta") if isinstance(exp.get("utility_meta"), Mapping) else {}
+        explicit = str(um.get("utility_type") or "").strip().lower()
+        if explicit in ("gas", "electricity", "water", "heating"):
+            return explicit
+        src = str(exp.get("source") or "").strip().lower()
+        if src == "eparagon_myorlen":
+            return "gas"
+        hay = _fold(f"{exp.get('title') or ''} {exp.get('merchant') or ''} {exp.get('notes') or ''}")
+        if not hay:
+            return None
+        # Exclude fuel/car expenses ("gaz LPG", "orlen paliwo") from household gas utility!
+        if str(exp.get("expense_section") or "") == "vehicles" or exp.get("vehicle_id"):
+            return None
+        if re.search(r"\b(?:lpg|tankowan|paliw|stacja\s+paliw)\b", hay):
+            return None
+        for utype, pat in cls._UTILITY_TYPE_PATTERNS:
+            if pat.search(hay):
+                return utype
+        return None
+
+    @classmethod
+    def _extract_utility_record(cls, exp: Mapping[str, Any], utype: str) -> dict[str, Any]:
+        """Extract normalized billing period, issue/paid/due dates, and consumption for a utility expense."""
+        um = exp.get("utility_meta") if isinstance(exp.get("utility_meta"), Mapping) else {}
+        notes = str(exp.get("notes") or "")
+        exp_date = parse_date_safe(exp.get("expense_date"))
+        amt = round(float(exp.get("amount") or 0.0), 2)
+
+        def _opt_date(val: Any) -> dt.date | None:
+            if isinstance(val, dt.date) and not isinstance(val, dt.datetime):
+                return val
+            s = str(val or "").strip()[:10]
+            if len(s) == 10 and s[4] == "-" and s[7] == "-":
+                try:
+                    return dt.date.fromisoformat(s)
+                except ValueError:
+                    return None
+            return None
+
+        p_start = _opt_date(um.get("period_start"))
+        p_end = _opt_date(um.get("period_end"))
+        if p_start is None and p_end is None:
+            m_per = cls._NOTE_PERIOD_RE.search(notes)
+            if m_per:
+                p_start = _opt_date(m_per.group(1))
+                p_end = _opt_date(m_per.group(2))
+
+        issue_d = _opt_date(um.get("issue_date"))
+        if issue_d is None:
+            m_iss = cls._NOTE_ISSUE_RE.search(notes)
+            if m_iss:
+                issue_d = _opt_date(m_iss.group(1))
+
+        paid_d = _opt_date(um.get("paid_date"))
+        if paid_d is None:
+            m_pd = cls._NOTE_PAID_RE.search(notes)
+            if m_pd:
+                paid_d = _opt_date(m_pd.group(1))
+
+        due_d = _opt_date(um.get("due_date"))
+        if due_d is None:
+            m_due = cls._NOTE_DUE_RE.search(notes)
+            if m_due:
+                due_d = _opt_date(m_due.group(1))
+
+        wear_m3: float | None = None
+        if um.get("wear_m3") not in (None, ""):
+            try:
+                v = float(um["wear_m3"])
+                if v > 0:
+                    wear_m3 = round(v, 3)
+            except (TypeError, ValueError):
+                pass
+        if wear_m3 is None:
+            m_m3 = cls._NOTE_M3_RE.search(notes)
+            if m_m3:
+                try:
+                    v = float(m_m3.group(1).replace(",", "."))
+                    if v > 0:
+                        wear_m3 = round(v, 3)
+                except ValueError:
+                    pass
+
+        wear_kwh: float | None = None
+        if um.get("wear_kwh") not in (None, ""):
+            try:
+                v = float(um["wear_kwh"])
+                if v > 0:
+                    wear_kwh = round(v, 2)
+            except (TypeError, ValueError):
+                pass
+        if wear_kwh is None:
+            m_kw = cls._NOTE_KWH_RE.search(notes)
+            if m_kw:
+                try:
+                    v = float(m_kw.group(1).replace(",", "."))
+                    if v > 0:
+                        wear_kwh = round(v, 2)
+                except ValueError:
+                    pass
+
+        doc_num = str(exp.get("document_number") or "").strip()
+        is_interest = bool(um.get("is_interest_note", False)) or "nota odsetkowa" in notes.lower() or doc_num.upper().startswith("NO/")
+        is_forecast = bool(um.get("is_forecast", False)) or "prognoza" in notes.lower()
+        is_credit = bool(um.get("is_credit_note", False)) or "korekta" in notes.lower()
+        if "is_paid" in um:
+            is_paid = bool(um.get("is_paid"))
+        elif "do zapłaty" in notes.lower() or ("termin płatności:" in notes.lower() and "opłacona" not in notes.lower()):
+            is_paid = False
+        else:
+            is_paid = True
+
+        # Determine canonical attributed date from billing period (NOT issue date!)
+        if p_start and p_end and p_start <= p_end:
+            attr_ym_counts: list[tuple[tuple[int, int], int, dt.date]] = []
+            cy, cm = p_start.year, p_start.month
+            while (cy, cm) <= (p_end.year, p_end.month):
+                mf = dt.date(cy, cm, 1)
+                ml = dt.date(cy, cm, calendar.monthrange(cy, cm)[1])
+                lo, hi = max(p_start, mf), min(p_end, ml)
+                d_cnt = (hi - lo).days + 1
+                if d_cnt > 0:
+                    attr_ym_counts.append(((cy, cm), d_cnt, hi))
+                cy, cm = (cy + 1, 1) if cm == 12 else (cy, cm + 1)
+            tot_d = sum(c[1] for c in attr_ym_counts) or 1
+            best_ym, best_d, best_hi = max(attr_ym_counts, key=lambda c: (c[1], c[0]))
+            attr_date = best_hi if (best_d / tot_d) >= 0.70 else p_end
+        else:
+            attr_date = p_end or p_start or exp_date
+
+        unit_m3 = round(amt / wear_m3, 4) if (wear_m3 and wear_m3 > 0 and not is_interest) else None
+        unit_kwh = round(amt / wear_kwh, 4) if (wear_kwh and wear_kwh > 0 and not is_interest) else None
+
+        kind_lbl = str(um.get("kind_label") or "").strip()
+        if not kind_lbl:
+            kind_lbl = "Nota odsetkowa" if is_interest else ("Korekta" if is_credit else ("Prognoza" if is_forecast else "Rozliczeniowa"))
+
+        return {
+            "expense_id": int(exp["expense_id"]),
+            "utility_type": utype,
+            "title": str(exp.get("title") or ""),
+            "merchant": str(exp.get("merchant") or ""),
+            "document_number": doc_num,
+            "amount": amt,
+            "currency": str(exp.get("currency") or "PLN"),
+            "expense_date": exp_date.isoformat(),
+            "attributed_date": attr_date.isoformat(),
+            "attributed_month": attr_date.strftime("%Y-%m"),
+            "period_start": p_start.isoformat() if p_start else None,
+            "period_end": p_end.isoformat() if p_end else None,
+            "issue_date": issue_d.isoformat() if issue_d else None,
+            "due_date": due_d.isoformat() if due_d else None,
+            "paid_date": paid_d.isoformat() if paid_d else None,
+            "paid_date_source": um.get("paid_date_source"),
+            "is_paid": is_paid,
+            "is_forecast": is_forecast,
+            "is_interest_note": is_interest,
+            "is_credit_note": is_credit,
+            "kind_label": kind_lbl,
+            "wear_m3": wear_m3,
+            "wear_kwh": wear_kwh,
+            "unit_price_pln_m3": unit_m3,
+            "unit_price_pln_kwh": unit_kwh,
+            "agreement_number": str(um.get("agreement_number") or ""),
+            "receipt_asset_uri": exp.get("receipt_asset_uri"),
+            "source": str(exp.get("source") or ""),
+            "notes": notes,
+        }
+
+    @staticmethod
+    def _allocate_record_to_months(rec: Mapping[str, Any], *, allocation_mode: str = "period") -> list[tuple[str, float]]:
+        """Return `[(YYYY-MM, weight_fraction), ...]` summing to 1.0 for a utility invoice."""
+        if allocation_mode == "booked":
+            return [(str(rec["expense_date"])[:7], 1.0)]
+        ps_s = rec.get("period_start")
+        pe_s = rec.get("period_end")
+        if ps_s and pe_s:
+            try:
+                ps = dt.date.fromisoformat(str(ps_s)[:10])
+                pe = dt.date.fromisoformat(str(pe_s)[:10])
+                if ps <= pe:
+                    if ps == pe:
+                        return [(pe.strftime("%Y-%m"), 1.0)]
+                    segs: list[tuple[str, int]] = []
+                    cy, cm = ps.year, ps.month
+                    while (cy, cm) <= (pe.year, pe.month):
+                        mf = dt.date(cy, cm, 1)
+                        ml = dt.date(cy, cm, calendar.monthrange(cy, cm)[1])
+                        lo, hi = max(ps, mf), min(pe, ml)
+                        d_cnt = (hi - lo).days + 1
+                        if d_cnt > 0:
+                            segs.append((f"{cy:04d}-{cm:02d}", d_cnt))
+                        cy, cm = (cy + 1, 1) if cm == 12 else (cy, cm + 1)
+                    if segs:
+                        tot = sum(s[1] for s in segs)
+                        # Snap tiny 1-2 day boundary overhangs (e.g. 2026-07-31..2026-08-31) cleanly into the dominant month!
+                        dom_m, dom_d = max(segs, key=lambda s: (s[1], s[0]))
+                        if len(segs) >= 2 and (tot - dom_d) <= 2 and (dom_d / max(1, tot)) >= 0.85:
+                            return [(dom_m, 1.0)]
+                        return [(m_k, d_cnt / tot) for m_k, d_cnt in segs]
+            except ValueError:
+                pass
+        return [(str(rec.get("attributed_month") or str(rec["expense_date"])[:7]), 1.0)]
+
+    @staticmethod
+    def _pct_delta(cur: float, prev: float) -> float | None:
+        if prev <= 0.0:
+            return None
+        return round(((cur - prev) / prev) * 100.0, 1)
+
+    def get_utilities_analytics(
+        self,
+        *,
+        utility_type: str = "gas",
+        period_mode: str = "rolling_12m",
+        year: str | int | None = None,
+        include_forecasts: bool = True,
+        include_interest_notes: bool = False,
+        allocation_mode: str = "period",
+        scope: str = "",
+        include_vaults: bool = False,
+        allowed_scopes: Sequence[str] | None = None,
+        today_override: dt.date | None = None,
+    ) -> dict[str, Any]:
+        """Compute utility/media trend analytics with month-by-month YoY shadow comparison."""
+        today = today_override or dt.date.today()
+        ut_req = (utility_type or "gas").strip().lower()
+        if ut_req not in self._UTILITY_LABELS:
+            ut_req = "gas"
+        pmode = (period_mode or "rolling_12m").strip().lower()
+        if pmode not in ("rolling_12m", "year", "rolling_24m"):
+            pmode = "rolling_12m"
+        alloc = "booked" if (allocation_mode or "").strip().lower() == "booked" else "period"
+
+        all_exps = self.list_expenses(
+            scope=scope,
+            include_vaults=include_vaults,
+            allowed_scopes=allowed_scopes,
+            limit=2500,
+            lightweight=True,
+        )
+
+        # Classify all utility bills and tally available utility types
+        util_counts: dict[str, int] = {"gas": 0, "electricity": 0, "water": 0, "heating": 0}
+        records: list[dict[str, Any]] = []
+        for ex in all_exps:
+            ut = self._detect_utility_type(ex)
+            if not ut:
+                continue
+            util_counts[ut] = util_counts.get(ut, 0) + 1
+            if ut_req != "all" and ut != ut_req:
+                continue
+            records.append(self._extract_utility_record(ex, ut))
+
+        # Sort invoices newest attributed period first
+        records.sort(key=lambda r: (r["attributed_date"], r.get("issue_date") or "", r["expense_id"]), reverse=True)
+
+        # Filter records for chart/KPI aggregation (invoice table still flags interest notes & forecasts)
+        chart_records = [
+            r
+            for r in records
+            if (include_forecasts or not r["is_forecast"]) and (include_interest_notes or not r["is_interest_note"])
+        ]
+
+        # Aggregate every month across full history so YoY lookbacks always resolve accurately
+        month_buckets: dict[str, dict[str, Any]] = {}
+        available_years_set: set[int] = set()
+        for r in chart_records:
+            allocs = self._allocate_record_to_months(r, allocation_mode=alloc)
+            for mk, frac in allocs:
+                try:
+                    available_years_set.add(int(mk[:4]))
+                except ValueError:
+                    pass
+                b = month_buckets.setdefault(
+                    mk,
+                    {"wear_m3": 0.0, "wear_kwh": 0.0, "cost_pln": 0.0, "invoices_count": 0, "has_forecast": False, "has_actual": False},
+                )
+                b["cost_pln"] += float(r["amount"]) * frac
+                if r["wear_m3"] is not None:
+                    b["wear_m3"] += float(r["wear_m3"]) * frac
+                if r["wear_kwh"] is not None:
+                    b["wear_kwh"] += float(r["wear_kwh"]) * frac
+                b["invoices_count"] += 1
+                if r["is_forecast"]:
+                    b["has_forecast"] = True
+                else:
+                    b["has_actual"] = True
+
+        available_years = sorted(available_years_set, reverse=True) or [today.year]
+
+        # Determine target month sequence (always chronological oldest -> newest)
+        target_months: list[str] = []
+        if pmode == "year":
+            try:
+                eff_year = int(str(year or "").strip()) if year not in (None, "") else available_years[0]
+            except ValueError:
+                eff_year = available_years[0]
+            target_months = [f"{eff_year:04d}-{m:02d}" for m in range(1, 13)]
+            period_label = f"Rok {eff_year} vs {eff_year - 1}"
+        else:
+            span = 24 if pmode == "rolling_24m" else 12
+            # Anchor rolling window on the newest month that actually has data (if within last 2 months of today), else today's month
+            non_forecast_months = sorted([mk for mk, b in month_buckets.items() if b["has_actual"] and mk <= today.strftime("%Y-%m")])
+            if non_forecast_months:
+                anchor_mk = non_forecast_months[-1]
+                ay, am = int(anchor_mk[:4]), int(anchor_mk[5:7])
+            else:
+                ay, am = today.year, today.month
+            end_idx = ay * 12 + (am - 1)
+            for idx in range(end_idx - (span - 1), end_idx + 1):
+                yy, mm0 = divmod(idx, 12)
+                target_months.append(f"{yy:04d}-{mm0 + 1:02d}")
+            eff_year = ay
+            first_m, last_m = target_months[0], target_months[-1]
+            f_lbl = f"{self._PL_MONTH_SHORT[int(first_m[5:7])]} {first_m[:4]}"
+            l_lbl = f"{self._PL_MONTH_SHORT[int(last_m[5:7])]} {last_m[:4]}"
+            period_label = f"Ostatnie {span} mies. ({f_lbl} – {l_lbl}) vs rok wcześniej"
+
+        def _prev_year_month(mk: str) -> str:
+            return f"{int(mk[:4]) - 1:04d}-{mk[5:7]}"
+
+        months_out: list[dict[str, Any]] = []
+        cur_m3 = cur_kwh = cur_pln = 0.0
+        cur_months_with_data = 0
+        # Fair apples-to-apples YoY sums ONLY over months where BOTH current and prior year have data!
+        cmp_cur_m3 = cmp_prev_m3 = 0.0
+        cmp_cur_kwh = cmp_prev_kwh = 0.0
+        cmp_cur_pln = cmp_prev_pln = 0.0
+        cmp_months = 0
+        full_prev_m3 = full_prev_kwh = full_prev_pln = 0.0
+        prev_months_with_data = 0
+
+        # Seasonality accumulators (Heating: Oct-Apr [10,11,12,1,2,3,4]; Warm/Base: May-Sep [5,6,7,8,9])
+        heat_cur_m3 = heat_prev_m3 = heat_cur_pln = heat_prev_pln = 0.0
+        warm_cur_m3 = warm_prev_m3 = warm_cur_pln = warm_prev_pln = 0.0
+        warm_cur_months = 0
+
+        for mk in target_months:
+            yy, mm = int(mk[:4]), int(mk[5:7])
+            pmk = _prev_year_month(mk)
+            py = yy - 1
+            cb = month_buckets.get(mk) or {}
+            pb = month_buckets.get(pmk) or {}
+
+            c_m3 = round(float(cb.get("wear_m3") or 0.0), 2)
+            c_kwh = round(float(cb.get("wear_kwh") or 0.0), 1)
+            c_pln = round(float(cb.get("cost_pln") or 0.0), 2)
+            c_cnt = int(cb.get("invoices_count") or 0)
+            c_up = round(c_pln / c_m3, 2) if c_m3 > 0 else None
+
+            p_m3 = round(float(pb.get("wear_m3") or 0.0), 2)
+            p_kwh = round(float(pb.get("wear_kwh") or 0.0), 1)
+            p_pln = round(float(pb.get("cost_pln") or 0.0), 2)
+            p_cnt = int(pb.get("invoices_count") or 0)
+            p_up = round(p_pln / p_m3, 2) if p_m3 > 0 else None
+
+            is_heat = mm in (10, 11, 12, 1, 2, 3, 4)
+
+            if c_cnt > 0:
+                cur_months_with_data += 1
+                cur_m3 += c_m3
+                cur_kwh += c_kwh
+                cur_pln += c_pln
+                if is_heat:
+                    heat_cur_m3 += c_m3
+                    heat_cur_pln += c_pln
+                else:
+                    warm_cur_m3 += c_m3
+                    warm_cur_pln += c_pln
+                    warm_cur_months += 1
+            if p_cnt > 0:
+                prev_months_with_data += 1
+                full_prev_m3 += p_m3
+                full_prev_kwh += p_kwh
+                full_prev_pln += p_pln
+            if c_cnt > 0 and p_cnt > 0:
+                cmp_months += 1
+                cmp_cur_m3 += c_m3
+                cmp_prev_m3 += p_m3
+                cmp_cur_kwh += c_kwh
+                cmp_prev_kwh += p_kwh
+                cmp_cur_pln += c_pln
+                cmp_prev_pln += p_pln
+                if is_heat:
+                    heat_prev_m3 += p_m3
+                    heat_prev_pln += p_pln
+                else:
+                    warm_prev_m3 += p_m3
+                    warm_prev_pln += p_pln
+
+            months_out.append(
+                {
+                    "month": mk,
+                    "year": yy,
+                    "month_num": mm,
+                    "label_short": self._PL_MONTH_SHORT[mm],
+                    "label_short_yr": f"{self._PL_MONTH_SHORT[mm]} '{str(yy)[2:]}",
+                    "label_full": f"{self._PL_MONTH_FULL[mm]} {yy}",
+                    "prev_month": pmk,
+                    "prev_label_full": f"{self._PL_MONTH_FULL[mm]} {py}",
+                    "wear_m3": c_m3,
+                    "wear_kwh": c_kwh,
+                    "cost_pln": c_pln,
+                    "unit_price_m3": c_up,
+                    "has_forecast": bool(cb.get("has_forecast", False)) and not bool(cb.get("has_actual", False)),
+                    "invoices_count": c_cnt,
+                    "prev_wear_m3": p_m3,
+                    "prev_wear_kwh": p_kwh,
+                    "prev_cost_pln": p_pln,
+                    "prev_unit_price_m3": p_up,
+                    "prev_invoices_count": p_cnt,
+                    "yoy_m3_pct": self._pct_delta(c_m3, p_m3) if (c_cnt > 0 and p_cnt > 0) else None,
+                    "yoy_kwh_pct": self._pct_delta(c_kwh, p_kwh) if (c_cnt > 0 and p_cnt > 0) else None,
+                    "yoy_cost_pct": self._pct_delta(c_pln, p_pln) if (c_cnt > 0 and p_cnt > 0) else None,
+                    "yoy_unit_price_pct": self._pct_delta(c_up, p_up) if (c_up and p_up) else None,
+                    "is_heating_season": is_heat,
+                }
+            )
+
+        cur_unit_m3 = round(cur_pln / cur_m3, 2) if cur_m3 > 0 else None
+        cur_unit_kwh = round(cur_pln / cur_kwh, 3) if cur_kwh > 0 else None
+        cmp_cur_up = round(cmp_cur_pln / cmp_cur_m3, 4) if cmp_cur_m3 > 0 else None
+        cmp_prev_up = round(cmp_prev_pln / cmp_prev_m3, 4) if cmp_prev_m3 > 0 else None
+        prev_unit_m3 = round(full_prev_pln / full_prev_m3, 2) if full_prev_m3 > 0 else None
+
+        m3_delta = self._pct_delta(cmp_cur_m3, cmp_prev_m3) if cmp_months > 0 else None
+        kwh_delta = self._pct_delta(cmp_cur_kwh, cmp_prev_kwh) if cmp_months > 0 else None
+        cost_delta = self._pct_delta(cmp_cur_pln, cmp_prev_pln) if cmp_months > 0 else None
+        up_delta = self._pct_delta(cmp_cur_up, cmp_prev_up) if (cmp_cur_up and cmp_prev_up) else None
+
+        unpaid_invs = [r for r in records if not r["is_paid"] and not r["is_interest_note"]]
+        unpaid_invs.sort(key=lambda r: r.get("due_date") or r["attributed_date"])
+        main_records = [r for r in records if not r["is_interest_note"]]
+        latest_inv = main_records[0] if main_records else (records[0] if records else None)
+        interest_notes_in_period = [
+            r for r in records if r["is_interest_note"] and r["attributed_month"] in set(target_months)
+        ]
+
+        # Build concise, data-driven Polish insights
+        insights: list[dict[str, str]] = []
+        if cmp_months > 0 and m3_delta is not None and cost_delta is not None:
+            m3_pct_pl = f"{abs(m3_delta):.1f}".replace(".", ",")
+            cost_pct_pl = f"{abs(cost_delta):.1f}".replace(".", ",")
+            m3_phrase = (
+                f"wzrosło o {m3_pct_pl}% r/r"
+                if m3_delta > 0.5
+                else (f"spadło o {m3_pct_pl}% r/r" if m3_delta < -0.5 else "utrzymało się na zbliżonym poziomie r/r")
+            )
+            cost_phrase = (
+                f"były wyższe o {cost_pct_pl}%"
+                if cost_delta > 0.5
+                else (f"były niższe o {cost_pct_pl}%" if cost_delta < -0.5 else "były zbliżone")
+            )
+            tone = "ok" if cost_delta <= 0 else ("warn" if cost_delta <= 15 else "err")
+            up_part = ""
+            if up_delta is not None:
+                up_sign = "+" if up_delta > 0 else ""
+                up_part = f" Efektywna cena za 1 m³ zmieniła się o {up_sign}{str(up_delta).replace('.', ',')}% ({format_pln(cmp_prev_up)} → {format_pln(cmp_cur_up)})."
+            insights.append(
+                {
+                    "icon": "⚖️",
+                    "tone": tone,
+                    "title": f"Porównanie r/r ({cmp_months} wspólnych mies.)",
+                    "text": f"Zużycie gazu {m3_phrase} ({cmp_cur_m3:.0f} vs {cmp_prev_m3:.0f} m³), a koszty {cost_phrase} ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)}).{up_part}",
+                }
+            )
+        months_with_vol = [m for m in months_out if m["wear_m3"] > 0]
+        if months_with_vol:
+            peak_m = max(months_with_vol, key=lambda m: m["wear_m3"])
+            low_m = min(months_with_vol, key=lambda m: m["wear_m3"])
+            insights.append(
+                {
+                    "icon": "🏔️",
+                    "tone": "info",
+                    "title": "Szczyt i minimum zużycia",
+                    "text": f"Najwyższe zużycie: {peak_m['label_full']} — {peak_m['wear_m3']:.0f} m³ ({format_pln(peak_m['cost_pln'])}). Najniższe: {low_m['label_full']} — {low_m['wear_m3']:.0f} m³ ({format_pln(low_m['cost_pln'])}).",
+                }
+            )
+        if warm_cur_months >= 2 and heat_cur_m3 > 0:
+            base_mo = round(warm_cur_m3 / warm_cur_months, 1)
+            est_annual_base = round(base_mo * max(1, cur_months_with_data), 1)
+            heating_share = max(0.0, min(100.0, round(((cur_m3 - est_annual_base) / cur_m3) * 100.0, 0))) if cur_m3 > 0 else 0.0
+            insights.append(
+                {
+                    "icon": "🌡️",
+                    "tone": "info",
+                    "title": "Baza letnia (CWU) vs ogrzewanie",
+                    "text": f"Letnia baza (Maj–Wrz) to średnio ~{str(base_mo).replace('.', ',')} m³/mies. Ogrzewanie domu odpowiada za ok. {int(heating_share)}% całego zużycia gazu w okresie.",
+                }
+            )
+        if interest_notes_in_period:
+            in_cnt = len(interest_notes_in_period)
+            in_sum = round(sum(float(r["amount"]) for r in interest_notes_in_period), 2)
+            if in_cnt == 1:
+                in_lbl = "drobną notę odsetkową"
+            elif 2 <= (in_cnt % 10) <= 4 and not (12 <= (in_cnt % 100) <= 14):
+                in_lbl = "drobne noty odsetkowe"
+            else:
+                in_lbl = "drobnych not odsetkowych"
+            insights.append(
+                {
+                    "icon": "⏱️",
+                    "tone": "warn",
+                    "title": f"Noty odsetkowe w okresie ({in_cnt})",
+                    "text": f"Wykryto {in_cnt} {in_lbl} na łączną kwotę {format_pln(in_sum)} (domyślnie wykluczone z ceny za 1 m³, widoczne na liście faktur).",
+                }
+            )
+
+        period_set = set(target_months)
+        invoices_in_period = [r for r in records if r["attributed_month"] in period_set]
+
+        return {
+            "ok": True,
+            "utility_type": ut_req,
+            "utility_meta": self._UTILITY_LABELS[ut_req],
+            "period_mode": pmode,
+            "year": eff_year,
+            "period_label": period_label,
+            "allocation_mode": alloc,
+            "include_forecasts": bool(include_forecasts),
+            "include_interest_notes": bool(include_interest_notes),
+            "available_years": available_years,
+            "available_utilities": [
+                {
+                    "id": uid,
+                    **self._UTILITY_LABELS[uid],
+                    "count": util_counts.get(uid, 0),
+                }
+                for uid in ("gas", "electricity", "water", "heating")
+            ],
+            "kpis": {
+                "current": {
+                    "wear_m3": round(cur_m3, 1),
+                    "wear_kwh": round(cur_kwh, 0),
+                    "cost_pln": round(cur_pln, 2),
+                    "unit_price_m3": cur_unit_m3,
+                    "unit_price_kwh": cur_unit_kwh,
+                    "avg_monthly_m3": round(cur_m3 / cur_months_with_data, 1) if cur_months_with_data else 0.0,
+                    "avg_monthly_pln": round(cur_pln / cur_months_with_data, 2) if cur_months_with_data else 0.0,
+                    "months_with_data": cur_months_with_data,
+                    "invoices_count": len([r for r in invoices_in_period if not r["is_interest_note"]]),
+                    "unpaid_count": len(unpaid_invs),
+                    "unpaid_total_pln": round(sum(float(r["amount"]) for r in unpaid_invs), 2),
+                },
+                "previous_yoy": {
+                    "comparable_months": cmp_months,
+                    "wear_m3": round(cmp_prev_m3, 1),
+                    "wear_kwh": round(cmp_prev_kwh, 0),
+                    "cost_pln": round(cmp_prev_pln, 2),
+                    "unit_price_m3": round(cmp_prev_up, 2) if cmp_prev_up else prev_unit_m3,
+                    "full_wear_m3": round(full_prev_m3, 1),
+                    "full_cost_pln": round(full_prev_pln, 2),
+                    "months_with_data": prev_months_with_data,
+                },
+                "deltas": {
+                    "wear_m3_pct": m3_delta,
+                    "wear_kwh_pct": kwh_delta,
+                    "cost_pln_pct": cost_delta,
+                    "unit_price_m3_pct": up_delta,
+                    "comparable_months": cmp_months,
+                },
+                "latest_invoice": latest_inv,
+                "next_unpaid": unpaid_invs[0] if unpaid_invs else None,
+            },
+            "months": months_out,
+            "seasonality": {
+                "heating_cur_m3": round(heat_cur_m3, 1),
+                "heating_prev_m3": round(heat_prev_m3, 1),
+                "heating_cur_pln": round(heat_cur_pln, 2),
+                "heating_prev_pln": round(heat_prev_pln, 2),
+                "heating_yoy_m3_pct": self._pct_delta(heat_cur_m3, heat_prev_m3) if heat_prev_m3 > 0 else None,
+                "warm_cur_m3": round(warm_cur_m3, 1),
+                "warm_prev_m3": round(warm_prev_m3, 1),
+                "warm_cur_pln": round(warm_cur_pln, 2),
+                "warm_prev_pln": round(warm_prev_pln, 2),
+                "warm_yoy_m3_pct": self._pct_delta(warm_cur_m3, warm_prev_m3) if warm_prev_m3 > 0 else None,
+                "warm_avg_monthly_m3": round(warm_cur_m3 / warm_cur_months, 1) if warm_cur_months else 0.0,
+            },
+            "insights": insights,
+            "invoices": records[:120],
+            "invoices_in_period_count": len(invoices_in_period),
         }
 
     def get_analytics(

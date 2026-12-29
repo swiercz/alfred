@@ -1454,6 +1454,10 @@
       await loadVehiclesPanel();
       return;
     }
+    if (effSub === "utilities") {
+      await loadUtilitiesPanel();
+      return;
+    }
     const qs = buildExpensesFilterQuery();
     try {
       const data = await apiJson(`/api/expenses/overview?${qs.toString()}`);
@@ -2551,10 +2555,24 @@
     const recTag = ex.recurring_id ? ' <span class="pill pill-purple" style="font-size:10px;padding:1px 5px">🔁 cykliczna</span>' : "";
     const l3Tag = ex.l3_fact_id ? ` <span class="pill pill-muted" style="font-size:10px;padding:1px 5px">🧠 L3 #${ex.l3_fact_id}</span>` : "";
     const srcLbl = SOURCE_LABELS[ex.source] || DOC_TYPE_LABELS[ex.document_type] || ex.source || "manual";
+    const um = ex.utility_meta && typeof ex.utility_meta === "object" ? ex.utility_meta : null;
+    let utilLineHtml = "";
+    if (um && (um.period_start || um.issue_date || um.paid_date || um.wear_m3)) {
+      const bits = [];
+      if (um.period_start && um.period_end) bits.push(`📅 za okres ${fmtDateOnly(um.period_start)}–${fmtDateOnly(um.period_end)}`);
+      if (um.wear_m3) bits.push(`🔥 ${Number(um.wear_m3).toLocaleString("pl-PL", { maximumFractionDigits: 1 })} m³`);
+      if (um.issue_date) bits.push(`wyst. ${fmtDateOnly(um.issue_date)}`);
+      if (um.paid_date) bits.push(`✅ opł. ${fmtDateOnly(um.paid_date)}`);
+      else if (um.is_paid === false && um.due_date) bits.push(`⏳ termin ${fmtDateOnly(um.due_date)}`);
+      if (bits.length) {
+        utilLineHtml = `<div class="muted-note" style="font-size:11px;color:#93c5fd">${esc(bits.join(" • "))}</div>`;
+      }
+    }
     return `<tr data-exp-id="${ex.expense_id}">
       <td style="white-space:nowrap" data-sort-value="${esc(ex.expense_date || "")}">${esc(fmtDateOnly(ex.expense_date))}</td>
       <td>
         <div style="font-weight:600">${esc(ex.title)}${secTag}${recTag}${docBadge}${docNumTag}${vehTag}${itemsTag}</div>
+        ${utilLineHtml}
         ${ex.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(ex.merchant)}</div>` : ""}
         ${ex.notes ? `<div class="muted-note" style="font-size:11px">${esc(ex.notes)}</div>` : ""}
       </td>
@@ -2899,6 +2917,511 @@
     }
     tbody.innerHTML = rows
       .map((ex) => _expenseSingleRowHtml(ex, { showSectionPill: false, previewBox: "#exp-bills-receipt-preview" }))
+      .join("");
+  }
+
+  // =========================================================================
+  // 2c. MEDIA / UTILITIES ANALYTICS SUBTAB (#subpanel-expenses-utilities)
+  // =========================================================================
+
+  let utilitiesCache = null;
+  const utilitiesUiState = {
+    utilityType: "gas",
+    periodMode: "rolling_12m",
+    year: "",
+    metric: "wear_m3", // 'wear_m3' | 'wear_kwh' | 'cost_pln' | 'unit_price_m3'
+    selectedMonth: "", // optional clicked month filter for invoice table
+  };
+
+  const UTIL_METRIC_META = {
+    wear_m3: { label: "Zużycie (m³)", unit: "m³", digits: 1, titleVerb: "zużycia gazu (m³)" },
+    wear_kwh: { label: "Energia (kWh)", unit: "kWh", digits: 0, titleVerb: "energii gazu (kWh)" },
+    cost_pln: { label: "Koszt (PLN)", unit: "zł", digits: 2, titleVerb: "kosztów (PLN)" },
+    unit_price_m3: { label: "Cena jedn. (zł/m³)", unit: "zł/m³", digits: 2, titleVerb: "efektywnej ceny (zł/m³)" },
+  };
+
+  function _fmtUtilNum(val, digits = 1) {
+    if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
+    return Number(val).toLocaleString("pl-PL", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  }
+
+  function _deltaBadgeHtml(pct, { suffix = "r/r" } = {}) {
+    if (pct === null || pct === undefined || Number.isNaN(Number(pct))) {
+      return `<span class="util-delta-badge is-neutral">brak bazy r/r</span>`;
+    }
+    const n = Number(pct);
+    const sign = n > 0 ? "+" : "";
+    const arrow = n > 0.5 ? "▲" : n < -0.5 ? "▼" : "●";
+    const cls = n <= -0.5 ? "is-good" : n <= 0.5 ? "is-neutral" : n <= 15 ? "is-warn" : "is-bad";
+    return `<span class="util-delta-badge ${cls}">${arrow} ${sign}${_fmtUtilNum(n, 1)}%${suffix ? ` ${suffix}` : ""}</span>`;
+  }
+
+  async function loadUtilitiesPanel() {
+    const kpiBox = $("#util-kpi-cards");
+    const stage = $("#util-yoy-chart-stage");
+    if (!kpiBox && !stage) return;
+    const qs = new URLSearchParams();
+    qs.set("utility_type", utilitiesUiState.utilityType || "gas");
+    qs.set("period_mode", utilitiesUiState.periodMode || "rolling_12m");
+    if (utilitiesUiState.periodMode === "year" && utilitiesUiState.year) {
+      qs.set("year", String(utilitiesUiState.year));
+    }
+    qs.set("include_forecasts", $("#util-opt-forecasts")?.checked === false ? "0" : "1");
+    qs.set("include_interest_notes", $("#util-opt-interest")?.checked ? "1" : "0");
+    qs.set("allocation_mode", $("#util-alloc-mode")?.value || "period");
+    try {
+      const data = await apiJson(`/api/expenses/utilities/analytics?${qs.toString()}`);
+      utilitiesCache = data;
+      // Populate available years dropdown
+      const yrSel = $("#util-year-select");
+      if (yrSel && Array.isArray(data.available_years) && data.available_years.length) {
+        const curYr = String(utilitiesUiState.year || data.year || data.available_years[0]);
+        yrSel.innerHTML = data.available_years
+          .map((y) => `<option value="${y}"${String(y) === curYr ? " selected" : ""}>Rok ${y}</option>`)
+          .join("");
+        utilitiesUiState.year = yrSel.value;
+        yrSel.classList.toggle("hidden", utilitiesUiState.periodMode !== "year");
+      }
+      // Update utility type pills counts & disabled look when 0
+      const availMap = {};
+      (data.available_utilities || []).forEach((u) => { availMap[u.id] = u.count || 0; });
+      document.querySelectorAll("#util-type-pills [data-util-type]").forEach((btn) => {
+        const ut = btn.getAttribute("data-util-type");
+        const isAct = ut === utilitiesUiState.utilityType;
+        btn.classList.toggle("is-active", isAct);
+        btn.setAttribute("aria-pressed", isAct ? "true" : "false");
+        if (ut !== "all" && ut !== "gas" && (availMap[ut] || 0) === 0) {
+          btn.style.opacity = "0.52";
+          btn.title = "Brak jeszcze faktur dla tego medium w bazie";
+        } else {
+          btn.style.opacity = "";
+          btn.title = "";
+        }
+      });
+      // Enable/disable m3/kWh metric buttons if current utility has no volume data
+      const hasVol = (data.months || []).some((m) => Number(m.wear_m3 || 0) > 0 || Number(m.prev_wear_m3 || 0) > 0);
+      if (!hasVol && ["wear_m3", "wear_kwh", "unit_price_m3"].includes(utilitiesUiState.metric)) {
+        utilitiesUiState.metric = "cost_pln";
+      }
+      renderUtilitiesPanel();
+    } catch (err) {
+      if (kpiBox) kpiBox.innerHTML = `<div class="alert alert-err" style="grid-column:1/-1">Błąd ładowania analizy mediów: ${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderUtilitiesPanel() {
+    const data = utilitiesCache;
+    if (!data) return;
+    // Sync metric segmented buttons
+    document.querySelectorAll("#util-metric-pills [data-util-metric]").forEach((btn) => {
+      const m = btn.getAttribute("data-util-metric");
+      const on = m === utilitiesUiState.metric;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    document.querySelectorAll("#util-period-pills [data-util-period]").forEach((btn) => {
+      const p = btn.getAttribute("data-util-period");
+      const on = p === utilitiesUiState.periodMode;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    $("#util-year-select")?.classList.toggle("hidden", utilitiesUiState.periodMode !== "year");
+
+    // 1. Render 4 KPI Cards
+    const kpiBox = $("#util-kpi-cards");
+    if (kpiBox) {
+      const cur = data.kpis?.current || {};
+      const prev = data.kpis?.previous_yoy || {};
+      const del = data.kpis?.deltas || {};
+      const latest = data.kpis?.latest_invoice;
+      const nextUnpaid = data.kpis?.next_unpaid;
+      const cmpNote = del.comparable_months > 0
+        ? `vs ${del.comparable_months} wsp. mies. rok wcześniej`
+        : "brak pełnego roku bazowego";
+
+      const latestHtml = nextUnpaid
+        ? `<div class="kpi-value" style="font-size:18px;color:#fbbf24">⏳ ${fmtPln(nextUnpaid.amount)}</div>
+           <div class="kpi-sub">Do zapłaty do <strong>${esc(fmtDateOnly(nextUnpaid.due_date || nextUnpaid.attributed_date))}</strong>${nextUnpaid.period_start ? ` (za ${esc(fmtDateOnly(nextUnpaid.period_start))}–${esc(fmtDateOnly(nextUnpaid.period_end))})` : ""}</div>`
+        : (latest
+            ? `<div class="kpi-value" style="font-size:18px">${latest.wear_m3 ? `${_fmtUtilNum(latest.wear_m3, 0)} m³` : fmtPln(latest.amount)} <span style="font-size:13px;font-weight:500;color:var(--text-muted)">(${fmtPln(latest.amount)})</span></div>
+               <div class="kpi-sub">Za ${esc(latest.attributed_month || "—")} • ${latest.paid_date ? `✅ opł. ${esc(fmtDateOnly(latest.paid_date))}` : (latest.is_paid ? "✅ opłacona" : "⏳ do zapłaty")}</div>`
+            : `<div class="kpi-value">—</div><div class="kpi-sub">Brak faktur — podłącz eBOK myORLEN</div>`);
+
+      kpiBox.innerHTML = `
+        <div class="kpi-card util-kpi-card">
+          <div class="util-kpi-top">
+            <div class="kpi-title">🔥 Zużycie gazu</div>
+            ${_deltaBadgeHtml(del.wear_m3_pct)}
+          </div>
+          <div class="kpi-value">${cur.wear_m3 ? `${_fmtUtilNum(cur.wear_m3, 0)} m³` : "—"}</div>
+          <div class="kpi-sub">${cur.wear_kwh ? `${_fmtUtilNum(cur.wear_kwh, 0)} kWh • ` : ""}śr. ${_fmtUtilNum(cur.avg_monthly_m3, 1)} m³/mies. (${esc(cmpNote)})</div>
+        </div>
+        <div class="kpi-card util-kpi-card">
+          <div class="util-kpi-top">
+            <div class="kpi-title">💸 Koszt łączny</div>
+            ${_deltaBadgeHtml(del.cost_pln_pct)}
+          </div>
+          <div class="kpi-value">${fmtPln(cur.cost_pln || 0)}</div>
+          <div class="kpi-sub">Śr. ${fmtPln(cur.avg_monthly_pln || 0)}/mies. • ${cur.invoices_count || 0} faktur${prev.cost_pln ? ` (rok temu wsp.: ${fmtPln(prev.cost_pln)})` : ""}</div>
+        </div>
+        <div class="kpi-card util-kpi-card">
+          <div class="util-kpi-top">
+            <div class="kpi-title">⚖️ Efektywna cena</div>
+            ${_deltaBadgeHtml(del.unit_price_m3_pct)}
+          </div>
+          <div class="kpi-value">${cur.unit_price_m3 != null ? `${_fmtUtilNum(cur.unit_price_m3, 2)} zł/m³` : "—"}</div>
+          <div class="kpi-sub">${cur.unit_price_kwh != null ? `${_fmtUtilNum(cur.unit_price_kwh, 3)} zł/kWh` : "Brak odczytu zużycia"}${prev.unit_price_m3 != null ? ` • rok temu: ${_fmtUtilNum(prev.unit_price_m3, 2)} zł/m³` : ""}</div>
+        </div>
+        <div class="kpi-card util-kpi-card">
+          <div class="util-kpi-top">
+            <div class="kpi-title">${nextUnpaid ? "⏰ Najbliższa płatność" : "📅 Ostatni okres rozl."}</div>
+            <span class="pill ${cur.unpaid_count > 0 ? "pill-warn" : "pill-ok"}" style="font-size:10.5px">${cur.unpaid_count > 0 ? `${cur.unpaid_count} nieopł.` : "✅ wszystko opł."}</span>
+          </div>
+          ${latestHtml}
+        </div>
+      `;
+    }
+
+    // 2. Render Hero YoY Shadow-Bar Chart
+    renderUtilitiesShadowChart(data);
+
+    // 3. Render Seasonality & Smart Insights
+    renderUtilitiesSeasonalityAndInsights(data);
+
+    // 4. Render Detailed Invoices Table
+    renderUtilitiesInvoicesTable(data);
+  }
+
+  function renderUtilitiesShadowChart(data) {
+    const stage = $("#util-yoy-chart-stage");
+    const tooltip = $("#util-yoy-tooltip");
+    if (!stage) return;
+    if (tooltip) tooltip.classList.add("hidden");
+
+    const metric = utilitiesUiState.metric || "wear_m3";
+    const meta = UTIL_METRIC_META[metric] || UTIL_METRIC_META.wear_m3;
+    const months = Array.isArray(data.months) ? data.months : [];
+    const curSwatch = $("#util-chart-legend .util-leg-cur");
+    if (curSwatch) {
+      curSwatch.className = `util-leg-swatch util-leg-cur metric-${metric}`;
+    }
+    const titleEl = $("#util-chart-title");
+    if (titleEl) {
+      const uLbl = data.utility_meta?.label || "mediów";
+      const verb = data.utility_type === "gas" ? meta.titleVerb : `${meta.label} — ${uLbl}`;
+      titleEl.textContent = `📊 Trend ${verb} — bieżący okres vs cień rok wcześniej`;
+    }
+    if ($("#util-chart-period-pill")) {
+      $("#util-chart-period-pill").textContent = data.period_label || "—";
+    }
+    $("#btn-util-clear-month")?.classList.toggle("hidden", !utilitiesUiState.selectedMonth);
+
+    const getCur = (m) => Number(m[metric] || 0);
+    const getPrev = (m) => {
+      if (metric === "wear_m3") return Number(m.prev_wear_m3 || 0);
+      if (metric === "wear_kwh") return Number(m.prev_wear_kwh || 0);
+      if (metric === "cost_pln") return Number(m.prev_cost_pln || 0);
+      return Number(m.prev_unit_price_m3 || 0);
+    };
+    const getYoy = (m) => {
+      if (metric === "wear_m3") return m.yoy_m3_pct;
+      if (metric === "wear_kwh") return m.yoy_kwh_pct;
+      if (metric === "cost_pln") return m.yoy_cost_pct;
+      return m.yoy_unit_price_pct;
+    };
+
+    const allVals = [];
+    const curPosVals = [];
+    for (const m of months) {
+      const cv = getCur(m);
+      const pv = getPrev(m);
+      if (cv > 0) {
+        allVals.push(cv);
+        curPosVals.push(cv);
+      }
+      if (pv > 0) allVals.push(pv);
+    }
+
+    if (!allVals.length) {
+      stage.innerHTML = `<div class="alert alert-info">Brak danych do wykreślenia dla wybranego medium i zakresu. Podłącz konto <strong>eBOK myORLEN</strong> w <strong>Źródła i Integracje → Połączone konta</strong> albo wybierz inny rok.</div>`;
+      return;
+    }
+
+    const rawMax = Math.max(...allVals, 1);
+    // Nice human-rounded chart ceiling
+    const mag = Math.pow(10, Math.floor(Math.log10(rawMax)));
+    const niceSteps = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+    const ceilMax = (niceSteps.find((s) => s * mag >= rawMax * 1.12) || 10) * mag;
+    const avgVal = curPosVals.length ? curPosVals.reduce((a, b) => a + b, 0) / curPosVals.length : 0;
+    const avgPct = ceilMax > 0 ? Math.min(96, Math.max(4, (avgVal / ceilMax) * 100)) : 0;
+
+    const yTicks = [1, 0.75, 0.5, 0.25, 0].map((f) => {
+      const v = ceilMax * f;
+      const txt = metric === "unit_price_m3"
+        ? _fmtUtilNum(v, 2)
+        : (v >= 1000 ? `${_fmtUtilNum(v, 0)}` : _fmtUtilNum(v, v < 10 && f > 0 ? 1 : 0));
+      return `<span>${txt}</span>`;
+    });
+
+    const colsHtml = months
+      .map((m, idx) => {
+        const cv = getCur(m);
+        const pv = getPrev(m);
+        const yoy = getYoy(m);
+        const cH = cv > 0 ? Math.max(2.5, (cv / ceilMax) * 100) : 0;
+        const pH = pv > 0 ? Math.max(2.5, (pv / ceilMax) * 100) : 0;
+        const topPct = Math.min(92, Math.max(cH, pH) + 3);
+        const selCls = utilitiesUiState.selectedMonth === m.month ? " is-selected" : "";
+        let yoyHtml = "";
+        if (yoy !== null && yoy !== undefined && months.length <= 14) {
+          const n = Number(yoy);
+          const sign = n > 0 ? "+" : "";
+          const yCls = n <= -1 ? "is-good" : n <= 1 ? "is-neutral" : n <= 15 ? "is-warn" : "is-bad";
+          yoyHtml = `<span class="util-col-yoy ${yCls}" style="bottom:${topPct.toFixed(1)}%">${sign}${Math.round(n)}%</span>`;
+        }
+        return `<div class="util-bar-col${selCls}" data-util-col-idx="${idx}" data-util-month="${esc(m.month)}" tabindex="0" role="button" aria-label="${esc(m.label_full)}">
+          <div class="util-bar-slot">
+            ${pv > 0 ? `<div class="util-bar-shadow" style="height:${pH.toFixed(2)}%"></div>` : ""}
+            ${cv > 0 ? `<div class="util-bar-cur metric-${metric}${m.has_forecast ? " is-forecast" : ""}" style="height:${cH.toFixed(2)}%"></div>` : ""}
+            ${yoyHtml}
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    const xLabelsHtml = months
+      .map((m) => {
+        const selCls = utilitiesUiState.selectedMonth === m.month ? " is-selected" : "";
+        const lbl = months.length > 12 ? m.label_short_yr : m.label_short;
+        const subYr = months.length <= 12 && (m.month_num === 1 || m === months[0]) ? `<span style="font-size:9.5px;opacity:.75">${m.year}</span>` : "";
+        const dotCls = m.is_heating_season ? "util-heat-dot" : "util-warm-dot";
+        return `<div class="util-x-lbl${selCls}" data-util-month="${esc(m.month)}" title="${esc(m.label_full)} (${m.is_heating_season ? "sezon grzewczy" : "sezon letni"})">
+          <strong>${esc(lbl)}</strong>
+          ${subYr}
+          <span class="${dotCls}"></span>
+        </div>`;
+      })
+      .join("");
+
+    const avgLabel = metric === "cost_pln"
+      ? `śr. ${fmtPln(avgVal)}`
+      : `śr. ${_fmtUtilNum(avgVal, meta.digits)} ${meta.unit}`;
+
+    stage.innerHTML = `
+      <div class="util-chart-canvas${months.length > 14 ? " is-24m" : ""}">
+        <div class="util-y-axis">${yTicks.join("")}</div>
+        <div class="util-plot-wrap">
+          <div class="util-plot-area">
+            <div class="util-gridline" style="top:0%"></div>
+            <div class="util-gridline" style="top:25%"></div>
+            <div class="util-gridline" style="top:50%"></div>
+            <div class="util-gridline" style="top:75%"></div>
+            ${avgVal > 0 ? `<div class="util-avg-line" style="bottom:${avgPct.toFixed(1)}%"><span class="util-avg-pill">${esc(avgLabel)}</span></div>` : ""}
+            ${colsHtml}
+          </div>
+          <div class="util-x-axis">${xLabelsHtml}</div>
+        </div>
+      </div>
+    `;
+
+    // Wire interactive glassmorphism tooltip + click-to-filter
+    const showTipForCol = (colEl) => {
+      if (!tooltip) return;
+      const idx = Number(colEl.getAttribute("data-util-col-idx"));
+      const m = months[idx];
+      if (!m) return;
+      const fmtDeltaTiny = (p) => {
+        if (p === null || p === undefined) return "";
+        const n = Number(p);
+        const cls = n <= -0.5 ? "color:#34d399" : n <= 0.5 ? "color:#94a3b8" : n <= 15 ? "color:#fbbf24" : "color:#fb7185";
+        return ` <span style="${cls};font-weight:700">(${n > 0 ? "+" : ""}${_fmtUtilNum(n, 1)}%)</span>`;
+      };
+      tooltip.innerHTML = `
+        <div class="util-tt-head">
+          <span>${esc(m.label_full)}${m.has_forecast ? ' <span class="pill pill-warn" style="font-size:10px">Prognoza</span>' : ""}</span>
+          <span class="muted-note" style="font-size:11px;font-weight:500">vs ${esc(m.prev_label_full)}</span>
+        </div>
+        <div class="util-tt-grid">
+          <span class="util-tt-lbl">🔥 Zużycie</span>
+          <span class="util-tt-cur">${m.wear_m3 > 0 ? `${_fmtUtilNum(m.wear_m3, 1)} m³` : "—"}${fmtDeltaTiny(m.yoy_m3_pct)}</span>
+          <span class="util-tt-prev">${m.prev_wear_m3 > 0 ? `${_fmtUtilNum(m.prev_wear_m3, 1)} m³` : "—"}</span>
+
+          <span class="util-tt-lbl">⚡ Energia</span>
+          <span class="util-tt-cur">${m.wear_kwh > 0 ? `${_fmtUtilNum(m.wear_kwh, 0)} kWh` : "—"}</span>
+          <span class="util-tt-prev">${m.prev_wear_kwh > 0 ? `${_fmtUtilNum(m.prev_wear_kwh, 0)} kWh` : "—"}</span>
+
+          <span class="util-tt-lbl">💸 Koszt</span>
+          <span class="util-tt-cur">${m.cost_pln > 0 ? fmtPln(m.cost_pln) : "—"}${fmtDeltaTiny(m.yoy_cost_pct)}</span>
+          <span class="util-tt-prev">${m.prev_cost_pln > 0 ? fmtPln(m.prev_cost_pln) : "—"}</span>
+
+          <span class="util-tt-lbl">⚖️ Cena / m³</span>
+          <span class="util-tt-cur">${m.unit_price_m3 != null ? `${_fmtUtilNum(m.unit_price_m3, 2)} zł` : "—"}${fmtDeltaTiny(m.yoy_unit_price_pct)}</span>
+          <span class="util-tt-prev">${m.prev_unit_price_m3 != null ? `${_fmtUtilNum(m.prev_unit_price_m3, 2)} zł` : "—"}</span>
+        </div>
+        <div class="muted-note mt-4" style="font-size:10.5px;border-top:1px solid rgba(51,65,85,.5);padding-top:4px">
+          Kliknij słupek, aby ${utilitiesUiState.selectedMonth === m.month ? "pokazać wszystkie faktury" : `filtrować faktury za ${m.label_full}`}
+        </div>
+      `;
+      tooltip.classList.remove("hidden");
+      const shell = stage.closest(".util-chart-shell");
+      if (shell) {
+        const sRect = shell.getBoundingClientRect();
+        const cRect = colEl.getBoundingClientRect();
+        const tRect = tooltip.getBoundingClientRect();
+        let left = cRect.left - sRect.left + cRect.width / 2 - tRect.width / 2;
+        left = Math.max(8, Math.min(sRect.width - tRect.width - 8, left));
+        tooltip.style.left = `${left}px`;
+        tooltip.style.top = "6px";
+      }
+    };
+
+    stage.querySelectorAll(".util-bar-col").forEach((col) => {
+      col.addEventListener("mouseenter", () => showTipForCol(col));
+      col.addEventListener("focus", () => showTipForCol(col));
+      col.addEventListener("click", () => {
+        const mk = col.getAttribute("data-util-month") || "";
+        utilitiesUiState.selectedMonth = utilitiesUiState.selectedMonth === mk ? "" : mk;
+        renderUtilitiesShadowChart(data);
+        renderUtilitiesInvoicesTable(data);
+      });
+    });
+    stage.querySelectorAll(".util-x-lbl").forEach((xl) => {
+      xl.addEventListener("click", () => {
+        const mk = xl.getAttribute("data-util-month") || "";
+        utilitiesUiState.selectedMonth = utilitiesUiState.selectedMonth === mk ? "" : mk;
+        renderUtilitiesShadowChart(data);
+        renderUtilitiesInvoicesTable(data);
+      });
+    });
+    stage.addEventListener("mouseleave", () => {
+      if (tooltip) tooltip.classList.add("hidden");
+    });
+  }
+
+  function renderUtilitiesSeasonalityAndInsights(data) {
+    const sBox = $("#util-seasonality-box");
+    const iBox = $("#util-insights-box");
+    const s = data.seasonality || {};
+    if (sBox) {
+      const maxM3 = Math.max(s.heating_cur_m3 || 0, s.heating_prev_m3 || 0, s.warm_cur_m3 || 0, s.warm_prev_m3 || 0, 1);
+      const totCurM3 = (s.heating_cur_m3 || 0) + (s.warm_cur_m3 || 0);
+      if (totCurM3 <= 0 && (s.heating_cur_pln || 0) + (s.warm_cur_pln || 0) <= 0) {
+        sBox.innerHTML = `<div class="muted-note">Brak danych sezonowych dla wybranego okresu.</div>`;
+      } else {
+        const hcPct = Math.min(100, ((s.heating_cur_m3 || 0) / maxM3) * 100);
+        const hpPct = Math.min(100, ((s.heating_prev_m3 || 0) / maxM3) * 100);
+        const wcPct = Math.min(100, ((s.warm_cur_m3 || 0) / maxM3) * 100);
+        const wpPct = Math.min(100, ((s.warm_prev_m3 || 0) / maxM3) * 100);
+        sBox.innerHTML = `
+          <div class="util-season-row">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">
+              <strong>🔥 Sezon grzewczy (Paź – Kwi)</strong>
+              <span><strong>${_fmtUtilNum(s.heating_cur_m3, 0)} m³</strong> (${fmtPln(s.heating_cur_pln || 0)}) ${_deltaBadgeHtml(s.heating_yoy_m3_pct, { suffix: "" })}</span>
+            </div>
+            <div class="util-season-track" title="Bieżący okres vs rok wcześniej (cień)">
+              <div class="util-season-fill-prev" style="width:${hpPct.toFixed(1)}%"></div>
+              <div class="util-season-fill-cur" style="width:${hcPct.toFixed(1)}%"></div>
+            </div>
+            <div class="muted-note" style="font-size:11px">Rok wcześniej (wspólne miesiące): ${_fmtUtilNum(s.heating_prev_m3, 0)} m³ (${fmtPln(s.heating_prev_pln || 0)})</div>
+          </div>
+          <div class="util-season-row">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">
+              <strong>☀️ Sezon letni / baza CWU (Maj – Wrz)</strong>
+              <span><strong>${_fmtUtilNum(s.warm_cur_m3, 0)} m³</strong> (${fmtPln(s.warm_cur_pln || 0)}) ${_deltaBadgeHtml(s.warm_yoy_m3_pct, { suffix: "" })}</span>
+            </div>
+            <div class="util-season-track" title="Bieżący okres vs rok wcześniej (cień)">
+              <div class="util-season-fill-prev" style="width:${wpPct.toFixed(1)}%"></div>
+              <div class="util-season-fill-cur is-warm" style="width:${wcPct.toFixed(1)}%"></div>
+            </div>
+            <div class="muted-note" style="font-size:11px">Śr. baza letnia: <strong>${_fmtUtilNum(s.warm_avg_monthly_m3, 1)} m³/mies.</strong> • rok wcześniej: ${_fmtUtilNum(s.warm_prev_m3, 0)} m³ (${fmtPln(s.warm_prev_pln || 0)})</div>
+          </div>
+        `;
+      }
+    }
+
+    if (iBox) {
+      const ins = Array.isArray(data.insights) ? data.insights : [];
+      if (!ins.length) {
+        iBox.innerHTML = `<div class="muted-note">Zsynchronizuj min. kilka miesięcy faktur, aby zobaczyć analizę trendu i dekompozycję ceny vs zużycia.</div>`;
+      } else {
+        iBox.innerHTML = ins
+          .map(
+            (it) => `<div class="util-insight-item tone-${esc(it.tone || "info")}">
+              <span style="font-size:16px;line-height:1.2">${esc(it.icon || "💡")}</span>
+              <div><strong>${esc(it.title || "")}</strong><div class="muted-note mt-2" style="color:#cbd5e1">${esc(it.text || "")}</div></div>
+            </div>`
+          )
+          .join("");
+      }
+    }
+  }
+
+  function renderUtilitiesInvoicesTable(data) {
+    const tbody = $("#util-invoices-tbody");
+    if (!tbody) return;
+    const allInvs = Array.isArray(data.invoices) ? data.invoices : [];
+    const selM = utilitiesUiState.selectedMonth || "";
+    const filtered = selM ? allInvs.filter((r) => r.attributed_month === selM) : allInvs;
+
+    const badge = $("#util-inv-filter-badge");
+    if (badge) {
+      if (selM) {
+        const mObj = (data.months || []).find((x) => x.month === selM);
+        badge.textContent = mObj ? mObj.label_full : selM;
+        badge.className = "pill pill-blue";
+      } else {
+        badge.textContent = "wszystkie okresy";
+        badge.className = "pill pill-muted";
+      }
+    }
+    if ($("#util-inv-count-pill")) {
+      $("#util-inv-count-pill").textContent = `${filtered.length} faktur`;
+    }
+
+    if (!filtered.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="muted-note">${selM ? "Brak faktur przypisanych do tego miesiąca." : "Brak faktur dla wybranego medium."}</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = filtered
+      .map((r) => {
+        const perTxt = r.period_start && r.period_end
+          ? (r.period_start === r.period_end
+              ? fmtDateOnly(r.period_start)
+              : `${fmtDateOnly(r.period_start)} – ${fmtDateOnly(r.period_end)}`)
+          : fmtDateOnly(r.attributed_date);
+        const typeCls = r.is_interest_note ? "pill-muted" : (r.is_forecast ? "pill-warn" : "pill-blue");
+        const paidHtml = r.is_paid
+          ? `<span class="pill pill-ok" style="font-size:11px">✅ ${r.paid_date ? esc(fmtDateOnly(r.paid_date)) : "Opłacona"}</span>${r.due_date ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px">termin: ${esc(fmtDateOnly(r.due_date))}</div>` : ""}`
+          : `<span class="pill pill-warn" style="font-size:11px">⏳ Do zapłaty</span>${r.due_date ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px">termin: ${esc(fmtDateOnly(r.due_date))}</div>` : ""}`;
+        const wearHtml = r.wear_m3
+          ? `<strong>${_fmtUtilNum(r.wear_m3, 1)} m³</strong>${r.wear_kwh ? `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.wear_kwh, 0)} kWh</div>` : ""}`
+          : `<span class="muted-note">—</span>`;
+        const priceHtml = `<strong>${fmtPln(r.amount, r.currency)}</strong>${r.unit_price_pln_m3 ? `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.unit_price_pln_m3, 2)} zł/m³</div>` : ""}`;
+        const pdfBtn = r.receipt_asset_uri
+          ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${r.expense_id}" data-preview-box="#util-receipt-preview" title="Podgląd oryginału PDF/JSON faktury">📄</button>`
+          : "";
+        return `<tr>
+          <td style="white-space:nowrap">
+            <div><span class="pill pill-purple" style="font-size:11px">${esc(r.attributed_month || "—")}</span></div>
+            <div class="muted-note" style="font-size:11px;margin-top:2px">${esc(perTxt)}</div>
+          </td>
+          <td>
+            <div style="font-weight:600">${esc(r.document_number || r.title)}</div>
+            <div class="mt-2"><span class="pill ${typeCls}" style="font-size:10.5px">${esc(r.kind_label || "Faktura")}</span>${r.agreement_number ? ` <span class="muted-note" style="font-size:10.5px">${esc(r.agreement_number)}</span>` : ""}</div>
+          </td>
+          <td style="white-space:nowrap">${r.issue_date ? esc(fmtDateOnly(r.issue_date)) : '<span class="muted-note">—</span>'}</td>
+          <td style="white-space:nowrap">${paidHtml}</td>
+          <td style="white-space:nowrap">${wearHtml}</td>
+          <td style="white-space:nowrap">${priceHtml}</td>
+          <td style="white-space:nowrap">
+            <div class="btn-row" style="gap:4px">
+              ${pdfBtn}
+              <button type="button" class="btn btn-secondary btn-sm" data-exp-edit="${r.expense_id}" title="Edytuj wydatek / fakturę">✏️</button>
+            </div>
+          </td>
+        </tr>`;
+      })
       .join("");
   }
 
@@ -3940,6 +4463,68 @@
       target: ["#exp-vehicles-filter-summary", "#expenses-vehicles-tbody"],
       label: "⏳ Wyszukiwanie kosztów pojazdów…",
       onSearch: () => loadVehiclesPanel(),
+    });
+
+    // Utilities / Media Analytics UI bindings
+    $("#util-type-pills")?.addEventListener("click", (e) => {
+      const btn = e.target.closest?.("[data-util-type]");
+      if (!btn) return;
+      utilitiesUiState.utilityType = btn.getAttribute("data-util-type") || "gas";
+      utilitiesUiState.selectedMonth = "";
+      loadUtilitiesPanel();
+    });
+    $("#util-period-pills")?.addEventListener("click", (e) => {
+      const btn = e.target.closest?.("[data-util-period]");
+      if (!btn) return;
+      utilitiesUiState.periodMode = btn.getAttribute("data-util-period") || "rolling_12m";
+      utilitiesUiState.selectedMonth = "";
+      loadUtilitiesPanel();
+    });
+    $("#util-year-select")?.addEventListener("change", () => {
+      utilitiesUiState.year = $("#util-year-select")?.value || "";
+      utilitiesUiState.periodMode = "year";
+      utilitiesUiState.selectedMonth = "";
+      loadUtilitiesPanel();
+    });
+    $("#util-metric-pills")?.addEventListener("click", (e) => {
+      const btn = e.target.closest?.("[data-util-metric]");
+      if (!btn) return;
+      utilitiesUiState.metric = btn.getAttribute("data-util-metric") || "wear_m3";
+      renderUtilitiesPanel();
+    });
+    $("#util-opt-forecasts")?.addEventListener("change", () => loadUtilitiesPanel());
+    $("#util-opt-interest")?.addEventListener("change", () => loadUtilitiesPanel());
+    $("#util-alloc-mode")?.addEventListener("change", () => loadUtilitiesPanel());
+    $("#btn-util-clear-month")?.addEventListener("click", () => {
+      utilitiesUiState.selectedMonth = "";
+      if (utilitiesCache) {
+        renderUtilitiesShadowChart(utilitiesCache);
+        renderUtilitiesInvoicesTable(utilitiesCache);
+      }
+    });
+    $("#btn-util-sync-myorlen")?.addEventListener("click", async () => {
+      const accs = Array.isArray(utilitiesCache?.myorlen_accounts) ? utilitiesCache.myorlen_accounts : [];
+      if (!accs.length) {
+        if (typeof window.switchTab === "function") window.switchTab("accounts", "connect");
+        showToast("Podłącz najpierw konto eBOK myORLEN w sekcji Połączone konta", true);
+        return;
+      }
+      const btn = $("#btn-util-sync-myorlen");
+      if (btn) btn.disabled = true;
+      try {
+        const ids = accs.map((a) => Number(a.account_id)).filter(Boolean);
+        const r = await apiJson("/api/expenses/ereceipts/sync", {
+          method: "POST",
+          body: JSON.stringify({ force: true, days: 0, account_ids: ids }),
+        });
+        const upd = (r.results || []).reduce((s, x) => s + Number(x.updated_existing || 0), 0);
+        showToast(`🔥 Zsynchronizowano myORLEN: nowe ${r.saved_new || 0}${upd ? `, zaktualizowano metadane ${upd}` : ""}`);
+        await Promise.all([loadUtilitiesPanel(), loadExpensesTab()]);
+      } catch (err) {
+        showToast(err.message || "Nie udało się zsynchronizować myORLEN", true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     });
 
     $("#btn-exp-export-csv")?.addEventListener("click", () => exportExpensesCsv("overview"));
@@ -6591,6 +7176,7 @@
     loadPantryPanel,
     loadExpensesTab,
     loadVehiclesPanel,
+    loadUtilitiesPanel,
     setAddExpenseMode,
     loadEReceiptsPanel,
     refreshHouseholdPayers,

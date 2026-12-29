@@ -2744,6 +2744,7 @@ class PostgresStore:
                     fuel_liters NUMERIC(10, 3),
                     valid_until DATE,
                     items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    utility_meta_json JSONB NOT NULL DEFAULT '{}'::jsonb,
                     l3_fact_id BIGINT,
                     notes TEXT NOT NULL DEFAULT '',
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -2760,6 +2761,7 @@ class PostgresStore:
                 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS fuel_liters NUMERIC(10, 3);
                 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS valid_until DATE;
                 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS payer_splits_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+                ALTER TABLE expenses ADD COLUMN IF NOT EXISTS utility_meta_json JSONB NOT NULL DEFAULT '{}'::jsonb;
                 CREATE INDEX IF NOT EXISTS idx_expenses_date_scope ON expenses (expense_date DESC, scope);
                 CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category, expense_date DESC);
                 CREATE INDEX IF NOT EXISTS idx_expenses_beneficiary ON expenses (beneficiary, expense_date DESC);

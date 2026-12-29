@@ -22,7 +22,7 @@ const TAB_TITLES = {
 const SECTION_SUBTABS = {
   proactive: ["today", "zones", "places", "sim"],
   shopping: ["list", "pantry", "analytics"],
-  expenses: ["overview", "add", "single", "recurring", "vehicles"],
+  expenses: ["overview", "add", "single", "recurring", "vehicles", "utilities"],
   memory: ["inbox", "browser", "kg", "dreaming", "rag"],
   persons: ["directory", "discovery", "voiceprints", "clusters", "quality"],
   sentiment: ["dashboard", "threads", "settings"],
@@ -9762,6 +9762,7 @@ function buildCommandPaletteItems(query) {
     { icon: "🛒", title: "Zakupy i wydatki (paragony, faktury, potwierdzenia)", sub: "Wydatki i Budżet → Zakupy i wydatki", run: () => switchTab("expenses", "single") },
     { icon: "🧾", title: "Opłaty (cykliczne i jednorazowe rachunki)", sub: "Wydatki i Budżet → Opłaty", run: () => switchTab("expenses", "recurring") },
     { icon: "🚗", title: "Pojazdy (samochody, motocykle, paliwo, serwis, OC/AC)", sub: "Wydatki i Budżet → Pojazdy", run: () => switchTab("expenses", "vehicles") },
+    { icon: "⚡", title: "Analiza mediów — Gaz, zużycie m³/kWh i trend r/r", sub: "Wydatki i Budżet → Analiza mediów (wykres z cieniem roku wcześniej)", run: () => switchTab("expenses", "utilities") },
     { icon: "🔗", title: "Połączone konta (Lidl, Biedronka, Rossmann, myORLEN)", sub: "Źródła i Integracje → Połączone konta (auto-sync, backfill, gaz)", run: () => switchTab("accounts", "list") },
     { icon: "➕", title: "Podłącz konto sklepu lub mediów (Lidl / Biedronka / Rossmann / myORLEN)", sub: "Źródła i Integracje → Połączone konta → Podłącz / Edytuj", run: () => switchTab("accounts", "connect") },
     { icon: "📥", title: "Import plików e-paragonów i faktur (JSON / HTML)", sub: "Źródła i Integracje → Połączone konta → Import plików", run: () => switchTab("accounts", "import") },

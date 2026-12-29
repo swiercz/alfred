@@ -26,6 +26,7 @@ from .exceptions import (
 from .models import (
     MyOrlenAgreement,
     MyOrlenInvoice,
+    MyOrlenPayment,
     MyOrlenSession,
     parse_datetime,
 )
@@ -631,7 +632,7 @@ class MyOrlenClient:
         date_from: dt.date | None = None,
         date_to: dt.date | None = None,
         agreement_number: str = "",
-        load_after_30_days: bool = True,
+        load_after_30_days: bool = False,
     ) -> tuple[list[MyOrlenInvoice], bool]:
         params: dict[str, Any] = {
             "pageNumber": max(1, int(page_number)),
@@ -673,7 +674,7 @@ class MyOrlenClient:
                 date_from=date_from,
                 date_to=date_to,
                 agreement_number=agreement_number,
-                load_after_30_days=include_forecasts,
+                load_after_30_days=False,
             )
             if progress_cb:
                 progress_cb({"stage": "Pobieranie faktur myORLEN", "done": page, "total": max(page, page + (1 if has_more else 0)), "unit": "stron", "detail": f"Strona {page}: pobrano {len(invs)} dokumentów…"})
@@ -689,14 +690,47 @@ class MyOrlenClient:
                 new_here += 1
                 if not include_forecasts and inv.is_forecast:
                     continue
-                if date_from is not None and inv.issue_date is not None and inv.issue_date < date_from:
+                ref_d = inv.issue_date or inv.effective_date
+                if date_from is not None and ref_d < date_from and inv.effective_date < date_from:
                     reached_before = True
                     continue
-                if date_to is not None and inv.issue_date is not None and inv.issue_date > date_to:
+                if date_to is not None and inv.issue_date is not None and inv.issue_date > date_to and inv.effective_date > date_to:
                     continue
                 yield inv
             if reached_before or not has_more or new_here == 0:
                 break
+
+        # Optional 1-page check for distant future forecasts (>30 days out) without hiding standard invoices
+        if include_forecasts:
+            try:
+                fc_invs, _ = self.get_invoices_page(
+                    page_number=1,
+                    page_size=min(page_size, 50),
+                    agreement_number=agreement_number,
+                    load_after_30_days=True,
+                )
+                for inv in fc_invs:
+                    key = inv.number or f"{inv.effective_date.isoformat()}:{inv.effective_amount}"
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    if date_to is not None and inv.effective_date > date_to:
+                        continue
+                    yield inv
+            except MyOrlenError:
+                pass
+
+    def get_client_payments(self) -> list[MyOrlenPayment]:
+        """Fetch customer bank payment history from `/crm/get-client-payments` for exact payment dates."""
+        try:
+            status, final_url, _, raw = self._authed_get("/crm/get-client-payments")
+            data = self._parse_json_envelope(raw, status, final_url)
+        except MyOrlenError:
+            return []
+        rows = data.get("Payments") if isinstance(data.get("Payments"), list) else []
+        out = [MyOrlenPayment.from_api(r) for r in rows if isinstance(r, Mapping)]
+        out.sort(key=lambda p: p.document_date or dt.date.min, reverse=True)
+        return out
 
     def download_invoice_pdf(self, invoice_number: str) -> bytes | None:
         num = (invoice_number or "").strip()
@@ -714,3 +748,109 @@ class MyOrlenClient:
         if raw.startswith(b"%PDF") or "application/pdf" in ct:
             return raw
         return None
+
+
+def match_payments_to_invoices(
+    invoices: list[MyOrlenInvoice],
+    payments: list[MyOrlenPayment],
+) -> dict[str, tuple[dt.date, str]]:
+    """Best-effort match of `/crm/get-client-payments` dates onto paid invoices.
+
+    Returns `{invoice_number: (paid_date, source)}` where `source` is `'client_payments'`
+    or `'automatic_payment'`.
+    """
+    from decimal import Decimal
+
+    out: dict[str, tuple[dt.date, str]] = {}
+    valid_pays = [
+        (idx, p)
+        for idx, p in enumerate(payments or [])
+        if p.document_date is not None and p.value > Decimal("0.00")
+    ]
+    used_pay_idx: set[int] = set()
+
+    # Group same-day interest notes with main invoices issued on the same date (commonly paid in 1 transfer)
+    notes_by_issue: dict[dt.date, list[MyOrlenInvoice]] = {}
+    main_invs: list[MyOrlenInvoice] = []
+    for inv in invoices or []:
+        if not inv.number:
+            continue
+        if inv.paid_date is not None:
+            out[inv.number] = (inv.paid_date, "invoice_field")
+            continue
+        if inv.is_interest_note and inv.issue_date is not None:
+            notes_by_issue.setdefault(inv.issue_date, []).append(inv)
+        else:
+            main_invs.append(inv)
+
+    # Sort paid main invoices chronologically (newest first)
+    paid_main = [i for i in main_invs if i.is_paid]
+    paid_main.sort(key=lambda i: i.issue_date or i.effective_date, reverse=True)
+
+    # Pass 1: exact / combined (+same-day interest note) amount match within [issue - 2d, due + 45d]
+    for inv in paid_main:
+        if inv.number in out:
+            continue
+        iss = inv.issue_date or inv.effective_date
+        due = inv.due_date or (iss + dt.timedelta(days=14))
+        lo_d = iss - dt.timedelta(days=2)
+        hi_d = due + dt.timedelta(days=45)
+        same_day_notes = notes_by_issue.get(iss, []) if inv.issue_date else []
+        combined_amt = inv.effective_amount + sum((n.effective_amount for n in same_day_notes), Decimal("0.00"))
+        targets = [inv.effective_amount]
+        if same_day_notes:
+            targets.append(combined_amt)
+
+        best_match: tuple[int, dt.date, Decimal] | None = None
+        for pidx, pay in valid_pays:
+            if pidx in used_pay_idx or pay.document_date is None:
+                continue
+            if not (lo_d <= pay.document_date <= hi_d):
+                continue
+            diff = min(abs(pay.value - t) for t in targets)
+            if diff <= Decimal("0.10"):
+                if best_match is None or (diff, abs((pay.document_date - iss).days)) < (best_match[2], abs((best_match[1] - iss).days)):
+                    best_match = (pidx, pay.document_date, diff)
+        if best_match is not None:
+            pidx, pdate, _ = best_match
+            used_pay_idx.add(pidx)
+            out[inv.number] = (pdate, "client_payments")
+            for n in same_day_notes:
+                if n.is_paid and n.number not in out:
+                    out[n.number] = (pdate, "client_payments")
+
+    # Pass 2: running-balance / slight overpayment match (e.g. 674.07 vs 678.11 or rounded 400.00 vs 394.69)
+    for inv in paid_main:
+        if inv.number in out:
+            continue
+        iss = inv.issue_date or inv.effective_date
+        due = inv.due_date or (iss + dt.timedelta(days=14))
+        lo_d = iss - dt.timedelta(days=1)
+        hi_d = due + dt.timedelta(days=40)
+        same_day_notes = notes_by_issue.get(iss, []) if inv.issue_date else []
+        amt = inv.effective_amount
+        tol = max(Decimal("15.00"), (amt * Decimal("0.15")).quantize(Decimal("0.01")))
+        best_match2: tuple[int, dt.date, Decimal] | None = None
+        for pidx, pay in valid_pays:
+            if pidx in used_pay_idx or pay.document_date is None:
+                continue
+            if not (lo_d <= pay.document_date <= hi_d):
+                continue
+            diff = abs(pay.value - amt)
+            if diff <= tol:
+                if best_match2 is None or diff < best_match2[2]:
+                    best_match2 = (pidx, pay.document_date, diff)
+        if best_match2 is not None:
+            pidx, pdate, _ = best_match2
+            used_pay_idx.add(pidx)
+            out[inv.number] = (pdate, "client_payments")
+            for n in same_day_notes:
+                if n.is_paid and n.number not in out:
+                    out[n.number] = (pdate, "client_payments")
+
+    # Pass 3: fallback to AutomaticPaymentDate if present on invoice
+    for inv in invoices or []:
+        if inv.is_paid and inv.number and inv.number not in out and inv.automatic_payment_date is not None:
+            out[inv.number] = (inv.automatic_payment_date, "automatic_payment")
+
+    return out

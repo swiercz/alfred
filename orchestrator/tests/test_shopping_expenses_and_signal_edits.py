@@ -1870,6 +1870,198 @@ class TestExpensesOverviewFlexiblePeriodAndDecoupling(unittest.TestCase):
         # Guard against DOMStringMap SyntaxError: dataset keys MUST NEVER embed raw hyphenated idPrefix
         self.assertNotIn("dataset[`psBound_${cfg.idPrefix}`]", ledger_js)
 
+    def test_utilities_analytics_yoy_shadow_period_attribution_and_seasonality(self) -> None:
+        from orchestrator.household_ledger import ExpenseManager
+
+        sample_exps = [
+            # 2026 Nov bill (issued Dec 2, paid Dec 10, attributed to 2026-11)
+            {
+                "expense_id": 1,
+                "title": "Gaz — P/0014/26",
+                "amount": 678.11,
+                "currency": "PLN",
+                "category": "dom i rachunki",
+                "merchant": "myORLEN (PGNiG Gaz)",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "expense_date": "2026-11-30",
+                "source": "eparagon_myorlen",
+                "expense_section": "bills",
+                "document_type": "invoice",
+                "document_number": "P/0014/26",
+                "notes": "eBOK myORLEN (PPG) • okres 2026-11-01 – 2026-11-30 • zużycie: 168,0 m³ / 1948 kWh",
+                "utility_meta": {
+                    "utility_type": "gas",
+                    "period_start": "2026-11-01",
+                    "period_end": "2026-11-30",
+                    "issue_date": "2026-12-02",
+                    "due_date": "2026-12-16",
+                    "paid_date": "2026-12-10",
+                    "is_paid": True,
+                    "wear_m3": 168.0,
+                    "wear_kwh": 1948.0,
+                },
+            },
+            # 2025 Nov bill (149 m3, 592.37 PLN -> YoY Nov delta = +12.8% m3, +14.5% PLN)
+            {
+                "expense_id": 2,
+                "title": "Gaz — P/0012/25",
+                "amount": 592.37,
+                "currency": "PLN",
+                "category": "dom i rachunki",
+                "merchant": "myORLEN (PGNiG Gaz)",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "expense_date": "2025-11-30",
+                "source": "eparagon_myorlen",
+                "expense_section": "bills",
+                "document_type": "invoice",
+                "document_number": "P/0012/25",
+                "notes": "eBOK myORLEN (PPG) • okres 2025-11-01 – 2025-11-30 • zużycie: 149,0 m³ / 1732 kWh",
+                "utility_meta": {
+                    "utility_type": "gas",
+                    "period_start": "2025-11-01",
+                    "period_end": "2025-11-30",
+                    "issue_date": "2025-12-04",
+                    "paid_date": "2025-12-11",
+                    "is_paid": True,
+                    "wear_m3": 149.0,
+                    "wear_kwh": 1732.0,
+                },
+            },
+            # 2026 Aug bill with 1-day July 31 meter overhang -> MUST snap 100% into 2026-08!
+            {
+                "expense_id": 3,
+                "title": "Gaz — P/0011/26",
+                "amount": 133.53,
+                "currency": "PLN",
+                "category": "dom i rachunki",
+                "merchant": "myORLEN (PGNiG Gaz)",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "expense_date": "2026-08-31",
+                "source": "eparagon_myorlen",
+                "expense_section": "bills",
+                "document_type": "invoice",
+                "document_number": "P/0011/26",
+                "notes": "okres 2026-07-31 – 2026-08-31 • zużycie: 16,0 m³ / 186 kWh",
+                "utility_meta": {
+                    "utility_type": "gas",
+                    "period_start": "2026-07-31",
+                    "period_end": "2026-08-31",
+                    "issue_date": "2026-08-31",
+                    "is_paid": True,
+                    "wear_m3": 16.0,
+                    "wear_kwh": 186.0,
+                },
+            },
+            # 2025 Aug bill (18 m3 -> -11.1% YoY!)
+            {
+                "expense_id": 4,
+                "title": "Gaz — P/0009/25",
+                "amount": 98.61,
+                "currency": "PLN",
+                "category": "dom i rachunki",
+                "merchant": "myORLEN (PGNiG Gaz)",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "expense_date": "2025-08-31",
+                "source": "eparagon_myorlen",
+                "expense_section": "bills",
+                "document_type": "invoice",
+                "document_number": "P/0009/25",
+                "notes": "okres 2025-08-01 – 2025-08-31 • zużycie: 18,0 m³ / 209 kWh",
+                "utility_meta": {
+                    "utility_type": "gas",
+                    "period_start": "2025-08-01",
+                    "period_end": "2025-08-31",
+                    "issue_date": "2025-09-03",
+                    "is_paid": True,
+                    "wear_m3": 18.0,
+                    "wear_kwh": 209.0,
+                },
+            },
+            # Small interest note (excluded from default chart/unit-price, included when toggled)
+            {
+                "expense_id": 5,
+                "title": "Gaz — NO/0004/26",
+                "amount": 0.70,
+                "currency": "PLN",
+                "category": "dom i rachunki",
+                "merchant": "myORLEN (PGNiG Gaz)",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "expense_date": "2026-11-30",
+                "source": "eparagon_myorlen",
+                "expense_section": "bills",
+                "document_type": "invoice",
+                "document_number": "NO/0004/26",
+                "notes": "eBOK myORLEN (Nota odsetkowa)",
+                "utility_meta": {"utility_type": "gas", "is_interest_note": True, "is_paid": True},
+            },
+            # Vehicle LPG fillup MUST NOT contaminate household gas analytics!
+            {
+                "expense_id": 6,
+                "title": "Tankowanie gaz LPG Orlen",
+                "amount": 150.00,
+                "currency": "PLN",
+                "category": "transport i auto",
+                "merchant": "Orlen Stacja Paliw",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "expense_date": "2026-11-15",
+                "source": "manual",
+                "expense_section": "vehicles",
+                "vehicle_id": 1,
+                "notes": "",
+                "utility_meta": {},
+            },
+        ]
+
+        mgr = ExpenseManager(MagicMock())
+        with unittest.mock.patch.object(mgr, "list_expenses", return_value=sample_exps):
+            an = mgr.get_utilities_analytics(
+                utility_type="gas",
+                period_mode="year",
+                year=2026,
+                include_interest_notes=False,
+                today_override=dt.date(2026, 12, 29),
+            )
+        self.assertTrue(an["ok"])
+        self.assertEqual(len(an["months"]), 12)
+        by_m = {m["month"]: m for m in an["months"]}
+        # August snapped cleanly (16 m3 in Aug, 0 in Jul!) vs 18 m3 in Aug 2025 -> -11.1%
+        self.assertEqual(by_m["2026-07"]["wear_m3"], 0.0)
+        self.assertEqual(by_m["2026-08"]["wear_m3"], 16.0)
+        self.assertEqual(by_m["2026-08"]["prev_wear_m3"], 18.0)
+        self.assertAlmostEqual(by_m["2026-08"]["yoy_m3_pct"], -11.1, places=1)
+        # November: 168 vs 149 m3 (+12.8%), 678.11 vs 592.37 PLN (+14.5%), LPG & interest note excluded!
+        self.assertEqual(by_m["2026-11"]["wear_m3"], 168.0)
+        self.assertEqual(by_m["2026-11"]["prev_wear_m3"], 149.0)
+        self.assertAlmostEqual(by_m["2026-11"]["yoy_m3_pct"], 12.8, places=1)
+        self.assertAlmostEqual(by_m["2026-11"]["cost_pln"], 678.11, places=2)
+        # Comparable KPI deltas: 184 vs 167 m3 across 2 overlapping months
+        self.assertEqual(an["kpis"]["deltas"]["comparable_months"], 2)
+        self.assertAlmostEqual(an["kpis"]["current"]["wear_m3"], 184.0, places=1)
+        self.assertAlmostEqual(an["kpis"]["previous_yoy"]["wear_m3"], 167.0, places=1)
+        # Full invoice metadata preserved
+        nov_inv = next(i for i in an["invoices"] if i["document_number"] == "P/0014/26")
+        self.assertEqual(nov_inv["issue_date"], "2026-12-02")
+        self.assertEqual(nov_inv["paid_date"], "2026-12-10")
+        self.assertEqual(nov_inv["attributed_month"], "2026-11")
+
+        # UI wiring check
+        repo = Path(__file__).resolve().parent.parent.parent
+        html = (repo / "orchestrator" / "admin_static" / "index.html").read_text(encoding="utf-8")
+        ledger_js = (repo / "orchestrator" / "admin_static" / "ledger.js").read_text(encoding="utf-8")
+        css = (repo / "orchestrator" / "admin_static" / "style.css").read_text(encoding="utf-8")
+        for tok in ("subpanel-expenses-utilities", "util-yoy-chart-stage", "util-yoy-tooltip", "util-invoices-tbody"):
+            self.assertIn(tok, html)
+        for tok in ("loadUtilitiesPanel", "renderUtilitiesShadowChart", "/api/expenses/utilities/analytics"):
+            self.assertIn(tok, ledger_js)
+        for tok in (".util-bar-shadow", ".util-bar-cur", ".util-tooltip"):
+            self.assertIn(tok, css)
+
 
 if __name__ == "__main__":
     unittest.main()

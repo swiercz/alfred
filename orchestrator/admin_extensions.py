@@ -5798,6 +5798,48 @@ class AdminExtensions:
             include_vaults=bool(self.ctx.debug_mode),
         )
 
+    def get_utilities_analytics(
+        self,
+        *,
+        utility_type: str = "gas",
+        period_mode: str = "rolling_12m",
+        year: str = "",
+        include_forecasts: bool = True,
+        include_interest_notes: bool = False,
+        allocation_mode: str = "period",
+        scope: str = "",
+    ) -> dict[str, Any]:
+        mgr = ExpenseManager(self.ctx.pg)
+        res = mgr.get_utilities_analytics(
+            utility_type=utility_type or "gas",
+            period_mode=period_mode or "rolling_12m",
+            year=year or None,
+            include_forecasts=bool(include_forecasts),
+            include_interest_notes=bool(include_interest_notes),
+            allocation_mode=allocation_mode or "period",
+            scope=scope,
+            include_vaults=bool(self.ctx.debug_mode),
+        )
+        # Attach connected myORLEN account status for 1-click sync right from the Media tab
+        myorlen_accounts = []
+        if hasattr(self.ctx.pg, "list_receipt_provider_accounts"):
+            try:
+                for a in self.ctx.pg.list_receipt_provider_accounts():
+                    if str(a.get("provider") or "").lower() == "myorlen":
+                        myorlen_accounts.append(
+                            {
+                                "account_id": a.get("account_id"),
+                                "label": a.get("label"),
+                                "status": a.get("status"),
+                                "last_sync_at": a.get("last_sync_at"),
+                            }
+                        )
+            except Exception:
+                pass
+        res["myorlen_accounts"] = myorlen_accounts
+        res["debug_mode"] = bool(self.ctx.debug_mode)
+        return res
+
     def sync_expenses_signal_board(self, *, month: str = "", force_new: bool = False) -> dict[str, Any]:
         board, hh = self._signal_board()
         if hh is None or board.signal is None or getattr(board.signal, "dry_run", True):

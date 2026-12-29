@@ -199,32 +199,80 @@ def convert_myorlen_invoice(
     *,
     linked_recurring: Mapping[str, Any] | None = None,
     pdf_bytes: bytes | None = None,
+    paid_date: dt.date | None = None,
+    paid_date_source: str = "",
 ) -> NormalizedEReceipt | None:
-    """Convert a `myorlen_client.MyOrlenInvoice` into Alfred's `NormalizedEReceipt` (section='bills')."""
+    """Convert a `myorlen_client.MyOrlenInvoice` into Alfred's `NormalizedEReceipt` (section='bills').
+
+    Attributes `purchase_date` to the invoice's billing period (NOT its issue date), while preserving
+    `issue_date`, `due_date`, `paid_date`, `period_start`, `period_end`, and consumption (`wear_m3`,
+    `wear_kwh`) inside structured `utility_meta`.
+    """
     if inv is None:
         return None
     amt = _to_decimal(getattr(inv, "effective_amount", None), Decimal("0.00"))
     if amt <= Decimal("0.00"):
         return None
     num = str(getattr(inv, "number", "") or "").strip()
-    eff_date = getattr(inv, "effective_date", None)
-    if not isinstance(eff_date, dt.date):
-        eff_date = dt.date.today()
+    attr_date = getattr(inv, "attributed_period_date", None) or getattr(inv, "effective_date", None)
+    if not isinstance(attr_date, dt.date):
+        attr_date = dt.date.today()
+    issue_d = getattr(inv, "issue_date", None)
+    sell_d = getattr(inv, "sell_date", None)
     due_d = getattr(inv, "due_date", None)
     p_start = getattr(inv, "period_start", None)
     p_end = getattr(inv, "period_end", None)
+    eff_paid_d = paid_date if isinstance(paid_date, dt.date) else getattr(inv, "paid_date", None)
+    eff_paid_src = paid_date_source or ("invoice_field" if getattr(inv, "paid_date", None) else "")
     wear_m3 = getattr(inv, "wear_m3", None)
     wear_kwh = getattr(inv, "wear_kwh", None)
     is_paid = bool(getattr(inv, "is_paid", False))
+    is_forecast = bool(getattr(inv, "is_forecast", False))
+    is_interest = bool(getattr(inv, "is_interest_note", False))
+    is_credit = bool(getattr(inv, "is_credit_note", False))
     kind_lbl = str(getattr(inv, "kind_label", "Faktura") or "Faktura")
     agr = str(getattr(inv, "agreement_number", "") or "").strip()
+    meter_id = str(getattr(inv, "meter_id", "") or "").strip()
+    inv_type = str(getattr(inv, "invoice_type", "") or "").strip()
+    temp_type = str(getattr(inv, "temp_type", "") or "").strip()
 
     if not num:
-        num = hashlib.sha256(f"myorlen|{eff_date.isoformat()}|{amt:.2f}|{agr}".encode("utf-8")).hexdigest()[:20]
+        num = hashlib.sha256(f"myorlen|{attr_date.isoformat()}|{amt:.2f}|{agr}".encode("utf-8")).hexdigest()[:20]
 
     rec_title = str(linked_recurring.get("title") or "").strip() if isinstance(linked_recurring, Mapping) else ""
     base_title = rec_title or "Rachunek za gaz (myORLEN)"
     title = f"{base_title} — {num}" if num else base_title
+
+    wear_m3_f = round(float(wear_m3), 3) if (wear_m3 is not None and float(wear_m3) > 0) else None
+    wear_kwh_f = round(float(wear_kwh), 2) if (wear_kwh is not None and float(wear_kwh) > 0) else None
+    unit_pln_m3 = round(float(amt) / wear_m3_f, 4) if (wear_m3_f and wear_m3_f > 0) else None
+    unit_pln_kwh = round(float(amt) / wear_kwh_f, 4) if (wear_kwh_f and wear_kwh_f > 0) else None
+
+    utility_meta: dict[str, Any] = {
+        "utility_type": "gas",
+        "provider": "myorlen",
+        "attributed_month": attr_date.strftime("%Y-%m"),
+        "period_start": p_start.isoformat() if isinstance(p_start, dt.date) else None,
+        "period_end": p_end.isoformat() if isinstance(p_end, dt.date) else None,
+        "issue_date": issue_d.isoformat() if isinstance(issue_d, dt.date) else None,
+        "sell_date": sell_d.isoformat() if isinstance(sell_d, dt.date) else None,
+        "due_date": due_d.isoformat() if isinstance(due_d, dt.date) else None,
+        "paid_date": eff_paid_d.isoformat() if isinstance(eff_paid_d, dt.date) else None,
+        "paid_date_source": eff_paid_src or None,
+        "is_paid": is_paid,
+        "is_forecast": is_forecast,
+        "is_interest_note": is_interest,
+        "is_credit_note": is_credit,
+        "kind_label": kind_lbl,
+        "invoice_type": inv_type,
+        "temp_type": temp_type,
+        "wear_m3": wear_m3_f,
+        "wear_kwh": wear_kwh_f,
+        "unit_price_pln_m3": unit_pln_m3,
+        "unit_price_pln_kwh": unit_pln_kwh,
+        "agreement_number": agr,
+        "meter_id": meter_id,
+    }
 
     note_parts: list[str] = [f"eBOK myORLEN ({kind_lbl})"]
     if p_start and p_end:
@@ -232,14 +280,19 @@ def convert_myorlen_invoice(
     elif p_end:
         note_parts.append(f"do {p_end.isoformat()}")
     usage_bits: list[str] = []
-    if wear_m3 is not None and wear_m3 > 0:
-        usage_bits.append(f"{float(wear_m3):.1f} m³".replace(".", ","))
-    if wear_kwh is not None and wear_kwh > 0:
-        usage_bits.append(f"{float(wear_kwh):.0f} kWh")
+    if wear_m3_f is not None:
+        usage_bits.append(f"{wear_m3_f:.1f} m³".replace(".", ","))
+    if wear_kwh_f is not None:
+        usage_bits.append(f"{wear_kwh_f:.0f} kWh")
     if usage_bits:
         note_parts.append("zużycie: " + " / ".join(usage_bits))
+    if isinstance(issue_d, dt.date):
+        note_parts.append(f"wystawiona: {issue_d.isoformat()}")
     if is_paid:
-        note_parts.append("opłacona")
+        if isinstance(eff_paid_d, dt.date):
+            note_parts.append(f"opłacona: {eff_paid_d.isoformat()}")
+        else:
+            note_parts.append("opłacona")
     elif due_d:
         note_parts.append(f"termin płatności: {due_d.isoformat()}")
     else:
@@ -262,8 +315,8 @@ def convert_myorlen_invoice(
         external_id=num,
         external_key=f"myorlen:PL:{num}",
         merchant="myORLEN (PGNiG Gaz)",
-        purchase_date=eff_date,
-        purchase_datetime=eff_date.isoformat(),
+        purchase_date=attr_date,
+        purchase_datetime=attr_date.isoformat(),
         total_amount=amt.quantize(Decimal("0.01")),
         currency="PLN",
         items=[],
@@ -278,6 +331,7 @@ def convert_myorlen_invoice(
         title_override=title[:140],
         due_date=due_d if isinstance(due_d, dt.date) else None,
         is_paid=is_paid,
+        utility_meta=utility_meta,
     )
 
 
@@ -529,6 +583,7 @@ class NormalizedEReceipt:
     title_override: str = ""
     due_date: dt.date | None = None
     is_paid: bool = True
+    utility_meta: dict[str, Any] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -2621,6 +2676,7 @@ class EReceiptSyncService:
                 receipt_asset_uri=asset_uri,
                 external_receipt_key=rec.external_key,
                 items=rec.items,
+                utility_meta=rec.utility_meta if rec.utility_meta else None,
                 notes=rec.notes,
             )
             if res.get("duplicate"):
@@ -2719,6 +2775,7 @@ class EReceiptSyncService:
             myorlen_earliest_unpaid_due: dt.date | None = None
             myorlen_newest_paid_date: dt.date | None = None
             myorlen_retro_linked = 0
+            myorlen_updated_meta = 0
             if auth_mode == "imap_email":
                 if progress_cb:
                     progress_cb({"stage": "Skanowanie IMAP", "done": 0, "total": 1, "unit": "skrzynek", "detail": f"Łączenie z {creds.get('imap_host')}…"})
@@ -2935,7 +2992,11 @@ class EReceiptSyncService:
                                 progress_cb=progress_cb,
                             )
                         )
+                        # Fetch client payments once to attach exact bank paid_date to paid invoices
+                        payments_list = mcli.get_client_payments() if hasattr(mcli, "get_client_payments") else []
+                        paid_map = mc.match_payments_to_invoices(invs, payments_list) if hasattr(mc, "match_payments_to_invoices") else {}
                         tot_m = len(invs)
+                        myorlen_updated_meta = 0
                         if progress_cb:
                             progress_cb({"stage": "Przetwarzanie faktur myORLEN", "done": 0, "total": tot_m, "unit": "faktur", "detail": f"Znaleziono {tot_m} faktur za gaz…"})
                         for idx, inv in enumerate(invs, start=1):
@@ -2947,16 +3008,81 @@ class EReceiptSyncService:
                                 if myorlen_newest_paid_date is None or inv.effective_date > myorlen_newest_paid_date:
                                     myorlen_newest_paid_date = inv.effective_date
 
+                            matched_p = paid_map.get(inv.number) if inv.number else None
+                            p_date = matched_p[0] if matched_p else None
+                            p_src = matched_p[1] if matched_p else ""
+
                             ext_probe = f"myorlen:PL:{inv.number}" if inv.number else ""
-                            already = False
+                            existing_row = None
                             if ext_probe and hasattr(self.pg, "_tx"):
                                 try:
                                     with self.pg._tx() as cur:
-                                        cur.execute("SELECT 1 FROM expenses WHERE external_receipt_key = %s LIMIT 1", (ext_probe,))
-                                        already = cur.fetchone() is not None
+                                        cur.execute(
+                                            "SELECT expense_id, expense_date, utility_meta_json, l3_fact_id FROM expenses WHERE external_receipt_key = %s LIMIT 1",
+                                            (ext_probe,),
+                                        )
+                                        existing_row = cur.fetchone()
                                 except Exception:
-                                    already = False
-                            if already:
+                                    existing_row = None
+                            if existing_row is not None:
+                                # Keep billing-period attribution, issue_date, paid_date & utility_meta fresh on existing invoices!
+                                rec_meta = convert_myorlen_invoice(
+                                    inv,
+                                    linked_recurring=linked_rec_for_persist,
+                                    paid_date=p_date,
+                                    paid_date_source=p_src,
+                                )
+                                if rec_meta is not None and len(existing_row) >= 3:
+                                    ex_id = int(existing_row[0])
+                                    ex_date = existing_row[1]
+                                    ex_meta = existing_row[2] if isinstance(existing_row[2], dict) else {}
+                                    ex_l3 = existing_row[3] if len(existing_row) >= 4 else None
+                                    need_upd = (
+                                        ex_date != rec_meta.purchase_date
+                                        or not ex_meta
+                                        or ex_meta.get("paid_date") != rec_meta.utility_meta.get("paid_date")
+                                        or ex_meta.get("is_paid") != rec_meta.utility_meta.get("is_paid")
+                                        or ex_meta.get("issue_date") != rec_meta.utility_meta.get("issue_date")
+                                        or ex_meta.get("wear_m3") != rec_meta.utility_meta.get("wear_m3")
+                                    )
+                                    if need_upd:
+                                        try:
+                                            with self.pg._tx() as cur:
+                                                cur.execute(
+                                                    """
+                                                    UPDATE expenses
+                                                    SET expense_date = %s,
+                                                        utility_meta_json = %s::jsonb,
+                                                        notes = %s,
+                                                        updated_at = NOW()
+                                                    WHERE expense_id = %s
+                                                    """,
+                                                    (
+                                                        rec_meta.purchase_date,
+                                                        json.dumps(rec_meta.utility_meta, ensure_ascii=False),
+                                                        rec_meta.notes,
+                                                        ex_id,
+                                                    ),
+                                                )
+                                                if ex_l3 is not None and ex_date != rec_meta.purchase_date:
+                                                    old_d_str = ex_date.isoformat() if isinstance(ex_date, dt.date) else str(ex_date or "")[:10]
+                                                    new_d_str = rec_meta.purchase_date.isoformat()
+                                                    cur.execute(
+                                                        """
+                                                        UPDATE memory_l3
+                                                        SET fact_date = %s,
+                                                            content = CASE
+                                                                WHEN %s <> '' AND position('Wydatek (' || %s || ')' in content) > 0
+                                                                THEN replace(content, 'Wydatek (' || %s || ')', 'Wydatek (' || %s || ')')
+                                                                ELSE content
+                                                            END
+                                                        WHERE fact_id = %s
+                                                        """,
+                                                        (rec_meta.purchase_date, old_d_str, old_d_str, old_d_str, new_d_str, int(ex_l3)),
+                                                    )
+                                            myorlen_updated_meta += 1
+                                        except Exception as upd_exc:
+                                            log.warning("Could not refresh myORLEN metadata for expense #%s: %s", ex_id, upd_exc)
                                 preflight_skipped += 1
                                 if progress_cb:
                                     progress_cb({"stage": "Przetwarzanie faktur myORLEN", "done": idx, "total": tot_m, "unit": "faktur", "detail": f"Faktura {idx}/{tot_m} już w bazie"})
@@ -2965,8 +3091,14 @@ class EReceiptSyncService:
                             pdf_b = None
                             if inv.number and getattr(inv, "pdf_print_allowed", True) and self.asset_store is not None:
                                 pdf_b = mcli.download_invoice_pdf(inv.number)
-                            rec = convert_myorlen_invoice(inv, linked_recurring=linked_rec_for_persist, pdf_bytes=pdf_b)
-                            if rec is not None and rec.purchase_date >= cutoff_date:
+                            rec = convert_myorlen_invoice(
+                                inv,
+                                linked_recurring=linked_rec_for_persist,
+                                pdf_bytes=pdf_b,
+                                paid_date=p_date,
+                                paid_date_source=p_src,
+                            )
+                            if rec is not None and (raw_days <= 0 or rec.purchase_date >= cutoff_date or (inv.issue_date and inv.issue_date >= cutoff_date)):
                                 receipts.append(rec)
                             if progress_cb:
                                 progress_cb({"stage": "Przetwarzanie faktur myORLEN", "done": idx, "total": tot_m, "unit": "faktur", "detail": f"Przetworzono {idx}/{tot_m} faktur myORLEN"})
@@ -3087,6 +3219,8 @@ class EReceiptSyncService:
                 res["skipped_exact"] = int(res.get("skipped_exact", 0)) + preflight_skipped
             if myorlen_retro_linked:
                 res["linked_to_recurring_count"] = myorlen_retro_linked
+            if myorlen_updated_meta:
+                res["updated_existing"] = myorlen_updated_meta
             if linked_rec_for_persist is not None:
                 res["linked_recurring_id"] = int(linked_rec_for_persist["recurring_id"])
                 res["linked_recurring_title"] = str(linked_rec_for_persist.get("title") or "")

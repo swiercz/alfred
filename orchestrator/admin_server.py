@@ -11683,6 +11683,18 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             q=(qs.get("q") or [""])[0],
                         )
                     )
+                elif path == "/api/expenses/utilities/analytics":
+                    self._send_json(
+                        ctx.ext.get_utilities_analytics(
+                            utility_type=(qs.get("utility_type") or ["gas"])[0],
+                            period_mode=(qs.get("period_mode") or ["rolling_12m"])[0],
+                            year=(qs.get("year") or [""])[0],
+                            include_forecasts=(qs.get("include_forecasts") or ["1"])[0].lower() not in ("0", "false", "no"),
+                            include_interest_notes=(qs.get("include_interest_notes") or ["0"])[0].lower() in ("1", "true", "yes"),
+                            allocation_mode=(qs.get("allocation_mode") or ["period"])[0],
+                            scope=(qs.get("scope") or [""])[0],
+                        )
+                    )
                 elif path == "/api/expenses/ereceipts/accounts":
                     self._send_json(ctx.ext.list_ereceipt_accounts())
                 elif path == "/api/agents/overview":

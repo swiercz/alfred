@@ -1079,6 +1079,7 @@
           <button type="button" class="subtab-btn" data-subtab="single">🛒 Zakupy i wydatki</button>
           <button type="button" class="subtab-btn" data-subtab="recurring">🧾 Opłaty</button>
           <button type="button" class="subtab-btn" data-subtab="vehicles">🚗 Pojazdy</button>
+          <button type="button" class="subtab-btn" data-subtab="utilities">⚡ Analiza mediów</button>
         </div>
 
         <div id="subpanel-expenses-overview" class="subpanel active">
@@ -1723,6 +1724,140 @@
               </div>
             </div>
             <div id="vehicles-recurring-list" class="kv-list mt-8"></div>
+          </div>
+        </div>
+
+        <div id="subpanel-expenses-utilities" class="subpanel">
+          <!-- Control Dock & Header -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>⚡ Analiza mediów — Zużycie i Trend r/r</h2>
+                <div class="muted-note mt-4">Atrybucja faktur do właściwego <strong>okresu rozliczeniowego</strong> (nie daty wystawienia) z pełnymi metadanymi (data wystawienia, termin, data opłacenia) oraz porównaniem miesiąc do miesiąca z analogicznym okresem <strong>rok wcześniej</strong>.</div>
+              </div>
+              <div class="btn-row" style="gap:6px;flex-wrap:wrap">
+                <button type="button" id="btn-util-sync-myorlen" class="btn btn-primary btn-sm" title="Odśwież faktury i daty płatności z eBOK myORLEN">🔄 Synchronizuj myORLEN</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-goto-tab="accounts/list" title="Zarządzaj podłączonymi kontami mediów i backfill">🔗 Połączone konta →</button>
+              </div>
+            </div>
+
+            <div class="util-dock mt-12">
+              <div class="util-dock-group">
+                <div class="util-micro-lbl">Medium</div>
+                <div id="util-type-pills" class="sent-seg-group sent-seg-compact" role="group" aria-label="Wybór medium">
+                  <button type="button" class="sent-seg-btn is-active" data-util-type="gas" aria-pressed="true">🔥 Gaz</button>
+                  <button type="button" class="sent-seg-btn" data-util-type="electricity" aria-pressed="false">⚡ Prąd</button>
+                  <button type="button" class="sent-seg-btn" data-util-type="water" aria-pressed="false">💧 Woda</button>
+                  <button type="button" class="sent-seg-btn" data-util-type="all" aria-pressed="false">🌐 Wszystkie</button>
+                </div>
+              </div>
+
+              <div class="util-dock-group">
+                <div class="util-micro-lbl">Okres porównawczy (vs rok wcześniej)</div>
+                <div class="btn-row" style="gap:6px;flex-wrap:wrap;align-items:center">
+                  <div id="util-period-pills" class="sent-seg-group sent-seg-compact" role="group" aria-label="Okres analizy mediów">
+                    <button type="button" class="sent-seg-btn is-active" data-util-period="rolling_12m" aria-pressed="true">12 mies.</button>
+                    <button type="button" class="sent-seg-btn" data-util-period="year" aria-pressed="false">Rok</button>
+                    <button type="button" class="sent-seg-btn" data-util-period="rolling_24m" aria-pressed="false">24 mies.</button>
+                  </div>
+                  <select id="util-year-select" class="select-sm hidden" style="width:94px" title="Wybierz rok kalendarzowy"></select>
+                </div>
+              </div>
+
+              <div class="util-dock-group">
+                <div class="util-micro-lbl">Metryka na wykresie</div>
+                <div id="util-metric-pills" class="sent-seg-group sent-seg-compact" role="group" aria-label="Metryka wykresu">
+                  <button type="button" class="sent-seg-btn is-active" data-util-metric="wear_m3" aria-pressed="true">🔥 m³</button>
+                  <button type="button" class="sent-seg-btn" data-util-metric="wear_kwh" aria-pressed="false">⚡ kWh</button>
+                  <button type="button" class="sent-seg-btn" data-util-metric="cost_pln" aria-pressed="false">💸 PLN</button>
+                  <button type="button" class="sent-seg-btn" data-util-metric="unit_price_m3" aria-pressed="false">⚖️ zł / m³</button>
+                </div>
+              </div>
+
+              <div class="util-dock-group util-dock-toggles">
+                <div class="util-micro-lbl">Opcje kalkulacji</div>
+                <div class="btn-row" style="gap:10px;flex-wrap:wrap;align-items:center">
+                  <label class="chk" style="font-size:12px" title="Uwzględnij faktury prognozowe obok rozliczeniowych"><input type="checkbox" id="util-opt-forecasts" checked /> Prognozy</label>
+                  <label class="chk" style="font-size:12px" title="Dolicz drobne noty odsetkowe do sumy i ceny jednostkowej"><input type="checkbox" id="util-opt-interest" /> Noty odsetkowe</label>
+                  <select id="util-alloc-mode" class="select-sm" style="width:auto;max-width:210px" title="Sposób przypisania faktur do miesięcy">
+                    <option value="period" selected>📅 Za okres rozliczeniowy</option>
+                    <option value="booked">🧾 Wg daty zaksięgowania</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid-4 mt-12" id="util-kpi-cards">
+              <div class="kpi-card"><div class="kpi-title">🔥 Zużycie gazu</div><div class="kpi-value">…</div><div class="kpi-sub">Ładowanie analizy mediów…</div></div>
+            </div>
+          </div>
+
+          <!-- Hero YoY Shadow-Bar Chart Card -->
+          <div class="card mt-12" id="util-yoy-chart-card">
+            <div class="card-header">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <h3 id="util-chart-title" style="margin:0">📊 Trend zużycia gazu (m³) — bieżący okres vs cień rok wcześniej</h3>
+                  <span id="util-chart-period-pill" class="pill pill-blue" style="font-size:11px">—</span>
+                </div>
+                <div class="muted-note mt-4" id="util-chart-subtitle">Najedź na słupek, aby porównać dokładnie rok do roku. Kliknij miesiąc, aby przefiltrować listę faktur poniżej.</div>
+              </div>
+              <div class="util-chart-legend" id="util-chart-legend">
+                <span class="util-leg-item"><span class="util-leg-swatch util-leg-cur"></span>Bieżący okres</span>
+                <span class="util-leg-item"><span class="util-leg-swatch util-leg-shadow"></span>Rok wcześniej (cień)</span>
+                <span class="util-leg-item"><span class="util-leg-swatch util-leg-avg"></span>Średnia mies.</span>
+                <button type="button" id="btn-util-clear-month" class="btn btn-secondary btn-xs hidden">✖ Wyczyść filtr miesiąca</button>
+              </div>
+            </div>
+
+            <div class="util-chart-shell mt-12">
+              <div id="util-yoy-chart-stage" class="util-yoy-chart-stage">
+                <div class="muted-note">Ładowanie wykresu…</div>
+              </div>
+              <div id="util-yoy-tooltip" class="util-tooltip hidden" role="tooltip"></div>
+            </div>
+          </div>
+
+          <!-- Seasonality + Smart Decomposition Insights -->
+          <div class="grid-2 mt-12">
+            <div class="card">
+              <h3>🌡️ Sezonowość grzewcza — Zima (Paź–Kwi) vs Baza letnia (Maj–Wrz)</h3>
+              <div id="util-seasonality-box" class="mt-8"><div class="muted-note">Ładowanie…</div></div>
+            </div>
+            <div class="card">
+              <h3>💡 Dekompozycja trendu i wnioski (zużycie vs cena)</h3>
+              <div id="util-insights-box" class="util-insights-list mt-8"><div class="muted-note">Ładowanie…</div></div>
+            </div>
+          </div>
+
+          <!-- Detailed Utility Invoices Table with Full Dates Metadata -->
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h3 style="margin:0">📑 Faktury i okresy rozliczeniowe <span id="util-inv-filter-badge" class="pill pill-muted" style="font-size:11px;margin-left:6px">wszystkie</span></h3>
+                <div class="muted-note mt-4">Każda faktura jest przypisana do miesiąca <strong>okresu rozliczeniowego</strong>, a w metadanych zachowane są osobno: <strong>data wystawienia</strong>, <strong>termin płatności</strong> i <strong>data faktycznego opłacenia</strong>.</div>
+              </div>
+              <span id="util-inv-count-pill" class="pill pill-muted">0 faktur</span>
+            </div>
+            <div id="util-receipt-preview" class="mt-8"></div>
+            <div class="table-wrap mt-8">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Za okres (miesiąc)</th>
+                    <th>Nr faktury / Typ</th>
+                    <th>Data wystawienia</th>
+                    <th>Opłacono / Termin</th>
+                    <th>Zużycie (m³ / kWh)</th>
+                    <th>Kwota i cena jedn.</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="util-invoices-tbody">
+                  <tr><td colspan="7" class="muted-note">Ładowanie faktur mediów…</td></tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
