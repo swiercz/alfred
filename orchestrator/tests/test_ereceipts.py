@@ -994,7 +994,7 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         # 1. List accounts & providers
         listed = ext.list_ereceipt_accounts()
         self.assertTrue(listed["ok"])
-        self.assertEqual([p["id"] for p in listed["providers"]], ["lidl", "biedronka", "rossmann", "myorlen"])
+        self.assertEqual([p["id"] for p in listed["providers"]], ["lidl", "biedronka", "rossmann", "myorlen", "tauron"])
 
         # 2. OAuth init + complete (with sync_now=False)
         init_res = ext.start_ereceipt_oauth({"provider": "lidl", "owner_id": "marta", "label": "Lidl Marta"})
@@ -1579,6 +1579,207 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         self.assertAlmostEqual(by_p["marta"], 208.00, places=2)
         # Linked bill next_due_date updated to earliest unpaid invoice's PayingDeadlineDate (2027-01-05)!
         self.assertEqual(pg.recurring[0]["next_due_date"], dt.date(2027, 1, 5))
+
+    def test_tauron_login_mfa_sync_variable_bill_linking_pdf_enrichment_and_json_import(self) -> None:
+        """Mój TAURON integrates with variable electricity bills (existing AND added later), archives PDFs, enriches kWh/period, and never stores passwords."""
+        import zlib
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from orchestrator.admin_extensions import AdminExtensions
+        from orchestrator.ereceipts import (
+            EReceiptSyncService,
+            _import_mojtauron_client,
+            parse_eparagon_file,
+        )
+        from orchestrator.household_ledger import ExpenseManager
+
+        tc = _import_mojtauron_client()
+
+        # 1. File import of raw Mój TAURON GetDocuments JSON export
+        raw_tauron_json = json.dumps(
+            {
+                "Status": "OK",
+                "StatusEnum": 0,
+                "TotalNumber": 1,
+                "Documents": [
+                    {
+                        "DocNumber": "T-1001",
+                        "DocSignature": "FV/TAURON/2026/10/01",
+                        "DocType": "Faktura rozliczeniowa",
+                        "CustomerNumber": "88001234",
+                        "IssueDate": "2026-11-05T00:00:00",
+                        "PaymentDate": "2026-11-19T00:00:00",
+                        "PaidDate": "2026-11-12T00:00:00",
+                        "PeriodFrom": "2026-10-01",
+                        "PeriodTo": "2026-10-31",
+                        "AmountGross": "312,80",
+                        "WearKwh": 295.0,
+                        "Status": "Opłacona",
+                    }
+                ],
+            }
+        ).encode("utf-8")
+        parsed = parse_eparagon_file(raw_tauron_json, filename="moj_tauron_faktury.json")
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0].provider, "tauron")
+        self.assertEqual(parsed[0].expense_section, "bills")
+        self.assertEqual(parsed[0].purchase_date, dt.date(2026, 10, 31))
+        self.assertEqual(parsed[0].utility_meta["utility_type"], "electricity")
+        self.assertEqual(parsed[0].utility_meta["issue_date"], "2026-11-05")
+        self.assertEqual(parsed[0].utility_meta["paid_date"], "2026-11-12")
+        self.assertEqual(parsed[0].utility_meta["wear_kwh"], 295.0)
+
+        # 2. AdminExtensions Mój TAURON Keycloak SSO login with OTP/2FA -> never stores password
+        pg = _FakePg()
+        assets = _FakeAssetStore()
+        ctx = types.SimpleNamespace(
+            pg=pg,
+            debug_mode=True,
+            asset_store=assets,
+            privacy_store=types.SimpleNamespace(_r=_FakeRedis()),
+            hot_cache=None,
+            _job_tracker=None,
+            signal_connector=None,
+        )
+        ext = AdminExtensions(ctx)  # type: ignore[arg-type]
+
+        def _fake_login(u, p, **kw):
+            return {
+                "mfa_required": True,
+                "message": "Wpisz kod 2FA Mój TAURON",
+                "mfa_state": {"action": "https://logowanie.tauron.pl/otp", "cookies": [], "username": u},
+            }
+
+        def _fake_mfa(code, *, mfa_state):
+            self.assertEqual(code, "112233")
+            return {
+                "cookies": [{"name": "KEYCLOAK_IDENTITY", "value": "kc_sess_1", "domain": "logowanie.tauron.pl", "path": "/"}],
+                "username": "przemek@example.com",
+                "ppe_numbers": ["590322400100123456"],
+                "history_accounts": [{"system": "SAP1", "billing": "100200300", "ppe_numbers": ["590322400100123456"]}],
+                "auth_method": "keycloak_cas_cookies",
+            }
+
+        with (
+            patch("orchestrator.ereceipts.login_tauron_account", side_effect=_fake_login),
+            patch("orchestrator.ereceipts.complete_tauron_mfa", side_effect=_fake_mfa),
+        ):
+            step1 = ext.login_tauron_ereceipt_account(
+                {"username": "przemek@example.com", "password": "plain_tauron_password_999", "sync_now": False}
+            )
+            self.assertTrue(step1["ok"])
+            self.assertTrue(step1["mfa_required"])
+            step2 = ext.login_tauron_ereceipt_account(
+                {
+                    "mfa_state_id": step1["mfa_state_id"],
+                    "mfa_code": "112233",
+                    "ppe_number": "590322400100123456",
+                    "sync_now": False,
+                }
+            )
+            self.assertTrue(step2["ok"])
+            self.assertFalse(step2["mfa_required"])
+            aid = int(step2["account"]["account_id"])
+
+        raw_acc = pg.get_receipt_provider_account(aid, include_secrets=True)
+        assert raw_acc is not None
+        self.assertEqual(raw_acc["provider"], "tauron")
+        self.assertNotIn("plain_tauron_password_999", json.dumps(raw_acc))
+        self.assertNotIn("password", raw_acc["credentials"])
+        self.assertEqual(raw_acc["credentials"]["ppe_number"], "590322400100123456")
+
+        # 3. Sync invoices BEFORE recurring "Prąd" bill exists -> PDF enriches period + kWh, saved as bills/eparagon_tauron
+        inv_paid = tc.MojTauronInvoice.from_api(
+            {
+                "DocNumber": "T-2026-11",
+                "DocSignature": "FV/2026/11/T1",
+                "DocType": "Faktura rozliczeniowa",
+                "CustomerNumber": "88001234",
+                "IssueDate": "2026-12-03T00:00:00",
+                "PaymentDate": "2026-12-17T00:00:00",
+                "PaidDate": "2026-12-09T00:00:00",
+                "AmountGross": "420,00",
+                "Status": "Opłacona",
+                "DownloadUrl": "/api/sitecore/EbokArchiveDocuments/GetPdf?id=1",
+            }
+        )
+        inv_unpaid = tc.MojTauronInvoice.from_api(
+            {
+                "DocNumber": "T-2026-12",
+                "DocSignature": "FP/2026/12/T2",
+                "DocType": "Faktura prognozowa",
+                "CustomerNumber": "88001234",
+                "IssueDate": "2026-12-20T00:00:00",
+                "PaymentDate": "2027-01-12T00:00:00",
+                "PeriodFrom": "2026-12-01",
+                "PeriodTo": "2026-12-31",
+                "AmountGross": "400,00",
+                "Status": "Do zapłaty",
+            }
+        )
+        pdf_stream = zlib.compress(b"BT /F1 10 Tf (Za okres od 01.11.2026 do 30.11.2026 Razem zuzycie 350 kWh) Tj ET")
+        fake_pdf = b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n" + pdf_stream + b"\nendstream\nendobj\n%%EOF"
+
+        class _FakeTauronClient:
+            def __init__(self, invoices, on_session_update=None) -> None:
+                self._invs = invoices
+                self._on_upd = on_session_update
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+            def iter_invoices(self, **kw):
+                if self._on_upd:
+                    self._on_upd(tc.MojTauronSession(cookies=[{"name": "KEYCLOAK_IDENTITY", "value": "kc_sess_2", "domain": "logowanie.tauron.pl", "path": "/"}], username="przemek@example.com"))
+                yield from self._invs
+
+            def get_energy_consumption(self, **kw):
+                return []
+
+            def download_invoice_pdf(self, inv):
+                return fake_pdf if inv.download_url else None
+
+        svc = EReceiptSyncService(pg=pg, asset_store=assets)
+        with patch.object(tc.MojTauronClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeTauronClient([inv_paid], on_session_update=kw.get("on_session_update"))):
+            r1 = svc.sync_account(aid, days=365)
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["saved_new"], 1)
+        self.assertEqual(pg.expenses[0]["source"], "eparagon_tauron")
+        self.assertEqual(pg.expenses[0]["expense_section"], "bills")
+        # Period extracted from PDF -> attributed to Nov 30 (NOT Dec 3 issue date!) + 350 kWh!
+        self.assertEqual(pg.expenses[0]["expense_date"], dt.date(2026, 11, 30))
+        self.assertEqual(pg.expenses[0]["utility_meta"]["utility_type"], "electricity")
+        self.assertEqual(pg.expenses[0]["utility_meta"]["wear_kwh"], 350.0)
+        self.assertEqual(pg.expenses[0]["utility_meta"]["issue_date"], "2026-12-03")
+        self.assertEqual(pg.expenses[0]["utility_meta"]["paid_date"], "2026-12-09")
+
+        # 4. User adds variable "Prąd" bill LATER -> retroactively links FV/2026/11/T1!
+        emgr = ExpenseManager(pg)
+        elec_rule = emgr.add_recurring(
+            title="Prąd",
+            amount=None,
+            merchant="TAURON",
+            category="dom i rachunki",
+            paid_by="przemek",
+            beneficiary="dom",
+            cadence="monthly",
+            next_due_date="2026-12-01",
+        )
+        elec_rid = int(elec_rule["recurring_id"])
+        self.assertEqual(pg.expenses[0]["recurring_id"], elec_rid)
+
+        # 5. Next sync adds unpaid forecast linked to elec_rid and updates next_due_date -> 2027-01-12!
+        with patch.object(tc.MojTauronClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeTauronClient([inv_paid, inv_unpaid], on_session_update=kw.get("on_session_update"))):
+            r2 = svc.sync_account(aid, days=365)
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["saved_new"], 1)
+        self.assertEqual(r2["skipped_exact"], 1)
+        self.assertEqual(pg.expenses[1]["recurring_id"], elec_rid)
+        self.assertEqual(pg.recurring[0]["next_due_date"], dt.date(2027, 1, 12))
 
 
 if __name__ == "__main__":

@@ -649,6 +649,35 @@ class TestAdminStaticJs(unittest.TestCase):
         for sel in (".rec-immutable-note", ".rec-amount-change-box", ".rec-rate-history-box", ".rec-next-rate-pill", ".rec-bf-amt-override"):
             self.assertIn(sel, css_src, f"Missing recurring rate-history CSS selector {sel!r}")
 
+    def test_mojtauron_ui_and_electricity_analytics_contracts(self) -> None:
+        html_src = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        led_src = (STATIC_DIR / "ledger.js").read_text(encoding="utf-8")
+        css_src = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+        for dom_id in (
+            "er-mode-tauron",
+            "er-tauron-user",
+            "er-tauron-pass",
+            "er-tauron-linked-rec",
+            "er-tauron-ppe",
+            "er-tauron-client",
+            "er-tauron-forecasts",
+            "btn-er-tauron-login",
+            "er-tauron-mfa-box",
+            "btn-er-tauron-mfa-confirm",
+        ):
+            self.assertIn(f'id="{dom_id}"', html_src, f"Missing Mój TAURON UI element #{dom_id}")
+        for sym in (
+            "eparagon_tauron",
+            "submitTauronLogin",
+            "/api/expenses/ereceipts/tauron/login",
+            "tauron_accounts",
+            "unit_price_kwh",
+            "yoy_unit_price_kwh_pct",
+            "is_electricity_candidate",
+        ):
+            self.assertIn(sym, led_src, f"Missing Mój TAURON / electricity symbol {sym!r} in ledger.js")
+        self.assertIn(".util-bar-cur.metric-unit_price_kwh", css_src)
+
 
 if __name__ == "__main__":
     unittest.main()

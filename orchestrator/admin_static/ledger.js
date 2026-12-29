@@ -69,6 +69,7 @@
     eparagon_biedronka: "🐞 Biedronka (e-paragon)",
     eparagon_rossmann: "💄 Rossmann PL (e-paragon)",
     eparagon_myorlen: "🔥 myORLEN (gaz)",
+    eparagon_tauron: "⚡ Mój TAURON (prąd)",
     receipt: "🧾 Paragon",
     invoice: "📄 Faktura",
     payment_confirmation: "🏦 Potw. płatności",
@@ -3019,9 +3020,10 @@
 
   const UTIL_METRIC_META = {
     wear_m3: { label: "Zużycie (m³)", unit: "m³", digits: 1, titleVerb: "zużycia gazu (m³)" },
-    wear_kwh: { label: "Energia (kWh)", unit: "kWh", digits: 0, titleVerb: "energii gazu (kWh)" },
+    wear_kwh: { label: "Energia (kWh)", unit: "kWh", digits: 0, titleVerb: "zużycia energii (kWh)" },
     cost_pln: { label: "Koszt (PLN)", unit: "zł", digits: 2, titleVerb: "kosztów (PLN)" },
     unit_price_m3: { label: "Cena jedn. (zł/m³)", unit: "zł/m³", digits: 2, titleVerb: "efektywnej ceny (zł/m³)" },
+    unit_price_kwh: { label: "Cena jedn. (zł/kWh)", unit: "zł/kWh", digits: 2, titleVerb: "efektywnej ceny (zł/kWh)" },
   };
 
   function _fmtUtilNum(val, digits = 1) {
@@ -3082,10 +3084,37 @@
           btn.title = "";
         }
       });
-      // Enable/disable m3/kWh metric buttons if current utility has no volume data
-      const hasVol = (data.months || []).some((m) => Number(m.wear_m3 || 0) > 0 || Number(m.prev_wear_m3 || 0) > 0);
-      if (!hasVol && ["wear_m3", "wear_kwh", "unit_price_m3"].includes(utilitiesUiState.metric)) {
-        utilitiesUiState.metric = "cost_pln";
+      // Auto-select sensible default metric per utility type
+      const isElec = utilitiesUiState.utilityType === "electricity";
+      const hasM3 = (data.months || []).some((m) => Number(m.wear_m3 || 0) > 0 || Number(m.prev_wear_m3 || 0) > 0);
+      const hasKwh = (data.months || []).some((m) => Number(m.wear_kwh || 0) > 0 || Number(m.prev_wear_kwh || 0) > 0);
+      if (isElec) {
+        if (utilitiesUiState.metric === "wear_m3") utilitiesUiState.metric = hasKwh ? "wear_kwh" : "cost_pln";
+        if (utilitiesUiState.metric === "unit_price_m3") utilitiesUiState.metric = hasKwh ? "unit_price_kwh" : "cost_pln";
+        if (!hasKwh && ["wear_kwh", "unit_price_kwh"].includes(utilitiesUiState.metric)) utilitiesUiState.metric = "cost_pln";
+      } else if (utilitiesUiState.utilityType === "gas") {
+        if (utilitiesUiState.metric === "unit_price_kwh") utilitiesUiState.metric = "unit_price_m3";
+        if (!hasM3 && ["wear_m3", "unit_price_m3"].includes(utilitiesUiState.metric)) {
+          utilitiesUiState.metric = hasKwh ? "wear_kwh" : "cost_pln";
+        }
+      } else {
+        if (!hasM3 && ["wear_m3", "unit_price_m3"].includes(utilitiesUiState.metric)) {
+          utilitiesUiState.metric = hasKwh ? "wear_kwh" : "cost_pln";
+        }
+      }
+      // Update top sync button label contextually for Gas / Electricity / All
+      const syncBtn = $("#btn-util-sync-myorlen");
+      if (syncBtn) {
+        if (isElec) {
+          syncBtn.textContent = "⚡ Synchronizuj Mój TAURON";
+          syncBtn.title = "Odśwież faktury i zużycie prądu z konta Mój TAURON";
+        } else if (utilitiesUiState.utilityType === "gas") {
+          syncBtn.textContent = "🔥 Synchronizuj myORLEN";
+          syncBtn.title = "Odśwież faktury i daty płatności z eBOK myORLEN";
+        } else {
+          syncBtn.textContent = "🔄 Synchronizuj media";
+          syncBtn.title = "Odśwież faktury ze wszystkich podłączonych kont mediów (myORLEN + Mój TAURON)";
+        }
       }
       renderUtilitiesPanel();
     } catch (err) {
@@ -3096,9 +3125,19 @@
   function renderUtilitiesPanel() {
     const data = utilitiesCache;
     if (!data) return;
-    // Sync metric segmented buttons
+    const isElec = data.utility_type === "electricity";
+    // Sync metric segmented buttons (adapt m3/zł-m3 for electricity -> kWh/zł-kWh)
     document.querySelectorAll("#util-metric-pills [data-util-metric]").forEach((btn) => {
-      const m = btn.getAttribute("data-util-metric");
+      let m = btn.getAttribute("data-util-metric");
+      if (m === "wear_m3") {
+        btn.classList.toggle("hidden", isElec);
+      }
+      if (m === "unit_price_m3" || m === "unit_price_kwh") {
+        const effM = isElec ? "unit_price_kwh" : "unit_price_m3";
+        btn.setAttribute("data-util-metric", effM);
+        btn.textContent = isElec ? "⚖️ zł / kWh" : "⚖️ zł / m³";
+        m = effM;
+      }
       const on = m === utilitiesUiState.metric;
       btn.classList.toggle("is-active", on);
       btn.setAttribute("aria-pressed", on ? "true" : "false");
@@ -3123,23 +3162,55 @@
         ? `vs ${del.comparable_months} wsp. mies. rok wcześniej`
         : "brak pełnego roku bazowego";
 
+      const latestVol = isElec
+        ? (latest?.wear_kwh ? `${_fmtUtilNum(latest.wear_kwh, 0)} kWh` : fmtPln(latest?.amount || 0))
+        : (latest?.wear_m3 ? `${_fmtUtilNum(latest.wear_m3, 0)} m³` : fmtPln(latest?.amount || 0));
       const latestHtml = nextUnpaid
         ? `<div class="kpi-value" style="font-size:18px;color:#fbbf24">⏳ ${fmtPln(nextUnpaid.amount)}</div>
            <div class="kpi-sub">Do zapłaty do <strong>${esc(fmtDateOnly(nextUnpaid.due_date || nextUnpaid.attributed_date))}</strong>${nextUnpaid.period_start ? ` (za ${esc(fmtDateOnly(nextUnpaid.period_start))}–${esc(fmtDateOnly(nextUnpaid.period_end))})` : ""}</div>`
         : (latest
-            ? `<div class="kpi-value" style="font-size:18px">${latest.wear_m3 ? `${_fmtUtilNum(latest.wear_m3, 0)} m³` : fmtPln(latest.amount)} <span style="font-size:13px;font-weight:500;color:var(--text-muted)">(${fmtPln(latest.amount)})</span></div>
+            ? `<div class="kpi-value" style="font-size:18px">${latestVol} <span style="font-size:13px;font-weight:500;color:var(--text-muted)">(${fmtPln(latest.amount)})</span></div>
                <div class="kpi-sub">Za ${esc(latest.attributed_month || "—")} • ${latest.paid_date ? `✅ opł. ${esc(fmtDateOnly(latest.paid_date))}` : (latest.is_paid ? "✅ opłacona" : "⏳ do zapłaty")}</div>`
-            : `<div class="kpi-value">—</div><div class="kpi-sub">Brak faktur — podłącz eBOK myORLEN</div>`);
+            : `<div class="kpi-value">—</div><div class="kpi-sub">Brak faktur — podłącz ${isElec ? "Mój TAURON" : "eBOK myORLEN"}</div>`);
+
+      const kpi1Html = isElec
+        ? `<div class="kpi-card util-kpi-card">
+            <div class="util-kpi-top">
+              <div class="kpi-title">⚡ Zużycie prądu</div>
+              ${_deltaBadgeHtml(del.wear_kwh_pct)}
+            </div>
+            <div class="kpi-value">${cur.wear_kwh ? `${_fmtUtilNum(cur.wear_kwh, 0)} kWh` : "—"}</div>
+            <div class="kpi-sub">${cur.avg_monthly_kwh ? `śr. ${_fmtUtilNum(cur.avg_monthly_kwh, 0)} kWh/mies.` : "Brak odczytu kWh"} (${esc(cmpNote)})</div>
+          </div>`
+        : `<div class="kpi-card util-kpi-card">
+            <div class="util-kpi-top">
+              <div class="kpi-title">🔥 Zużycie gazu</div>
+              ${_deltaBadgeHtml(del.wear_m3_pct)}
+            </div>
+            <div class="kpi-value">${cur.wear_m3 ? `${_fmtUtilNum(cur.wear_m3, 0)} m³` : "—"}</div>
+            <div class="kpi-sub">${cur.wear_kwh ? `${_fmtUtilNum(cur.wear_kwh, 0)} kWh • ` : ""}śr. ${_fmtUtilNum(cur.avg_monthly_m3, 1)} m³/mies. (${esc(cmpNote)})</div>
+          </div>`;
+
+      const kpi3Html = isElec
+        ? `<div class="kpi-card util-kpi-card">
+            <div class="util-kpi-top">
+              <div class="kpi-title">⚖️ Efektywna cena</div>
+              ${_deltaBadgeHtml(del.unit_price_kwh_pct)}
+            </div>
+            <div class="kpi-value">${cur.unit_price_kwh != null ? `${_fmtUtilNum(cur.unit_price_kwh, 2)} zł/kWh` : "—"}</div>
+            <div class="kpi-sub">${prev.unit_price_kwh != null ? `Rok temu: ${_fmtUtilNum(prev.unit_price_kwh, 2)} zł/kWh` : (cur.unit_price_kwh != null ? "Łącznie z dystrybucją i opłatami" : "Brak odczytu kWh")}</div>
+          </div>`
+        : `<div class="kpi-card util-kpi-card">
+            <div class="util-kpi-top">
+              <div class="kpi-title">⚖️ Efektywna cena</div>
+              ${_deltaBadgeHtml(del.unit_price_m3_pct)}
+            </div>
+            <div class="kpi-value">${cur.unit_price_m3 != null ? `${_fmtUtilNum(cur.unit_price_m3, 2)} zł/m³` : "—"}</div>
+            <div class="kpi-sub">${cur.unit_price_kwh != null ? `${_fmtUtilNum(cur.unit_price_kwh, 3)} zł/kWh` : "Brak odczytu zużycia"}${prev.unit_price_m3 != null ? ` • rok temu: ${_fmtUtilNum(prev.unit_price_m3, 2)} zł/m³` : ""}</div>
+          </div>`;
 
       kpiBox.innerHTML = `
-        <div class="kpi-card util-kpi-card">
-          <div class="util-kpi-top">
-            <div class="kpi-title">🔥 Zużycie gazu</div>
-            ${_deltaBadgeHtml(del.wear_m3_pct)}
-          </div>
-          <div class="kpi-value">${cur.wear_m3 ? `${_fmtUtilNum(cur.wear_m3, 0)} m³` : "—"}</div>
-          <div class="kpi-sub">${cur.wear_kwh ? `${_fmtUtilNum(cur.wear_kwh, 0)} kWh • ` : ""}śr. ${_fmtUtilNum(cur.avg_monthly_m3, 1)} m³/mies. (${esc(cmpNote)})</div>
-        </div>
+        ${kpi1Html}
         <div class="kpi-card util-kpi-card">
           <div class="util-kpi-top">
             <div class="kpi-title">💸 Koszt łączny</div>
@@ -3148,14 +3219,7 @@
           <div class="kpi-value">${fmtPln(cur.cost_pln || 0)}</div>
           <div class="kpi-sub">Śr. ${fmtPln(cur.avg_monthly_pln || 0)}/mies. • ${cur.invoices_count || 0} faktur${prev.cost_pln ? ` (rok temu wsp.: ${fmtPln(prev.cost_pln)})` : ""}</div>
         </div>
-        <div class="kpi-card util-kpi-card">
-          <div class="util-kpi-top">
-            <div class="kpi-title">⚖️ Efektywna cena</div>
-            ${_deltaBadgeHtml(del.unit_price_m3_pct)}
-          </div>
-          <div class="kpi-value">${cur.unit_price_m3 != null ? `${_fmtUtilNum(cur.unit_price_m3, 2)} zł/m³` : "—"}</div>
-          <div class="kpi-sub">${cur.unit_price_kwh != null ? `${_fmtUtilNum(cur.unit_price_kwh, 3)} zł/kWh` : "Brak odczytu zużycia"}${prev.unit_price_m3 != null ? ` • rok temu: ${_fmtUtilNum(prev.unit_price_m3, 2)} zł/m³` : ""}</div>
-        </div>
+        ${kpi3Html}
         <div class="kpi-card util-kpi-card">
           <div class="util-kpi-top">
             <div class="kpi-title">${nextUnpaid ? "⏰ Najbliższa płatność" : "📅 Ostatni okres rozl."}</div>
@@ -3205,12 +3269,14 @@
       if (metric === "wear_m3") return Number(m.prev_wear_m3 || 0);
       if (metric === "wear_kwh") return Number(m.prev_wear_kwh || 0);
       if (metric === "cost_pln") return Number(m.prev_cost_pln || 0);
+      if (metric === "unit_price_kwh") return Number(m.prev_unit_price_kwh || 0);
       return Number(m.prev_unit_price_m3 || 0);
     };
     const getYoy = (m) => {
       if (metric === "wear_m3") return m.yoy_m3_pct;
       if (metric === "wear_kwh") return m.yoy_kwh_pct;
       if (metric === "cost_pln") return m.yoy_cost_pct;
+      if (metric === "unit_price_kwh") return m.yoy_unit_price_kwh_pct;
       return m.yoy_unit_price_pct;
     };
 
@@ -3227,7 +3293,8 @@
     }
 
     if (!allVals.length) {
-      stage.innerHTML = `<div class="alert alert-info">Brak danych do wykreślenia dla wybranego medium i zakresu. Podłącz konto <strong>eBOK myORLEN</strong> w <strong>Źródła i Integracje → Połączone konta</strong> albo wybierz inny rok.</div>`;
+      const provHint = data.utility_type === "electricity" ? "<strong>Mój TAURON</strong>" : "<strong>eBOK myORLEN</strong> lub <strong>Mój TAURON</strong>";
+      stage.innerHTML = `<div class="alert alert-info">Brak danych do wykreślenia dla wybranego medium i zakresu. Podłącz konto ${provHint} w <strong>Źródła i Integracje → Połączone konta</strong> albo wybierz inny rok.</div>`;
       return;
     }
 
@@ -3241,7 +3308,7 @@
 
     const yTicks = [1, 0.75, 0.5, 0.25, 0].map((f) => {
       const v = ceilMax * f;
-      const txt = metric === "unit_price_m3"
+      const txt = (metric === "unit_price_m3" || metric === "unit_price_kwh")
         ? _fmtUtilNum(v, 2)
         : (v >= 1000 ? `${_fmtUtilNum(v, 0)}` : _fmtUtilNum(v, v < 10 && f > 0 ? 1 : 0));
       return `<span>${txt}</span>`;
@@ -3320,27 +3387,29 @@
         const cls = n <= -0.5 ? "color:#34d399" : n <= 0.5 ? "color:#94a3b8" : n <= 15 ? "color:#fbbf24" : "color:#fb7185";
         return ` <span style="${cls};font-weight:700">(${n > 0 ? "+" : ""}${_fmtUtilNum(n, 1)}%)</span>`;
       };
+      const isElecTip = data.utility_type === "electricity";
       tooltip.innerHTML = `
         <div class="util-tt-head">
           <span>${esc(m.label_full)}${m.has_forecast ? ' <span class="pill pill-warn" style="font-size:10px">Prognoza</span>' : ""}</span>
           <span class="muted-note" style="font-size:11px;font-weight:500">vs ${esc(m.prev_label_full)}</span>
         </div>
         <div class="util-tt-grid">
+          ${isElecTip ? "" : `
           <span class="util-tt-lbl">🔥 Zużycie</span>
           <span class="util-tt-cur">${m.wear_m3 > 0 ? `${_fmtUtilNum(m.wear_m3, 1)} m³` : "—"}${fmtDeltaTiny(m.yoy_m3_pct)}</span>
           <span class="util-tt-prev">${m.prev_wear_m3 > 0 ? `${_fmtUtilNum(m.prev_wear_m3, 1)} m³` : "—"}</span>
-
+          `}
           <span class="util-tt-lbl">⚡ Energia</span>
-          <span class="util-tt-cur">${m.wear_kwh > 0 ? `${_fmtUtilNum(m.wear_kwh, 0)} kWh` : "—"}</span>
+          <span class="util-tt-cur">${m.wear_kwh > 0 ? `${_fmtUtilNum(m.wear_kwh, 0)} kWh` : "—"}${isElecTip ? fmtDeltaTiny(m.yoy_kwh_pct) : ""}</span>
           <span class="util-tt-prev">${m.prev_wear_kwh > 0 ? `${_fmtUtilNum(m.prev_wear_kwh, 0)} kWh` : "—"}</span>
 
           <span class="util-tt-lbl">💸 Koszt</span>
           <span class="util-tt-cur">${m.cost_pln > 0 ? fmtPln(m.cost_pln) : "—"}${fmtDeltaTiny(m.yoy_cost_pct)}</span>
           <span class="util-tt-prev">${m.prev_cost_pln > 0 ? fmtPln(m.prev_cost_pln) : "—"}</span>
 
-          <span class="util-tt-lbl">⚖️ Cena / m³</span>
-          <span class="util-tt-cur">${m.unit_price_m3 != null ? `${_fmtUtilNum(m.unit_price_m3, 2)} zł` : "—"}${fmtDeltaTiny(m.yoy_unit_price_pct)}</span>
-          <span class="util-tt-prev">${m.prev_unit_price_m3 != null ? `${_fmtUtilNum(m.prev_unit_price_m3, 2)} zł` : "—"}</span>
+          <span class="util-tt-lbl">⚖️ ${isElecTip ? "Cena / kWh" : "Cena / m³"}</span>
+          <span class="util-tt-cur">${isElecTip ? (m.unit_price_kwh != null ? `${_fmtUtilNum(m.unit_price_kwh, 2)} zł` : "—") + fmtDeltaTiny(m.yoy_unit_price_kwh_pct) : (m.unit_price_m3 != null ? `${_fmtUtilNum(m.unit_price_m3, 2)} zł` : "—") + fmtDeltaTiny(m.yoy_unit_price_pct)}</span>
+          <span class="util-tt-prev">${isElecTip ? (m.prev_unit_price_kwh != null ? `${_fmtUtilNum(m.prev_unit_price_kwh, 2)} zł` : "—") : (m.prev_unit_price_m3 != null ? `${_fmtUtilNum(m.prev_unit_price_m3, 2)} zł` : "—")}</span>
         </div>
         <div class="muted-note mt-4" style="font-size:10.5px;border-top:1px solid rgba(51,65,85,.5);padding-top:4px">
           Kliknij słupek, aby ${utilitiesUiState.selectedMonth === m.month ? "pokazać wszystkie faktury" : `filtrować faktury za ${m.label_full}`}
@@ -3387,37 +3456,56 @@
     const iBox = $("#util-insights-box");
     const s = data.seasonality || {};
     if (sBox) {
-      const maxM3 = Math.max(s.heating_cur_m3 || 0, s.heating_prev_m3 || 0, s.warm_cur_m3 || 0, s.warm_prev_m3 || 0, 1);
-      const totCurM3 = (s.heating_cur_m3 || 0) + (s.warm_cur_m3 || 0);
-      if (totCurM3 <= 0 && (s.heating_cur_pln || 0) + (s.warm_cur_pln || 0) <= 0) {
+      const isElecS = data.utility_type === "electricity";
+      const hCurV = isElecS ? (s.heating_cur_kwh || s.heating_cur_pln || 0) : (s.heating_cur_m3 || 0);
+      const hPrevV = isElecS ? (s.heating_prev_kwh || s.heating_prev_pln || 0) : (s.heating_prev_m3 || 0);
+      const wCurV = isElecS ? (s.warm_cur_kwh || s.warm_cur_pln || 0) : (s.warm_cur_m3 || 0);
+      const wPrevV = isElecS ? (s.warm_prev_kwh || s.warm_prev_pln || 0) : (s.warm_prev_m3 || 0);
+      const maxVol = Math.max(hCurV, hPrevV, wCurV, wPrevV, 1);
+      if (hCurV + wCurV <= 0 && (s.heating_cur_pln || 0) + (s.warm_cur_pln || 0) <= 0) {
         sBox.innerHTML = `<div class="muted-note">Brak danych sezonowych dla wybranego okresu.</div>`;
       } else {
-        const hcPct = Math.min(100, ((s.heating_cur_m3 || 0) / maxM3) * 100);
-        const hpPct = Math.min(100, ((s.heating_prev_m3 || 0) / maxM3) * 100);
-        const wcPct = Math.min(100, ((s.warm_cur_m3 || 0) / maxM3) * 100);
-        const wpPct = Math.min(100, ((s.warm_prev_m3 || 0) / maxM3) * 100);
+        const hcPct = Math.min(100, (hCurV / maxVol) * 100);
+        const hpPct = Math.min(100, (hPrevV / maxVol) * 100);
+        const wcPct = Math.min(100, (wCurV / maxVol) * 100);
+        const wpPct = Math.min(100, (wPrevV / maxVol) * 100);
+        const useKwh = isElecS && ((s.heating_cur_kwh || 0) + (s.warm_cur_kwh || 0) > 0);
+        const hLbl = isElecS ? "❄️ Okres jesienno-zimowy (Paź – Kwi)" : "🔥 Sezon grzewczy (Paź – Kwi)";
+        const wLbl = isElecS ? "☀️ Okres wiosenno-letni (Maj – Wrz)" : "☀️ Sezon letni / baza CWU (Maj – Wrz)";
+        const hValTxt = useKwh
+          ? `<strong>${_fmtUtilNum(s.heating_cur_kwh, 0)} kWh</strong> (${fmtPln(s.heating_cur_pln || 0)}) ${_deltaBadgeHtml(s.heating_yoy_kwh_pct, { suffix: "" })}`
+          : (isElecS ? `<strong>${fmtPln(s.heating_cur_pln || 0)}</strong>` : `<strong>${_fmtUtilNum(s.heating_cur_m3, 0)} m³</strong> (${fmtPln(s.heating_cur_pln || 0)}) ${_deltaBadgeHtml(s.heating_yoy_m3_pct, { suffix: "" })}`);
+        const wValTxt = useKwh
+          ? `<strong>${_fmtUtilNum(s.warm_cur_kwh, 0)} kWh</strong> (${fmtPln(s.warm_cur_pln || 0)}) ${_deltaBadgeHtml(s.warm_yoy_kwh_pct, { suffix: "" })}`
+          : (isElecS ? `<strong>${fmtPln(s.warm_cur_pln || 0)}</strong>` : `<strong>${_fmtUtilNum(s.warm_cur_m3, 0)} m³</strong> (${fmtPln(s.warm_cur_pln || 0)}) ${_deltaBadgeHtml(s.warm_yoy_m3_pct, { suffix: "" })}`);
+        const hPrevTxt = useKwh
+          ? `Rok wcześniej (wspólne miesiące): ${_fmtUtilNum(s.heating_prev_kwh, 0)} kWh (${fmtPln(s.heating_prev_pln || 0)})`
+          : (isElecS ? `Rok wcześniej: ${fmtPln(s.heating_prev_pln || 0)}` : `Rok wcześniej (wspólne miesiące): ${_fmtUtilNum(s.heating_prev_m3, 0)} m³ (${fmtPln(s.heating_prev_pln || 0)})`);
+        const wPrevTxt = useKwh
+          ? `Śr. letnia: <strong>${_fmtUtilNum(s.warm_avg_monthly_kwh, 0)} kWh/mies.</strong> • rok wcześniej: ${_fmtUtilNum(s.warm_prev_kwh, 0)} kWh (${fmtPln(s.warm_prev_pln || 0)})`
+          : (isElecS ? `Rok wcześniej: ${fmtPln(s.warm_prev_pln || 0)}` : `Śr. baza letnia: <strong>${_fmtUtilNum(s.warm_avg_monthly_m3, 1)} m³/mies.</strong> • rok wcześniej: ${_fmtUtilNum(s.warm_prev_m3, 0)} m³ (${fmtPln(s.warm_prev_pln || 0)})`);
         sBox.innerHTML = `
           <div class="util-season-row">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">
-              <strong>🔥 Sezon grzewczy (Paź – Kwi)</strong>
-              <span><strong>${_fmtUtilNum(s.heating_cur_m3, 0)} m³</strong> (${fmtPln(s.heating_cur_pln || 0)}) ${_deltaBadgeHtml(s.heating_yoy_m3_pct, { suffix: "" })}</span>
+              <strong>${hLbl}</strong>
+              <span>${hValTxt}</span>
             </div>
             <div class="util-season-track" title="Bieżący okres vs rok wcześniej (cień)">
               <div class="util-season-fill-prev" style="width:${hpPct.toFixed(1)}%"></div>
               <div class="util-season-fill-cur" style="width:${hcPct.toFixed(1)}%"></div>
             </div>
-            <div class="muted-note" style="font-size:11px">Rok wcześniej (wspólne miesiące): ${_fmtUtilNum(s.heating_prev_m3, 0)} m³ (${fmtPln(s.heating_prev_pln || 0)})</div>
+            <div class="muted-note" style="font-size:11px">${hPrevTxt}</div>
           </div>
           <div class="util-season-row">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">
-              <strong>☀️ Sezon letni / baza CWU (Maj – Wrz)</strong>
-              <span><strong>${_fmtUtilNum(s.warm_cur_m3, 0)} m³</strong> (${fmtPln(s.warm_cur_pln || 0)}) ${_deltaBadgeHtml(s.warm_yoy_m3_pct, { suffix: "" })}</span>
+              <strong>${wLbl}</strong>
+              <span>${wValTxt}</span>
             </div>
             <div class="util-season-track" title="Bieżący okres vs rok wcześniej (cień)">
               <div class="util-season-fill-prev" style="width:${wpPct.toFixed(1)}%"></div>
               <div class="util-season-fill-cur is-warm" style="width:${wcPct.toFixed(1)}%"></div>
             </div>
-            <div class="muted-note" style="font-size:11px">Śr. baza letnia: <strong>${_fmtUtilNum(s.warm_avg_monthly_m3, 1)} m³/mies.</strong> • rok wcześniej: ${_fmtUtilNum(s.warm_prev_m3, 0)} m³ (${fmtPln(s.warm_prev_pln || 0)})</div>
+            <div class="muted-note" style="font-size:11px">${wPrevTxt}</div>
           </div>
         `;
       }
@@ -3480,8 +3568,10 @@
           : `<span class="pill pill-warn" style="font-size:11px">⏳ Do zapłaty</span>${r.due_date ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px">termin: ${esc(fmtDateOnly(r.due_date))}</div>` : ""}`;
         const wearHtml = r.wear_m3
           ? `<strong>${_fmtUtilNum(r.wear_m3, 1)} m³</strong>${r.wear_kwh ? `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.wear_kwh, 0)} kWh</div>` : ""}`
-          : `<span class="muted-note">—</span>`;
-        const priceHtml = `<strong>${fmtPln(r.amount, r.currency)}</strong>${r.unit_price_pln_m3 ? `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.unit_price_pln_m3, 2)} zł/m³</div>` : ""}`;
+          : (r.wear_kwh
+              ? `<strong>${_fmtUtilNum(r.wear_kwh, 0)} kWh</strong>`
+              : `<span class="muted-note">—</span>`);
+        const priceHtml = `<strong>${fmtPln(r.amount, r.currency)}</strong>${r.unit_price_pln_m3 ? `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.unit_price_pln_m3, 2)} zł/m³</div>` : (r.unit_price_pln_kwh ? `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.unit_price_pln_kwh, 2)} zł/kWh</div>` : "")}`;
         const pdfBtn = r.receipt_asset_uri
           ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${r.expense_id}" data-preview-box="#util-receipt-preview" title="Podgląd oryginału PDF/JSON faktury">📄</button>`
           : "";
@@ -4790,10 +4880,18 @@
       }
     });
     $("#btn-util-sync-myorlen")?.addEventListener("click", async () => {
-      const accs = Array.isArray(utilitiesCache?.myorlen_accounts) ? utilitiesCache.myorlen_accounts : [];
+      const ut = utilitiesUiState.utilityType || "gas";
+      const myAccs = Array.isArray(utilitiesCache?.myorlen_accounts) ? utilitiesCache.myorlen_accounts : [];
+      const tauAccs = Array.isArray(utilitiesCache?.tauron_accounts) ? utilitiesCache.tauron_accounts : [];
+      const accs = ut === "electricity" ? tauAccs : (ut === "gas" ? myAccs : [...myAccs, ...tauAccs]);
+      const provName = ut === "electricity" ? "Mój TAURON" : (ut === "gas" ? "eBOK myORLEN" : "mediów (myORLEN / Mój TAURON)");
       if (!accs.length) {
         if (typeof window.switchTab === "function") window.switchTab("accounts", "connect");
-        showToast("Podłącz najpierw konto eBOK myORLEN w sekcji Połączone konta", true);
+        if (ut === "electricity" && $("#er-provider")) {
+          $("#er-provider").value = "tauron";
+          $("#er-provider").dispatchEvent(new Event("change"));
+        }
+        showToast(`Podłącz najpierw konto ${provName} w sekcji Połączone konta`, true);
         return;
       }
       const btn = $("#btn-util-sync-myorlen");
@@ -4805,10 +4903,11 @@
           body: JSON.stringify({ force: true, days: 0, account_ids: ids }),
         });
         const upd = (r.results || []).reduce((s, x) => s + Number(x.updated_existing || 0), 0);
-        showToast(`🔥 Zsynchronizowano myORLEN: nowe ${r.saved_new || 0}${upd ? `, zaktualizowano metadane ${upd}` : ""}`);
+        const ico = ut === "electricity" ? "⚡" : (ut === "gas" ? "🔥" : "🔄");
+        showToast(`${ico} Zsynchronizowano ${provName}: nowe ${r.saved_new || 0}${upd ? `, zaktualizowano metadane ${upd}` : ""}`);
         await Promise.all([loadUtilitiesPanel(), loadExpensesTab()]);
       } catch (err) {
-        showToast(err.message || "Nie udało się zsynchronizować myORLEN", true);
+        showToast(err.message || `Nie udało się zsynchronizować ${provName}`, true);
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -5829,7 +5928,7 @@
       const prov = $("#er-provider")?.value || "lidl";
       const isNew = !$("#er-acc-id")?.value;
       if (isNew) {
-        if (prov === "myorlen") {
+        if (prov === "myorlen" || prov === "tauron") {
           if ($("#er-beneficiary")) $("#er-beneficiary").value = "dom";
           if ($("#er-interval")) $("#er-interval").value = "360";
           if ($("#er-auto-shop")) $("#er-auto-shop").checked = false;
@@ -5898,6 +5997,7 @@
         else if (preset === "biedronka" && a.provider === "biedronka") eReceiptSelectedIds.add(aid);
         else if (preset === "rossmann" && a.provider === "rossmann") eReceiptSelectedIds.add(aid);
         else if (preset === "myorlen" && a.provider === "myorlen") eReceiptSelectedIds.add(aid);
+        else if (preset === "tauron" && a.provider === "tauron") eReceiptSelectedIds.add(aid);
       }
       syncEReceiptSelectionUi();
     });
@@ -6162,11 +6262,81 @@
     $("#btn-er-myorlen-login")?.addEventListener("click", () => submitMyOrlenLogin({ isMfa: false }));
     $("#btn-er-myorlen-mfa-confirm")?.addEventListener("click", () => submitMyOrlenLogin({ isMfa: true }));
 
+    async function submitTauronLogin({ isMfa = false } = {}) {
+      const st = $("#er-form-status");
+      const btn = isMfa ? $("#btn-er-tauron-mfa-confirm") : $("#btn-er-tauron-login");
+      const payload = {
+        account_id: $("#er-acc-id")?.value ? Number($("#er-acc-id").value) : null,
+        label: ($("#er-label")?.value || "").trim(),
+        owner_id: $("#er-owner")?.value || "przemek",
+        default_scope: $("#er-scope")?.value || "HOUSEHOLD",
+        default_beneficiary: $("#er-beneficiary")?.value || "dom",
+        auto_sync_interval_minutes: Number($("#er-interval")?.value || 360),
+        enabled: !!$("#er-enabled")?.checked,
+        linked_recurring_id: $("#er-tauron-linked-rec")?.value ? Number($("#er-tauron-linked-rec").value) : null,
+        ppe_number: ($("#er-tauron-ppe")?.value || "").trim(),
+        client_number: ($("#er-tauron-client")?.value || "").trim(),
+        include_forecasts: !!$("#er-tauron-forecasts")?.checked,
+        api_base_url: ($("#er-tauron-base")?.value || "").trim(),
+        sync_now: true,
+      };
+      if (isMfa) {
+        payload.mfa_state_id = ($("#er-tauron-mfa-state")?.value || "").trim();
+        payload.mfa_code = ($("#er-tauron-mfa-code")?.value || "").trim();
+        if (!payload.mfa_code) {
+          if (st) st.innerHTML = '<div class="alert alert-err">❌ Wpisz kod weryfikacyjny OTP/2FA z Mój TAURON.</div>';
+          return;
+        }
+      } else {
+        payload.username = ($("#er-tauron-user")?.value || "").trim();
+        payload.password = $("#er-tauron-pass")?.value || "";
+        if (!payload.username || !payload.password) {
+          if (st) st.innerHTML = '<div class="alert alert-err">❌ Podaj adres e-mail (login) oraz hasło do konta Mój TAURON.</div>';
+          return;
+        }
+      }
+      if (btn) btn.disabled = true;
+      if (st) st.innerHTML = `<div class="muted-note">⏳ ${isMfa ? "Weryfikuję kod 2FA Mój TAURON i synchronizuję faktury…" : "Loguję do Mój TAURON (Keycloak SSO) i pobieram faktury za prąd…"}</div>`;
+      try {
+        const r = await apiJson("/api/expenses/ereceipts/tauron/login", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        if (r.mfa_required) {
+          if ($("#er-tauron-mfa-state")) $("#er-tauron-mfa-state").value = r.mfa_state_id || "";
+          if ($("#er-tauron-mfa-msg")) $("#er-tauron-mfa-msg").textContent = r.message || "Wpisz kod jednorazowy z Mój TAURON.";
+          $("#er-tauron-mfa-box")?.classList.remove("hidden");
+          $("#er-tauron-mfa-code")?.focus();
+          if (st) st.innerHTML = `<div class="alert alert-warn">📲 ${esc(r.message || "Wymagany kod 2FA Mój TAURON")}</div>`;
+          return;
+        }
+        $("#er-tauron-mfa-box")?.classList.add("hidden");
+        const lnkNote = r.sync?.linked_recurring_title ? ` Powiązano z opłatą „${r.sync.linked_recurring_title}”.` : "";
+        const syncNote = r.sync?.ok
+          ? ` Pobrano ${r.sync.saved_new || 0} nowych faktur (duplikatów: ${r.sync.skipped_duplicate || 0}).${lnkNote}`
+          : (r.sync?.error ? ` Uwaga przy pierwszym syncu: ${r.sync.error}` : "");
+        const okHtml = `<div class="alert alert-ok">✅ Połączono konto Mój TAURON <strong>${esc(r.account?.label || "")}</strong>!${esc(syncNote)}</div>`;
+        if (st) st.innerHTML = okHtml;
+        if ($("#ereceipts-sync-banner")) $("#ereceipts-sync-banner").innerHTML = okHtml;
+        showToast("⚡ Konto Mój TAURON połączone!");
+        resetEReceiptForm({ returnToList: true });
+        await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
+      } catch (err) {
+        if (st) st.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    $("#btn-er-tauron-login")?.addEventListener("click", () => submitTauronLogin({ isMfa: false }));
+    $("#btn-er-tauron-mfa-confirm")?.addEventListener("click", () => submitTauronLogin({ isMfa: true }));
+
     $("#er-account-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const st = $("#er-form-status");
       const mode = $("#er-auth-mode")?.value || "oauth_token";
       const prov = $("#er-provider")?.value || "lidl";
+      const isUtilProv = prov === "myorlen" || prov === "tauron";
       const payload = {
         account_id: $("#er-acc-id")?.value ? Number($("#er-acc-id").value) : null,
         provider: prov,
@@ -6174,10 +6344,10 @@
         label: ($("#er-label")?.value || "").trim(),
         owner_id: $("#er-owner")?.value || "przemek",
         default_scope: $("#er-scope")?.value || "HOUSEHOLD",
-        default_beneficiary: $("#er-beneficiary")?.value || (prov === "myorlen" ? "dom" : "wspolne"),
-        auto_sync_interval_minutes: Number($("#er-interval")?.value || (prov === "myorlen" ? 360 : 60)),
+        default_beneficiary: $("#er-beneficiary")?.value || (isUtilProv ? "dom" : "wspolne"),
+        auto_sync_interval_minutes: Number($("#er-interval")?.value || (isUtilProv ? 360 : 60)),
         enabled: !!$("#er-enabled")?.checked,
-        auto_mark_shopping: prov === "myorlen" ? false : !!$("#er-auto-shop")?.checked,
+        auto_mark_shopping: isUtilProv ? false : !!$("#er-auto-shop")?.checked,
       };
       if (mode === "credentials" && prov === "myorlen") {
         const mu = ($("#er-myorlen-user")?.value || "").trim();
@@ -6192,6 +6362,20 @@
         if (mag) payload.agreement_number = mag;
         payload.login_mode = $("#er-myorlen-login-mode")?.value || "auto";
         payload.include_forecasts = !!$("#er-myorlen-forecasts")?.checked;
+      } else if (mode === "credentials" && prov === "tauron") {
+        const tu = ($("#er-tauron-user")?.value || "").trim();
+        const tp = $("#er-tauron-pass")?.value || "";
+        const tb = ($("#er-tauron-base")?.value || "").trim();
+        const tlr = $("#er-tauron-linked-rec")?.value || "";
+        const tppe = ($("#er-tauron-ppe")?.value || "").trim();
+        const tcli = ($("#er-tauron-client")?.value || "").trim();
+        if (tu) payload.username = tu;
+        if (tp) payload.password = tp;
+        if (tb) payload.api_base_url = tb;
+        if (tlr) payload.linked_recurring_id = Number(tlr);
+        if (tppe) payload.ppe_number = tppe;
+        if (tcli) payload.client_number = tcli;
+        payload.include_forecasts = !!$("#er-tauron-forecasts")?.checked;
       } else if (mode === "credentials") {
         const ru = ($("#er-rossmann-user")?.value || "").trim();
         const rp = $("#er-rossmann-pass")?.value || "";
@@ -6302,6 +6486,7 @@
     biedronka: { defaultMode: "oauth_token", allowed: ["oauth_token", "imap_email", "session_token"] },
     rossmann: { defaultMode: "credentials", allowed: ["credentials", "session_token", "imap_email"] },
     myorlen: { defaultMode: "credentials", allowed: ["credentials", "session_token", "imap_email"] },
+    tauron: { defaultMode: "credentials", allowed: ["credentials", "session_token", "imap_email"] },
   };
 
   function getFilteredEReceiptAccounts() {
@@ -6332,7 +6517,7 @@
       cntEl.className = `pill ${isFilt ? (filtered.length ? "pill-blue" : "pill-warn") : "pill-muted"}`;
     }
     if (!all.length) {
-      listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak podłączonych kont e-paragonów. Dodaj konto <strong>Lidl Plus</strong>, <strong>Moja Biedronka</strong>, <strong>Rossmann PL</strong> lub <strong>eBOK myORLEN</strong> w formularzu poniżej albo zaimportuj pliki JSON/HTML.</div>';
+      listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak podłączonych kont. Dodaj konto <strong>Lidl Plus</strong>, <strong>Moja Biedronka</strong>, <strong>Rossmann PL</strong>, <strong>eBOK myORLEN</strong> lub <strong>Mój TAURON</strong> albo zaimportuj pliki JSON/HTML.</div>';
       syncEReceiptSelectionUi();
       return;
     }
@@ -6351,7 +6536,7 @@
       .map((a) => {
         const aid = Number(a.account_id);
         const isChecked = eReceiptSelectedIds.has(aid);
-        const ico = a.provider === "lidl" ? "🟡" : (a.provider === "rossmann" ? "💄" : (a.provider === "myorlen" ? "🔥" : "🐞"));
+        const ico = a.provider === "lidl" ? "🟡" : (a.provider === "rossmann" ? "💄" : (a.provider === "myorlen" ? "🔥" : (a.provider === "tauron" ? "⚡" : "🐞")));
         const stCls = a.status === "connected" ? "pill-ok" : (a.status === "needs_reauth" ? "pill-warn" : (a.status === "error" ? "pill-err" : "pill-muted"));
         const stTxt = a.status === "connected" ? "🟢 Połączono" : (a.status === "needs_reauth" ? "🟡 Wymaga odnowienia" : (a.status === "error" ? "🔴 Błąd" : "⏳ Oczekuje"));
         const cm = a.credentials_meta || {};
@@ -6361,14 +6546,20 @@
               ? (cm.has_access_token || cm.has_automatic_login_token || cm.has_cookies
                   ? `sesja eBOK${cm.auth_method ? ` (${cm.auth_method})` : ""}${cm.username ? ` • ${cm.username}` : ""}`
                   : "brak sesji")
-              : (cm.has_refresh_token
-                  ? "refresh_token zapisany"
-                  : (cm.has_access_token
-                      ? (cm.username ? `JWT zapisany (${cm.username})` : "access_token zapisany")
-                      : "brak tokenu")));
+              : (a.provider === "tauron"
+                  ? (cm.has_cookies || cm.has_cookie
+                      ? `sesja Mój TAURON SSO${cm.username ? ` • ${cm.username}` : ""}${cm.ppe_number ? ` • PPE ${cm.ppe_number.slice(-6)}` : ""}`
+                      : "brak sesji")
+                  : (cm.has_refresh_token
+                      ? "refresh_token zapisany"
+                      : (cm.has_access_token
+                          ? (cm.username ? `JWT zapisany (${cm.username})` : "access_token zapisany")
+                          : "brak tokenu"))));
         const linkedBillPill = a.provider === "myorlen"
           ? `<span class="pill pill-warn" title="Powiązanie faktur za gaz z Opłatami zmiennymi">🔗 ${cm.linked_recurring_id ? `Opłata #${cm.linked_recurring_id}` : "Auto-link: Gaz"}</span>`
-          : "";
+          : (a.provider === "tauron"
+              ? `<span class="pill pill-warn" title="Powiązanie faktur za prąd z Opłatami zmiennymi">🔗 ${cm.linked_recurring_id ? `Opłata #${cm.linked_recurring_id}` : "Auto-link: Prąd"}</span>`
+              : "");
         return `<div class="subcard er-acc-card uni-card-item" style="display:flex;flex-direction:column;gap:6px;${isChecked ? "border-color:rgba(56,189,248,0.65)" : ""}">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
             <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;flex:1;min-width:0">
@@ -6461,12 +6652,13 @@
     $("#er-mode-oauth")?.classList.toggle("hidden", mode !== "oauth_token");
     $("#er-mode-rossmann")?.classList.toggle("hidden", !(mode === "credentials" && prov === "rossmann"));
     $("#er-mode-myorlen")?.classList.toggle("hidden", !(mode === "credentials" && prov === "myorlen"));
+    $("#er-mode-tauron")?.classList.toggle("hidden", !(mode === "credentials" && prov === "tauron"));
     $("#er-mode-session")?.classList.toggle("hidden", mode !== "session_token");
     $("#er-mode-imap")?.classList.toggle("hidden", mode !== "imap_email");
 
-    // Hide shopping-list auto-checkoff toggle for gas utility bills
+    // Hide shopping-list auto-checkoff toggle for utility bills (gas/electricity)
     const autoShopLbl = $("#er-auto-shop")?.closest("label");
-    if (autoShopLbl) autoShopLbl.classList.toggle("hidden", prov === "myorlen");
+    if (autoShopLbl) autoShopLbl.classList.toggle("hidden", prov === "myorlen" || prov === "tauron");
 
     const help = $("#er-oauth-help");
     if (help) {
@@ -6482,6 +6674,8 @@
         sessNote.innerHTML = "Wklej token Bearer JWT pobrany z przeglądarki na <code>rossmann.pl</code> (klucz <code>access_token</code>) — alternatywa dla logowania e-mail + hasło.";
       } else if (prov === "myorlen") {
         sessNote.innerHTML = "Wklej aktywny nagłówek <code>AuthToken</code> z sesji <code>ebok.myorlen.pl</code> (DevTools → Sieć) — alternatywa dla logowania hasłem / OrlenID.";
+      } else if (prov === "tauron") {
+        sessNote.innerHTML = "Wklej nagłówek <code>Cookie</code> z zalogowanej sesji <code>moj.tauron.pl</code> (DevTools → Sieć) — alternatywa dla logowania hasłem Keycloak SSO.";
       } else {
         sessNote.innerHTML = "Przydatne zwłaszcza dla <strong>Moja Biedronka</strong> i <strong>Lidl Plus</strong>, gdy token sesyjny pobierasz z aplikacji / przeglądarki lub chcesz wskazać aktualny adres API e-paragonów.";
       }
@@ -6493,7 +6687,9 @@
         ? `np. Lidl Plus — ${ownName}`
         : (prov === "rossmann"
             ? `np. Rossmann PL — ${ownName}`
-            : (prov === "myorlen" ? `np. eBOK myORLEN (Gaz) — ${ownName}` : `np. Moja Biedronka — ${ownName}`));
+            : (prov === "myorlen"
+                ? `np. eBOK myORLEN (Gaz) — ${ownName}`
+                : (prov === "tauron" ? `np. Mój TAURON (Prąd) — ${ownName}` : `np. Moja Biedronka — ${ownName}`)));
     }
   }
 
@@ -6501,20 +6697,25 @@
     if ($("#er-acc-id")) $("#er-acc-id").value = "";
     if ($("#er-oauth-state")) $("#er-oauth-state").value = "";
     if ($("#er-myorlen-mfa-state")) $("#er-myorlen-mfa-state").value = "";
-    if ($("#er-form-heading")) $("#er-form-heading").textContent = "➕ Podłącz lub edytuj konto Lidl / Biedronka / Rossmann / myORLEN";
+    if ($("#er-tauron-mfa-state")) $("#er-tauron-mfa-state").value = "";
+    if ($("#er-form-heading")) $("#er-form-heading").textContent = "➕ Podłącz lub edytuj konto Lidl / Biedronka / Rossmann / myORLEN / TAURON";
     $("#btn-er-form-reset")?.classList.add("hidden");
     $("#er-oauth-link")?.classList.add("hidden");
     $("#btn-er-oauth-copy")?.classList.add("hidden");
     $("#er-myorlen-mfa-box")?.classList.add("hidden");
+    $("#er-tauron-mfa-box")?.classList.add("hidden");
     [
       "#er-label", "#er-oauth-code", "#er-refresh-token", "#er-access-token", "#er-sess-refresh-token",
       "#er-cookie", "#er-imap-pass", "#er-rossmann-user", "#er-rossmann-pass", "#er-rossmann-base",
       "#er-myorlen-user", "#er-myorlen-pass", "#er-myorlen-agreement", "#er-myorlen-base", "#er-myorlen-mfa-code",
+      "#er-tauron-user", "#er-tauron-pass", "#er-tauron-ppe", "#er-tauron-client", "#er-tauron-base", "#er-tauron-mfa-code",
     ].forEach((s) => {
       if ($(s)) $(s).value = "";
     });
     if ($("#er-myorlen-linked-rec")) $("#er-myorlen-linked-rec").value = "";
     if ($("#er-myorlen-forecasts")) $("#er-myorlen-forecasts").checked = true;
+    if ($("#er-tauron-linked-rec")) $("#er-tauron-linked-rec").value = "";
+    if ($("#er-tauron-forecasts")) $("#er-tauron-forecasts").checked = true;
     syncEReceiptModeVisibility();
     if (returnToList && typeof window.switchTab === "function") {
       window.switchTab("accounts", "list");
@@ -6527,12 +6728,13 @@
     if (typeof window.switchTab === "function") {
       window.switchTab("accounts", "connect");
     }
+    const isUtil = acc.provider === "myorlen" || acc.provider === "tauron";
     if ($("#er-acc-id")) $("#er-acc-id").value = String(acc.account_id);
     if ($("#er-provider")) $("#er-provider").value = acc.provider || "lidl";
-    if ($("#er-auth-mode")) $("#er-auth-mode").value = acc.auth_mode || ((acc.provider === "rossmann" || acc.provider === "myorlen") ? "credentials" : "oauth_token");
+    if ($("#er-auth-mode")) $("#er-auth-mode").value = acc.auth_mode || ((acc.provider === "rossmann" || isUtil) ? "credentials" : "oauth_token");
     if ($("#er-label")) $("#er-label").value = acc.label || "";
     if ($("#er-owner")) $("#er-owner").value = acc.owner_id || "przemek";
-    if ($("#er-beneficiary")) $("#er-beneficiary").value = acc.default_beneficiary || (acc.provider === "myorlen" ? "dom" : "wspolne");
+    if ($("#er-beneficiary")) $("#er-beneficiary").value = acc.default_beneficiary || (isUtil ? "dom" : "wspolne");
     if ($("#er-scope")) $("#er-scope").value = acc.default_scope || "HOUSEHOLD";
     if ($("#er-interval")) $("#er-interval").value = String(acc.auto_sync_interval_minutes || 60);
     if ($("#er-enabled")) $("#er-enabled").checked = acc.enabled !== false;
@@ -6548,6 +6750,14 @@
     if ($("#er-myorlen-linked-rec")) $("#er-myorlen-linked-rec").value = cm.linked_recurring_id ? String(cm.linked_recurring_id) : "";
     if ($("#er-myorlen-forecasts")) $("#er-myorlen-forecasts").checked = cm.include_forecasts !== false;
     $("#er-myorlen-mfa-box")?.classList.add("hidden");
+    if ($("#er-tauron-user")) $("#er-tauron-user").value = cm.username || "";
+    if ($("#er-tauron-pass")) $("#er-tauron-pass").value = "";
+    if ($("#er-tauron-base")) $("#er-tauron-base").value = cm.api_base_url || "";
+    if ($("#er-tauron-ppe")) $("#er-tauron-ppe").value = cm.ppe_number || "";
+    if ($("#er-tauron-client")) $("#er-tauron-client").value = cm.client_number || "";
+    if ($("#er-tauron-linked-rec")) $("#er-tauron-linked-rec").value = cm.linked_recurring_id ? String(cm.linked_recurring_id) : "";
+    if ($("#er-tauron-forecasts")) $("#er-tauron-forecasts").checked = cm.include_forecasts !== false;
+    $("#er-tauron-mfa-box")?.classList.add("hidden");
     if ($("#er-api-base")) $("#er-api-base").value = cm.api_base_url || "";
     if ($("#er-receipts-ep")) $("#er-receipts-ep").value = cm.receipts_endpoint || "";
     if ($("#er-app-version")) $("#er-app-version").value = cm.app_version || "";
@@ -6578,6 +6788,18 @@
         }
         recSel.innerHTML = opts.join("");
         if (prevVal) recSel.value = prevVal;
+      }
+      const tauRecSel = $("#er-tauron-linked-rec");
+      if (tauRecSel && Array.isArray(data.recurring_bills)) {
+        const prevVal = tauRecSel.value;
+        const opts = ['<option value="">🔍 Auto-dopasuj opłatę „Prąd / Energia / TAURON” (także dodaną później)</option>'];
+        for (const r of data.recurring_bills) {
+          const tag = r.is_variable_amount ? "〰️ zmienna" : "💵 stała";
+          const star = r.is_electricity_candidate ? "⚡ " : "";
+          opts.push(`<option value="${Number(r.recurring_id)}">${star}${esc(r.title)} (${tag})${r.active === false ? " [wstrzymana]" : ""}</option>`);
+        }
+        tauRecSel.innerHTML = opts.join("");
+        if (prevVal) tauRecSel.value = prevVal;
       }
       document.querySelectorAll(".ledger-vault-opt").forEach((el) => {
         el.hidden = !data.debug_mode;

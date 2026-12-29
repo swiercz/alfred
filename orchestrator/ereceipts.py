@@ -61,7 +61,7 @@ from .household_ledger import (
 
 log = logging.getLogger("alfred.ereceipts")
 
-VALID_ERECEIPT_PROVIDERS: tuple[str, ...] = ("lidl", "biedronka", "rossmann", "myorlen")
+VALID_ERECEIPT_PROVIDERS: tuple[str, ...] = ("lidl", "biedronka", "rossmann", "myorlen", "tauron")
 VALID_ERECEIPT_AUTH_MODES: tuple[str, ...] = ("oauth_token", "session_token", "imap_email", "credentials")
 
 ERECEIPTS_SYNC_LOCK_KEY = "alfred:ereceipts:sync_lock"
@@ -112,10 +112,18 @@ PROVIDER_DISPLAY: dict[str, dict[str, str]] = {
         "source_key": "eparagon_myorlen",
         "icon": "🔥",
     },
+    "tauron": {
+        "name": "Mój TAURON (Prąd)",
+        "merchant_prefix": "TAURON (Prąd)",
+        "source_key": "eparagon_tauron",
+        "icon": "⚡",
+    },
 }
 
 ROSSMANN_DEFAULT_BASE_URL = "https://www.rossmann.pl"
 MYORLEN_DEFAULT_BASE_URL = "https://ebok.myorlen.pl"
+TAURON_DEFAULT_PORTAL_URL = "https://moj.tauron.pl"
+TAURON_DEFAULT_LOGIN_URL = "https://logowanie.tauron.pl"
 
 
 def _import_myorlen_client() -> Any:
@@ -348,6 +356,218 @@ def parse_myorlen_invoice_json(
     mc = _import_myorlen_client()
     inv = mc.MyOrlenInvoice.from_api(raw_obj)
     return convert_myorlen_invoice(inv, linked_recurring=linked_recurring)
+
+
+def _import_mojtauron_client() -> Any:
+    """Import the standalone `mojtauron_client` library (`libs/mojtauron-client/src`)."""
+    try:
+        import mojtauron_client  # type: ignore[import-not-found]  # noqa: PLC0415
+
+        return mojtauron_client
+    except ImportError:
+        lib_src = Path(__file__).resolve().parent.parent / "libs" / "mojtauron-client" / "src"
+        if lib_src.is_dir() and str(lib_src) not in sys.path:
+            sys.path.insert(0, str(lib_src))
+        import mojtauron_client  # type: ignore[import-not-found]  # noqa: PLC0415
+
+        return mojtauron_client
+
+
+def login_tauron_account(
+    username: str,
+    password: str,
+    *,
+    portal_base_url: str = TAURON_DEFAULT_PORTAL_URL,
+    login_base_url: str = TAURON_DEFAULT_LOGIN_URL,
+) -> dict[str, Any]:
+    """Authenticate against Mój TAURON (Keycloak CAS SSO) and return session cookies (never stores password).
+
+    If Keycloak requests OTP/2FA, returns `{"mfa_required": True, "mfa_state": {...}, "message": ...}`.
+    """
+    tc = _import_mojtauron_client()
+    eff_portal = (portal_base_url or TAURON_DEFAULT_PORTAL_URL).strip().rstrip("/") or TAURON_DEFAULT_PORTAL_URL
+    eff_login = (login_base_url or TAURON_DEFAULT_LOGIN_URL).strip().rstrip("/") or TAURON_DEFAULT_LOGIN_URL
+    try:
+        with tc.MojTauronClient(portal_base_url=eff_portal, login_base_url=eff_login) as client:
+            sess = client.login(username, password)
+            creds = {**sess.to_dict(), "api_base_url": eff_portal}
+            return {"mfa_required": False, "credentials": creds}
+    except tc.MojTauronMfaRequired as mfa_exc:
+        return {
+            "mfa_required": True,
+            "message": str(mfa_exc),
+            "mfa_state": {**dict(mfa_exc.mfa_state), "api_base_url": eff_portal},
+        }
+    except tc.MojTauronAuthError as exc:
+        raise EReceiptAuthError(str(exc)) from exc
+    except tc.MojTauronError as exc:
+        raise EReceiptError(str(exc)) from exc
+
+
+def complete_tauron_mfa(
+    code: str,
+    *,
+    mfa_state: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Complete a Mój TAURON Keycloak OTP/2FA step and return persistent session cookies."""
+    tc = _import_mojtauron_client()
+    eff_portal = str(mfa_state.get("portal_base_url") or mfa_state.get("api_base_url") or TAURON_DEFAULT_PORTAL_URL).strip().rstrip("/")
+    eff_login = str(mfa_state.get("login_base_url") or TAURON_DEFAULT_LOGIN_URL).strip().rstrip("/")
+    try:
+        with tc.MojTauronClient(portal_base_url=eff_portal, login_base_url=eff_login) as client:
+            sess = client.complete_mfa(code, mfa_state=mfa_state)
+            return {**sess.to_dict(), "api_base_url": eff_portal}
+    except tc.MojTauronAuthError as exc:
+        raise EReceiptAuthError(str(exc)) from exc
+    except tc.MojTauronError as exc:
+        raise EReceiptError(str(exc)) from exc
+
+
+def convert_tauron_invoice(
+    inv: Any,
+    *,
+    linked_recurring: Mapping[str, Any] | None = None,
+    pdf_bytes: bytes | None = None,
+) -> NormalizedEReceipt | None:
+    """Convert a `mojtauron_client.MojTauronInvoice` into Alfred's `NormalizedEReceipt` (section='bills').
+
+    Attributes `purchase_date` to the billing period month (NOT issue date), while preserving
+    `issue_date`, `due_date`, `paid_date`, `period_start`, `period_end`, and `wear_kwh` inside `utility_meta`.
+    """
+    if inv is None:
+        return None
+    amt = _to_decimal(getattr(inv, "effective_amount", None), Decimal("0.00"))
+    if amt <= Decimal("0.00"):
+        return None
+    num = str(getattr(inv, "number", "") or getattr(inv, "doc_id", "") or "").strip()
+    attr_date = getattr(inv, "attributed_period_date", None) or getattr(inv, "effective_date", None)
+    if not isinstance(attr_date, dt.date):
+        attr_date = dt.date.today()
+    issue_d = getattr(inv, "issue_date", None)
+    sell_d = getattr(inv, "sell_date", None)
+    due_d = getattr(inv, "due_date", None)
+    paid_d = getattr(inv, "paid_date", None)
+    p_start = getattr(inv, "period_start", None)
+    p_end = getattr(inv, "period_end", None)
+    wear_kwh = getattr(inv, "wear_kwh", None)
+    is_paid = bool(getattr(inv, "is_paid", False))
+    is_forecast = bool(getattr(inv, "is_forecast", False))
+    is_interest = bool(getattr(inv, "is_interest_note", False))
+    is_credit = bool(getattr(inv, "is_credit_note", False))
+    kind_lbl = str(getattr(inv, "kind_label", "Faktura") or "Faktura")
+    cust_no = str(getattr(inv, "customer_number", "") or "").strip()
+    ppe = str(getattr(inv, "ppe_number", "") or "").strip()
+    doc_type = str(getattr(inv, "doc_type", "") or "").strip()
+    status_s = str(getattr(inv, "status", "") or "").strip()
+
+    if not num:
+        num = hashlib.sha256(f"tauron|{attr_date.isoformat()}|{amt:.2f}|{cust_no}".encode("utf-8")).hexdigest()[:20]
+
+    rec_title = str(linked_recurring.get("title") or "").strip() if isinstance(linked_recurring, Mapping) else ""
+    base_title = rec_title or "Rachunek za prąd (TAURON)"
+    title = f"{base_title} — {num}" if num else base_title
+
+    wear_kwh_f = round(float(wear_kwh), 2) if (wear_kwh is not None and float(wear_kwh) > 0) else None
+    unit_pln_kwh = round(float(amt) / wear_kwh_f, 4) if (wear_kwh_f and wear_kwh_f > 0) else None
+
+    utility_meta: dict[str, Any] = {
+        "utility_type": "electricity",
+        "provider": "tauron",
+        "attributed_month": attr_date.strftime("%Y-%m"),
+        "period_start": p_start.isoformat() if isinstance(p_start, dt.date) else None,
+        "period_end": p_end.isoformat() if isinstance(p_end, dt.date) else None,
+        "issue_date": issue_d.isoformat() if isinstance(issue_d, dt.date) else None,
+        "sell_date": sell_d.isoformat() if isinstance(sell_d, dt.date) else None,
+        "due_date": due_d.isoformat() if isinstance(due_d, dt.date) else None,
+        "paid_date": paid_d.isoformat() if isinstance(paid_d, dt.date) else None,
+        "paid_date_source": "invoice_field" if isinstance(paid_d, dt.date) else None,
+        "is_paid": is_paid,
+        "is_forecast": is_forecast,
+        "is_interest_note": is_interest,
+        "is_credit_note": is_credit,
+        "kind_label": kind_lbl,
+        "invoice_type": doc_type,
+        "portal_status": status_s,
+        "wear_m3": None,
+        "wear_kwh": wear_kwh_f,
+        "unit_price_pln_m3": None,
+        "unit_price_pln_kwh": unit_pln_kwh,
+        "agreement_number": cust_no,
+        "meter_id": ppe,
+        "ppe_number": ppe,
+    }
+
+    note_parts: list[str] = [f"Mój TAURON ({kind_lbl})"]
+    if p_start and p_end:
+        note_parts.append(f"okres {p_start.isoformat()} – {p_end.isoformat()}")
+    elif p_end:
+        note_parts.append(f"do {p_end.isoformat()}")
+    if wear_kwh_f is not None:
+        note_parts.append(f"zużycie: {wear_kwh_f:.0f} kWh")
+    if isinstance(issue_d, dt.date):
+        note_parts.append(f"wystawiona: {issue_d.isoformat()}")
+    if is_paid:
+        if isinstance(paid_d, dt.date):
+            note_parts.append(f"opłacona: {paid_d.isoformat()}")
+        else:
+            note_parts.append("opłacona")
+    elif due_d:
+        note_parts.append(f"termin płatności: {due_d.isoformat()}")
+    else:
+        note_parts.append("do zapłaty")
+    if ppe:
+        note_parts.append(f"PPE {ppe}")
+    elif cust_no:
+        note_parts.append(f"klient {cust_no}")
+
+    raw_obj = getattr(inv, "raw", None)
+    if pdf_bytes:
+        raw_payload = pdf_bytes
+        raw_mime = "application/pdf"
+    else:
+        raw_payload = json.dumps(raw_obj if isinstance(raw_obj, Mapping) else {"DocSignature": num, "AmountGross": float(amt)}, ensure_ascii=False).encode("utf-8")
+        raw_mime = "application/json"
+
+    linked_rid = int(linked_recurring["recurring_id"]) if isinstance(linked_recurring, Mapping) and linked_recurring.get("recurring_id") else None
+
+    return NormalizedEReceipt(
+        provider="tauron",
+        external_id=num,
+        external_key=f"tauron:PL:{num}",
+        merchant="Mój TAURON (Prąd)",
+        purchase_date=attr_date,
+        purchase_datetime=attr_date.isoformat(),
+        total_amount=amt.quantize(Decimal("0.01")),
+        currency="PLN",
+        items=[],
+        discount_total=Decimal("0.00"),
+        raw_payload=raw_payload,
+        raw_mime=raw_mime,
+        notes=" • ".join(note_parts),
+        expense_section="bills",
+        document_type="invoice",
+        document_number=num[:80],
+        recurring_id=linked_rid,
+        title_override=title[:140],
+        due_date=due_d if isinstance(due_d, dt.date) else None,
+        is_paid=is_paid,
+        utility_meta=utility_meta,
+    )
+
+
+def parse_tauron_invoice_json(
+    raw_obj: Mapping[str, Any],
+    *,
+    linked_recurring: Mapping[str, Any] | None = None,
+) -> NormalizedEReceipt | None:
+    """Parse a raw Mój TAURON archive document JSON row into `NormalizedEReceipt`."""
+    if not isinstance(raw_obj, Mapping):
+        return None
+    if not any(k in raw_obj for k in ("DocNumber", "DocSignature", "AmountGross", "SodId")):
+        return None
+    tc = _import_mojtauron_client()
+    inv = tc.MojTauronInvoice.from_api(raw_obj)
+    return convert_tauron_invoice(inv, linked_recurring=linked_recurring)
 
 
 def _import_rossmann_client() -> Any:
@@ -2208,6 +2428,8 @@ def parse_eparagon_file(
             hint = "rossmann"
         elif "myorlen" in fname_low or "pgnig" in fname_low or "ebok" in fname_low:
             hint = "myorlen"
+        elif "tauron" in fname_low or "prad" in fname_low or "energia" in fname_low:
+            hint = "tauron"
 
     txt = raw_bytes.decode("utf-8", errors="replace").strip()
     if not txt:
@@ -2224,9 +2446,11 @@ def parse_eparagon_file(
                 hint = "rossmann"
             if isinstance(parsed, dict) and isinstance(parsed.get("InvoicesList"), list) and not hint:
                 hint = "myorlen"
+            if isinstance(parsed, dict) and isinstance(parsed.get("Documents"), list) and not hint:
+                hint = "tauron"
             objs = parsed if isinstance(parsed, list) else [parsed]
             if isinstance(parsed, dict):
-                for list_k in ("tickets", "receipts", "transactions", "paragony", "orders", "InvoicesList"):
+                for list_k in ("tickets", "receipts", "transactions", "paragony", "orders", "InvoicesList", "Documents"):
                     if isinstance(parsed.get(list_k), list):
                         objs = parsed[list_k]
                         break
@@ -2234,6 +2458,9 @@ def parse_eparagon_file(
             for obj in objs:
                 if not isinstance(obj, Mapping):
                     continue
+                is_tauron_obj = hint == "tauron" or (
+                    ("DocNumber" in obj or "DocSignature" in obj) and ("AmountGross" in obj or "SodId" in obj or "PaymentDate" in obj)
+                )
                 is_myorlen_obj = hint == "myorlen" or (
                     "GrossAmount" in obj and ("PayingDeadlineDate" in obj or "WearM3" in obj or "AgreementNumber" in obj or "Number" in obj)
                 )
@@ -2243,7 +2470,9 @@ def parse_eparagon_file(
                     or str(obj.get("external_key") or "").startswith("rossmann:")
                     or ("productsSummary" in obj and ("transactionId" in obj or "orderDetails" in obj))
                 )
-                if is_myorlen_obj:
+                if is_tauron_obj:
+                    rec = parse_tauron_invoice_json(obj)
+                elif is_myorlen_obj:
                     rec = parse_myorlen_invoice_json(obj)
                 elif is_rossmann_obj:
                     rec = parse_rossmann_receipt_json(obj, raw_bytes=raw_bytes if len(objs) == 1 else None)
@@ -2341,6 +2570,8 @@ class ImapEReceiptClient:
             keywords = ("rossmann", "rossmann.pl")
         elif prov == "myorlen":
             keywords = ("myorlen", "pgnig", "ebok", "faktura za gaz")
+        elif prov == "tauron":
+            keywords = ("tauron", "moj tauron", "energia elektryczna", "faktura za energie", "faktura za prad")
         else:
             keywords = ("biedronka", "eparagon", "e-paragon", "jeronimo")
         eff_imap_days = 3650 if int(days or 0) == 0 else max(1, min(3650, int(days)))
@@ -2480,6 +2711,8 @@ class EReceiptSyncService:
             chain_kw = "%rossmann%"
         elif provider == "myorlen":
             chain_kw = "%gaz%"
+        elif provider == "tauron":
+            chain_kw = "%tauron%"
         else:
             chain_kw = "%biedronk%"
         try:
@@ -2498,6 +2731,28 @@ class EReceiptSyncService:
                               OR LOWER(title) LIKE '%%gaz%%'
                               OR LOWER(title) LIKE '%%pgnig%%'
                               OR LOWER(title) LIKE '%%myorlen%%'
+                          )
+                        ORDER BY expense_id ASC
+                        LIMIT 1
+                        """,
+                        (purchase_date, purchase_date, total_amount),
+                    )
+                elif provider == "tauron":
+                    cur.execute(
+                        """
+                        SELECT expense_id
+                        FROM expenses
+                        WHERE expense_date BETWEEN (%s::date - INTERVAL '5 days') AND (%s::date + INTERVAL '5 days')
+                          AND ABS(amount - %s) <= 0.02
+                          AND (
+                              LOWER(merchant) LIKE '%%tauron%%'
+                              OR LOWER(merchant) LIKE '%%prad%%'
+                              OR LOWER(merchant) LIKE '%%prąd%%'
+                              OR LOWER(merchant) LIKE '%%energi%%'
+                              OR LOWER(title) LIKE '%%tauron%%'
+                              OR LOWER(title) LIKE '%%prad%%'
+                              OR LOWER(title) LIKE '%%prąd%%'
+                              OR LOWER(title) LIKE '%%energi%%'
                           )
                         ORDER BY expense_id ASC
                         LIMIT 1
@@ -2633,7 +2888,7 @@ class EReceiptSyncService:
             item_preview = ", ".join(str(it.get("name") or "") for it in rec.items[:3] if it.get("name"))
             cat_guess = (
                 str(linked_recurring.get("category") or "dom i rachunki")
-                if (linked_recurring and rec.provider == "myorlen")
+                if (linked_recurring and rec.provider in ("myorlen", "tauron"))
                 else guess_expense_category(f"{rec.merchant} {item_preview}", rec.merchant)
             )
             title = rec.title_override or f"E-paragon: {rec.merchant}"
@@ -3106,6 +3361,201 @@ class EReceiptSyncService:
                     raise EReceiptAuthError(str(exc)) from exc
                 except mc.MyOrlenError as exc:
                     raise EReceiptError(str(exc)) from exc
+            elif provider == "tauron":
+                tc = _import_mojtauron_client()
+                creds = dict(acc.get("credentials") or {})
+                portal_base = str(creds.get("portal_base_url") or creds.get("api_base_url") or TAURON_DEFAULT_PORTAL_URL).strip() or TAURON_DEFAULT_PORTAL_URL
+
+                from .household_ledger import ExpenseManager  # noqa: PLC0415
+
+                emgr = ExpenseManager(self.pg)
+                req_rid_raw = creds.get("linked_recurring_id")
+                req_rid = int(req_rid_raw) if str(req_rid_raw or "").isdigit() and int(req_rid_raw) > 0 else None
+                linked_rec_for_persist = emgr.find_matching_electricity_recurring(
+                    linked_recurring_id=req_rid,
+                    scope=str(acc.get("default_scope") or "HOUSEHOLD"),
+                    include_vaults=True,
+                )
+                if linked_rec_for_persist is not None:
+                    try:
+                        lnk = emgr.link_provider_expenses_to_recurring(
+                            int(linked_rec_for_persist["recurring_id"]),
+                            provider_source="eparagon_tauron",
+                            include_vaults=True,
+                        )
+                        myorlen_retro_linked = int(lnk.get("linked_count") or 0)
+                    except Exception:
+                        pass
+
+                def _persist_tauron_session(new_sess: Any) -> None:
+                    updated = {**creds, **new_sess.to_dict(), "api_base_url": portal_base}
+                    if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+                        try:
+                            self.pg.update_receipt_provider_account_tokens(int(account_id), updated)
+                        except Exception as exc:
+                            log.debug("Could not persist rotated Mój TAURON session for account #%s: %s", account_id, exc)
+
+                try:
+                    with tc.MojTauronClient.from_session_dict(
+                        creds,
+                        on_session_update=_persist_tauron_session,
+                    ) as tcli:
+                        if progress_cb:
+                            progress_cb({"stage": "Pobieranie faktur Mój TAURON", "done": 0, "total": 1, "unit": "stron", "detail": "Łączenie z Mój TAURON…"})
+                        include_fc = bool(creds.get("include_forecasts", True))
+                        cli_no = str(creds.get("client_number") or "").strip()
+                        invs = list(
+                            tcli.iter_invoices(
+                                date_from=cutoff_date if raw_days > 0 else None,
+                                client_number=cli_no,
+                                include_forecasts=include_fc,
+                                max_pages=min(eff_max_pages, 80),
+                                progress_cb=progress_cb,
+                            )
+                        )
+                        # Optional kWh enrichment from EnergyConsumption/ByPoint if PPE + billing account known
+                        try:
+                            hist_accs = list(creds.get("history_accounts") or [])
+                            ppes = list(creds.get("ppe_numbers") or [])
+                            if not hist_accs or not ppes:
+                                disc_h, disc_p = tcli.discover_history_accounts()
+                                if disc_h:
+                                    hist_accs = [a.to_dict() for a in disc_h]
+                                if disc_p:
+                                    ppes = disc_p
+                            pref_ppe = str(creds.get("ppe_number") or "").strip() or (ppes[0] if ppes else "")
+                            if pref_ppe and hist_accs:
+                                e_from = (cutoff_date - dt.timedelta(days=35)) if raw_days > 0 else dt.date(2024, 1, 1)
+                                e_from = max(dt.date(2024, 1, 1), e_from)
+                                readings = tcli.get_energy_consumption(
+                                    billing_number=str(hist_accs[0].get("billing") or ""),
+                                    pod=pref_ppe,
+                                    date_from=e_from,
+                                    date_to=dt.date.today(),
+                                )
+                                if readings:
+                                    invs = tc.match_consumption_to_invoices(invs, readings)
+                        except Exception as e_exc:
+                            log.debug("Mój TAURON EnergyConsumption/ByPoint enrichment skipped: %s", e_exc)
+
+                        tot_t = len(invs)
+                        if progress_cb:
+                            progress_cb({"stage": "Przetwarzanie faktur Mój TAURON", "done": 0, "total": tot_t, "unit": "faktur", "detail": f"Znaleziono {tot_t} faktur za prąd…"})
+                        for idx, inv in enumerate(invs, start=1):
+                            check_current_job_cancelled()
+                            if not inv.is_paid and inv.due_date is not None:
+                                if myorlen_earliest_unpaid_due is None or inv.due_date < myorlen_earliest_unpaid_due:
+                                    myorlen_earliest_unpaid_due = inv.due_date
+                            elif inv.is_paid and inv.effective_date is not None:
+                                if myorlen_newest_paid_date is None or inv.effective_date > myorlen_newest_paid_date:
+                                    myorlen_newest_paid_date = inv.effective_date
+
+                            ext_probe = f"tauron:PL:{inv.number}" if inv.number else ""
+                            existing_row = None
+                            if ext_probe and hasattr(self.pg, "_tx"):
+                                try:
+                                    with self.pg._tx() as cur:
+                                        cur.execute(
+                                            "SELECT expense_id, expense_date, utility_meta_json, l3_fact_id FROM expenses WHERE external_receipt_key = %s LIMIT 1",
+                                            (ext_probe,),
+                                        )
+                                        existing_row = cur.fetchone()
+                                except Exception:
+                                    existing_row = None
+
+                            if existing_row is not None:
+                                ex_id = int(existing_row[0])
+                                ex_date = existing_row[1]
+                                ex_meta = existing_row[2] if isinstance(existing_row[2], dict) else {}
+                                ex_l3 = existing_row[3] if len(existing_row) >= 4 else None
+                                # Preserve previously extracted PDF period/kWh if live JSON doesn't include them
+                                inv_eff = inv.with_enrichment(
+                                    period_start=tc.parse_tauron_date(ex_meta.get("period_start")),
+                                    period_end=tc.parse_tauron_date(ex_meta.get("period_end")),
+                                    wear_kwh=tc.parse_tauron_decimal(ex_meta.get("wear_kwh")),
+                                    ppe_number=str(ex_meta.get("ppe_number") or ""),
+                                    sell_date=tc.parse_tauron_date(ex_meta.get("sell_date")),
+                                    paid_date=tc.parse_tauron_date(ex_meta.get("paid_date")),
+                                )
+                                rec_meta = convert_tauron_invoice(inv_eff, linked_recurring=linked_rec_for_persist)
+                                if rec_meta is not None:
+                                    need_upd = (
+                                        ex_date != rec_meta.purchase_date
+                                        or not ex_meta
+                                        or ex_meta.get("is_paid") != rec_meta.utility_meta.get("is_paid")
+                                        or ex_meta.get("paid_date") != rec_meta.utility_meta.get("paid_date")
+                                        or ex_meta.get("issue_date") != rec_meta.utility_meta.get("issue_date")
+                                        or ex_meta.get("wear_kwh") != rec_meta.utility_meta.get("wear_kwh")
+                                    )
+                                    if need_upd:
+                                        try:
+                                            with self.pg._tx() as cur:
+                                                cur.execute(
+                                                    """
+                                                    UPDATE expenses
+                                                    SET expense_date = %s,
+                                                        utility_meta_json = %s::jsonb,
+                                                        notes = %s,
+                                                        updated_at = NOW()
+                                                    WHERE expense_id = %s
+                                                    """,
+                                                    (
+                                                        rec_meta.purchase_date,
+                                                        json.dumps(rec_meta.utility_meta, ensure_ascii=False),
+                                                        rec_meta.notes,
+                                                        ex_id,
+                                                    ),
+                                                )
+                                                if ex_l3 is not None and ex_date != rec_meta.purchase_date:
+                                                    old_d_str = ex_date.isoformat() if isinstance(ex_date, dt.date) else str(ex_date or "")[:10]
+                                                    new_d_str = rec_meta.purchase_date.isoformat()
+                                                    cur.execute(
+                                                        """
+                                                        UPDATE memory_l3
+                                                        SET fact_date = %s,
+                                                            content = CASE
+                                                                WHEN %s <> '' AND position('Wydatek (' || %s || ')' in content) > 0
+                                                                THEN replace(content, 'Wydatek (' || %s || ')', 'Wydatek (' || %s || ')')
+                                                                ELSE content
+                                                            END
+                                                        WHERE fact_id = %s
+                                                        """,
+                                                        (rec_meta.purchase_date, old_d_str, old_d_str, old_d_str, new_d_str, int(ex_l3)),
+                                                    )
+                                            myorlen_updated_meta += 1
+                                        except Exception as upd_exc:
+                                            log.warning("Could not refresh TAURON metadata for expense #%s: %s", ex_id, upd_exc)
+                                preflight_skipped += 1
+                                if progress_cb:
+                                    progress_cb({"stage": "Przetwarzanie faktur Mój TAURON", "done": idx, "total": tot_t, "unit": "faktur", "detail": f"Faktura {idx}/{tot_t} już w bazie"})
+                                continue
+
+                            pdf_b = None
+                            if inv.download_url and self.asset_store is not None:
+                                pdf_b = tcli.download_invoice_pdf(inv)
+                            if pdf_b:
+                                pdf_details = tc.extract_invoice_details_from_pdf_bytes(pdf_b)
+                                if pdf_details:
+                                    inv = inv.with_enrichment(
+                                        period_start=pdf_details.get("period_start"),
+                                        period_end=pdf_details.get("period_end"),
+                                        wear_kwh=pdf_details.get("wear_kwh"),
+                                        ppe_number=str(pdf_details.get("ppe_number") or ""),
+                                        sell_date=pdf_details.get("sell_date"),
+                                    )
+                            rec = convert_tauron_invoice(
+                                inv,
+                                linked_recurring=linked_rec_for_persist,
+                                pdf_bytes=pdf_b,
+                            )
+                            if rec is not None and (raw_days <= 0 or rec.purchase_date >= cutoff_date or (inv.issue_date and inv.issue_date >= cutoff_date)):
+                                receipts.append(rec)
+                            if progress_cb:
+                                progress_cb({"stage": "Przetwarzanie faktur Mój TAURON", "done": idx, "total": tot_t, "unit": "faktur", "detail": f"Przetworzono {idx}/{tot_t} faktur Mój TAURON"})
+                except tc.MojTauronAuthError as exc:
+                    raise EReceiptAuthError(str(exc)) from exc
+                except tc.MojTauronError as exc:
+                    raise EReceiptError(str(exc)) from exc
             else:  # biedronka v8 API (modeled on home-assistant-mojabiedronka)
                 token, creds = self._ensure_account_access_token(acc)
 
@@ -3182,13 +3632,13 @@ class EReceiptSyncService:
             res = self.persist_receipts(
                 receipts,
                 paid_by=str(acc.get("owner_id") or "przemek"),
-                beneficiary=str(acc.get("default_beneficiary") or ("dom" if provider == "myorlen" else "wspolne")),
+                beneficiary=str(acc.get("default_beneficiary") or ("dom" if provider in ("myorlen", "tauron") else "wspolne")),
                 scope=str(acc.get("default_scope") or "HOUSEHOLD"),
-                auto_mark_shopping=bool(acc.get("auto_mark_shopping", False)) if provider != "myorlen" else False,
+                auto_mark_shopping=bool(acc.get("auto_mark_shopping", False)) if provider not in ("myorlen", "tauron") else False,
                 linked_recurring=linked_rec_for_persist,
             )
-            # Keep linked variable gas bill's `next_due_date` in sync with real myORLEN due dates!
-            if provider == "myorlen" and linked_rec_for_persist is not None and hasattr(self.pg, "_tx"):
+            # Keep linked variable utility bill's `next_due_date` in sync with real myORLEN / Mój TAURON due dates!
+            if provider in ("myorlen", "tauron") and linked_rec_for_persist is not None and hasattr(self.pg, "_tx"):
                 try:
                     from .household_ledger import advance_due_date  # noqa: PLC0415
 

@@ -1,0 +1,271 @@
+"""Unit tests for standalone mojtauron-client library (no live credentials or network required)."""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import json
+import unittest
+import zlib
+from decimal import Decimal
+from unittest.mock import patch
+
+from mojtauron_client import (
+    MojTauronAuthError,
+    MojTauronCaptchaError,
+    MojTauronClient,
+    MojTauronInvoice,
+    MojTauronMfaRequired,
+    MojTauronSession,
+    compute_attributed_period_date,
+    discover_archive_accounts,
+    discover_history_accounts_and_ppes,
+    extract_invoice_details_from_pdf_bytes,
+    match_consumption_to_invoices,
+    parse_energy_consumption_payload,
+    parse_keycloak_login_page,
+)
+from mojtauron_client.client import _HttpResponse
+
+
+LOGIN_HTML = """
+<html><body>
+<form id="kc-form-login" method="post" action="https://logowanie.tauron.pl/realms/ext/login-actions/authenticate?session_code=abc&amp;execution=123">
+  <input type="email" name="username" />
+  <input type="password" name="password" />
+  <input type="hidden" name="credentialId" value="cred-1" />
+</form>
+</body></html>
+"""
+
+OTP_HTML = """
+<html><body>
+<form id="kc-totp-login-form" method="post" action="https://logowanie.tauron.pl/realms/ext/login-actions/authenticate?session_code=otp1">
+  <input type="text" name="totp" />
+  <input type="hidden" name="credentialId" value="totp-cred" />
+</form>
+</body></html>
+"""
+
+HOME_HTML = """
+<html><body>
+  <a href="/api/sitecore/home/logout">Wyloguj</a>
+  <a href="/Home/Pages/faktury?sid=SAP1&amp;pp=100200300">Faktury</a>
+  <div>PPE: 590322400100123456</div>
+</body></html>
+"""
+
+ARCHIVE_HTML = """
+<html><body>
+  <a href="/api/sitecore/home/logout">Wyloguj</a>
+  <div data-ajaxfill="1"
+       data-api-url="/api/sitecore/EbokArchiveDocuments/GetDocuments"
+       data-client-number="88001234"
+       data-client-checksum="chk999"
+       data-system="SAP1"
+       data-perpage="5">
+    <table><tbody>
+      <tr data-template-row>
+        <td><a data-href="DownloadUrl" href="#">PDF</a></td>
+      </tr>
+    </tbody></table>
+  </div>
+</body></html>
+"""
+
+
+def _make_synthetic_pdf(text: str) -> bytes:
+    stream = f"BT /F1 10 Tf ({text}) Tj ET".encode("cp1250", errors="ignore")
+    comp = zlib.compress(stream)
+    return b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n" + comp + b"\nendstream\nendobj\n%%EOF"
+
+
+class TestMojTauronClient(unittest.TestCase):
+    def test_keycloak_form_captcha_and_mfa_detection(self) -> None:
+        form = parse_keycloak_login_page(LOGIN_HTML, "https://logowanie.tauron.pl/realms/ext/protocol/cas/login")
+        self.assertIsNotNone(form)
+        self.assertFalse(form.is_mfa)
+        self.assertEqual(form.hidden.get("credentialId"), "cred-1")
+
+        mfa = parse_keycloak_login_page(OTP_HTML, "https://logowanie.tauron.pl/realms/ext/login-actions/authenticate")
+        self.assertIsNotNone(mfa)
+        self.assertTrue(mfa.is_mfa)
+        self.assertEqual(mfa.mfa_field_name, "totp")
+
+        with self.assertRaises(MojTauronCaptchaError):
+            parse_keycloak_login_page('<div class="g-recaptcha" data-sitekey="xyz"></div>', "https://logowanie.tauron.pl/login")
+
+    def test_login_pagination_pdf_extraction_and_energy_enrichment(self) -> None:
+        pdf_bytes = _make_synthetic_pdf(
+            "Faktura VAT za okres od 01.11.2026 do 30.11.2026 Razem zuzycie 342,5 kWh PPE 590322400100123456 Data sprzedazy: 30.11.2026"
+        )
+        pdf_json = json.dumps(
+            {"Status": "OK", "Document": base64.b64encode(pdf_bytes).decode("ascii"), "FileName": "FV_11_2026.pdf"}
+        ).encode("utf-8")
+
+        doc_page_1 = {
+            "Status": "OK",
+            "StatusEnum": 0,
+            "TotalNumber": 2,
+            "RangeFrom": 1,
+            "RangeTo": 5,
+            "Documents": [
+                {
+                    "DocNumber": "90011",
+                    "DocSignature": "FV/2026/11/001",
+                    "DocType": "Faktura rozliczeniowa",
+                    "CustomerNumber": "88001234",
+                    "IssueDate": "2026-12-03T00:00:00",
+                    "PaymentDate": "2026-12-17T00:00:00",
+                    "PaidDate": "2026-12-10T00:00:00",
+                    "AmountGross": "389,40",
+                    "Status": "Opłacona",
+                    "SodId": "SOD-1",
+                    "DownloadUrl": "/api/sitecore/EbokArchiveDocuments/GetPdf?id=SOD-1",
+                },
+                {
+                    "DocNumber": "90012",
+                    "DocSignature": "FP/2026/12/002",
+                    "DocType": "Faktura prognozowa",
+                    "CustomerNumber": "88001234",
+                    "IssueDate": "2026-12-03T00:00:00",
+                    "PaymentDate": "2027-01-15T00:00:00",
+                    "PeriodFrom": "2026-12-01",
+                    "PeriodTo": "2026-12-31",
+                    "AmountGross": "350.00",
+                    "Status": "Do zapłaty",
+                    "SodId": "SOD-2",
+                },
+            ],
+        }
+        energy_payload = [
+            {
+                "Number": "590322400100123456",
+                "Readings": [
+                    {
+                        "LastReadingDate": "30.11.2026",
+                        "Type": 1,
+                        "Details": [
+                            {"Zone": "AggregatedZone", "Consumption": 342.5},
+                            {"Zone": "Day", "Consumption": 200.0},
+                            {"Zone": "Night", "Consumption": 142.5},
+                        ],
+                    },
+                    {
+                        "LastReadingDate": "31.12.2026",
+                        "Type": 1,
+                        "Details": [
+                            {"Zone": "Day", "Consumption": 210.0},
+                            {"Zone": "Night", "Consumption": 150.0},
+                        ],
+                    },
+                ],
+            }
+        ]
+
+        responses = {
+            ("GET", "https://logowanie.tauron.pl/login"): _HttpResponse(200, "https://logowanie.tauron.pl/realms/ext/protocol/cas/login", LOGIN_HTML.encode()),
+            ("POST", "https://logowanie.tauron.pl/realms/ext/login-actions/authenticate?session_code=abc&execution=123"): _HttpResponse(200, "https://moj.tauron.pl/", HOME_HTML.encode()),
+            ("GET", "https://moj.tauron.pl/Home/Pages/archiwum-dokumentow"): _HttpResponse(200, "https://moj.tauron.pl/Home/Pages/archiwum-dokumentow", ARCHIVE_HTML.encode()),
+            ("GET", "https://moj.tauron.pl/api/sitecore/EbokArchiveDocuments/GetDocuments"): _HttpResponse(200, "https://moj.tauron.pl/api/sitecore/EbokArchiveDocuments/GetDocuments", json.dumps(doc_page_1).encode(), "application/json"),
+            ("GET", "https://moj.tauron.pl/api/sitecore/EbokArchiveDocuments/GetPdf?id=SOD-1"): _HttpResponse(200, "https://moj.tauron.pl/api/sitecore/EbokArchiveDocuments/GetPdf?id=SOD-1", pdf_json, "application/json"),
+            ("GET", "https://moj.tauron.pl/api/sitecore/EnergyConsumption/ByPoint"): _HttpResponse(200, "https://moj.tauron.pl/api/sitecore/EnergyConsumption/ByPoint", json.dumps(energy_payload).encode(), "application/json"),
+        }
+
+        def _fake_req(self_c, method, url, *, params=None, form_data=None, accept="", referer=""):
+            key = (method.upper(), url)
+            if key not in responses:
+                raise AssertionError(f"Unexpected call: {key}")
+            return responses[key]
+
+        with patch.object(MojTauronClient, "_raw_request", _fake_req):
+            cli = MojTauronClient()
+            sess = cli.login("user@example.com", "secret-pass")
+            # Session NEVER persists plaintext password
+            sess_dict = sess.to_dict()
+            self.assertNotIn("password", sess_dict)
+            self.assertEqual(sess_dict["username"], "user@example.com")
+            self.assertEqual(sess_dict["ppe_numbers"], ["590322400100123456"])
+            self.assertEqual(len(sess_dict["accounts"]), 1)
+
+            invs = list(cli.iter_invoices(date_from=dt.date(2026, 1, 1), date_to=dt.date(2026, 12, 31)))
+            self.assertEqual(len(invs), 2)
+            nov_inv = invs[0]
+            self.assertEqual(nov_inv.number, "FV/2026/11/001")
+            self.assertTrue(nov_inv.is_paid)
+            self.assertEqual(nov_inv.paid_date, dt.date(2026, 12, 10))
+            self.assertEqual(nov_inv.issue_date, dt.date(2026, 12, 3))
+            self.assertEqual(nov_inv.effective_amount, Decimal("389.40"))
+
+            # Download PDF and extract billing period + kWh (Nov 2026 attributed to 2026-11-30, NOT issue date Dec 3!)
+            dl_pdf = cli.download_invoice_pdf(nov_inv)
+            self.assertIsNotNone(dl_pdf)
+            pdf_meta = extract_invoice_details_from_pdf_bytes(dl_pdf or b"")
+            self.assertEqual(pdf_meta["period_start"], dt.date(2026, 11, 1))
+            self.assertEqual(pdf_meta["period_end"], dt.date(2026, 11, 30))
+            self.assertEqual(pdf_meta["wear_kwh"], Decimal("342.5"))
+            enriched_nov = nov_inv.with_enrichment(**pdf_meta)
+            self.assertEqual(enriched_nov.attributed_period_date, dt.date(2026, 11, 30))
+
+            # EnergyConsumption/ByPoint parsing (no double counting AggregatedZone; sums separate zones!)
+            readings = cli.get_energy_consumption(
+                billing_number="100200300",
+                pod="590322400100123456",
+                date_from=dt.date(2026, 1, 1),
+                date_to=dt.date(2026, 12, 31),
+            )
+            self.assertEqual(len(readings), 2)
+            self.assertEqual(readings[0].kwh, Decimal("342.5"))  # AggregatedZone only
+            self.assertEqual(readings[1].kwh, Decimal("360.0"))  # Day + Night summed
+
+            # Enrich forecast invoice lacking kWh from readings
+            enriched_all = match_consumption_to_invoices([enriched_nov, invs[1]], readings)
+            self.assertEqual(enriched_all[1].wear_kwh, Decimal("360.00"))
+
+            # Exclude forecasts option
+            no_fc = list(cli.iter_invoices(date_from=dt.date(2026, 1, 1), date_to=dt.date(2026, 12, 31), include_forecasts=False))
+            self.assertEqual(len(no_fc), 1)
+
+    def test_mfa_flow_and_silent_sso_renewal(self) -> None:
+        calls: list[tuple[str, str]] = []
+
+        def _fake_mfa(self_c, method, url, *, params=None, form_data=None, accept="", referer=""):
+            calls.append((method, url))
+            if url.endswith("/login") and method == "GET":
+                return _HttpResponse(200, "https://logowanie.tauron.pl/realms/ext/protocol/cas/login", LOGIN_HTML.encode())
+            if "session_code=abc" in url:
+                return _HttpResponse(200, "https://logowanie.tauron.pl/realms/ext/login-actions/authenticate?session_code=otp1", OTP_HTML.encode())
+            if "session_code=otp1" in url and form_data and form_data.get("totp") == "654321":
+                return _HttpResponse(200, "https://moj.tauron.pl/", HOME_HTML.encode())
+            if url.endswith("archiwum-dokumentow"):
+                return _HttpResponse(200, url, ARCHIVE_HTML.encode())
+            raise MojTauronAuthError("Unexpected")
+
+        with patch.object(MojTauronClient, "_raw_request", _fake_mfa):
+            cli = MojTauronClient()
+            with self.assertRaises(MojTauronMfaRequired) as ctx:
+                cli.login("u@example.com", "pw")
+            sess = cli.complete_mfa("654321", mfa_state=ctx.exception.mfa_state)
+            self.assertEqual(sess.username, "u@example.com")
+
+    def test_archive_discovery_and_period_attribution_overhang(self) -> None:
+        accs = discover_archive_accounts(ARCHIVE_HTML)
+        self.assertEqual(len(accs), 1)
+        self.assertEqual(accs[0].customer, "88001234")
+        self.assertEqual(accs[0].download_key, "DownloadUrl")
+        hist_accs, ppes = discover_history_accounts_and_ppes(HOME_HTML)
+        self.assertEqual(len(hist_accs), 1)
+        self.assertEqual(hist_accs[0].billing, "100200300")
+        self.assertEqual(ppes, ["590322400100123456"])
+        # 1-day meter overhang snaps cleanly to August
+        self.assertEqual(
+            compute_attributed_period_date(dt.date(2026, 7, 31), dt.date(2026, 8, 31), dt.date(2026, 9, 4)),
+            dt.date(2026, 8, 31),
+        )
+        # Session deserialization from browser Cookie string fallback
+        s = MojTauronSession.from_dict({"cookie": "ASP.NET_SessionId=abc; KEYCLOAK_IDENTITY=xyz"})
+        self.assertEqual(len(s.cookies), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

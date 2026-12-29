@@ -3208,7 +3208,7 @@ class ExpenseManager:
             new_rid = int(cur.fetchone()[0])
             rec = self._fetch_recurring_by_id(cur, new_rid)
             assert rec is not None
-        # Retroactively link already-synced myORLEN gas invoices if this new rule tracks gas bills!
+        # Retroactively link already-synced utility provider invoices if this new rule tracks gas or electricity!
         if self.is_gas_utility_recurring(rec):
             try:
                 linked = self.link_provider_expenses_to_recurring(new_rid, provider_source="eparagon_myorlen", include_vaults=True)
@@ -3219,6 +3219,16 @@ class ExpenseManager:
                             rec = refreshed
             except Exception as exc:
                 log.debug("Retroactive myORLEN link on add_recurring skipped: %s", exc)
+        if self.is_electricity_utility_recurring(rec):
+            try:
+                linked = self.link_provider_expenses_to_recurring(new_rid, provider_source="eparagon_tauron", include_vaults=True)
+                if linked.get("linked_count"):
+                    with self.pg._tx() as cur2:
+                        refreshed = self._fetch_recurring_by_id(cur2, new_rid)
+                        if refreshed is not None:
+                            rec = refreshed
+            except Exception as exc:
+                log.debug("Retroactive TAURON link on add_recurring skipped: %s", exc)
         self._notify_changed()
         return rec
 
@@ -3407,6 +3417,11 @@ class ExpenseManager:
                 self.link_provider_expenses_to_recurring(int(recurring_id), provider_source="eparagon_myorlen", include_vaults=include_vaults)
             except Exception as exc:
                 log.debug("Retroactive myORLEN link on update_recurring skipped: %s", exc)
+        if self.is_electricity_utility_recurring(out):
+            try:
+                self.link_provider_expenses_to_recurring(int(recurring_id), provider_source="eparagon_tauron", include_vaults=include_vaults)
+            except Exception as exc:
+                log.debug("Retroactive TAURON link on update_recurring skipped: %s", exc)
         self._notify_changed()
         return out
 
@@ -3668,6 +3683,7 @@ class ExpenseManager:
         return {"generated": generated, "generated_count": len(generated), "upcoming_reminders": upcoming_reminders}
 
     _GAS_RECURRING_RE = re.compile(r"\b(?:gaz\w*|pgnig|myorlen|orlen\s+gaz)\b", re.IGNORECASE)
+    _ELECTRICITY_RECURRING_RE = re.compile(r"\b(?:prad\w*|energi\w*\s+elektr\w*|elektr\w*|tauron\w*|pge|enea|energa|eon|stoxen)\b", re.IGNORECASE)
 
     @classmethod
     def is_gas_utility_recurring(cls, rec: Mapping[str, Any] | None) -> bool:
@@ -3675,6 +3691,15 @@ class ExpenseManager:
             return False
         hay = _fold(f"{rec.get('title') or ''} {rec.get('merchant') or ''} {rec.get('notes') or ''}")
         return bool(cls._GAS_RECURRING_RE.search(hay))
+
+    @classmethod
+    def is_electricity_utility_recurring(cls, rec: Mapping[str, Any] | None) -> bool:
+        if not isinstance(rec, Mapping):
+            return False
+        if rec.get("vehicle_id"):
+            return False
+        hay = _fold(f"{rec.get('title') or ''} {rec.get('merchant') or ''} {rec.get('notes') or ''}")
+        return bool(cls._ELECTRICITY_RECURRING_RE.search(hay))
 
     def find_matching_gas_recurring(
         self,
@@ -3690,6 +3715,32 @@ class ExpenseManager:
                 if int(r["recurring_id"]) == int(linked_recurring_id):
                     return r
         candidates = [r for r in recs if self.is_gas_utility_recurring(r)]
+        if not candidates:
+            return None
+        candidates.sort(
+            key=lambda r: (
+                0 if r.get("active", True) else 1,
+                0 if r.get("is_variable_amount", False) else 1,
+                0 if str(r.get("scope") or "HOUSEHOLD") == str(scope or "HOUSEHOLD") else 1,
+                int(r["recurring_id"]),
+            )
+        )
+        return candidates[0]
+
+    def find_matching_electricity_recurring(
+        self,
+        *,
+        linked_recurring_id: int | None = None,
+        scope: str = "HOUSEHOLD",
+        include_vaults: bool = True,
+    ) -> dict[str, Any] | None:
+        """Resolve an existing variable (or fixed) electricity bill rule for Mój TAURON auto-integration."""
+        recs = self.list_recurring(include_vaults=include_vaults)
+        if linked_recurring_id:
+            for r in recs:
+                if int(r["recurring_id"]) == int(linked_recurring_id):
+                    return r
+        candidates = [r for r in recs if self.is_electricity_utility_recurring(r)]
         if not candidates:
             return None
         candidates.sort(
@@ -4004,6 +4055,8 @@ class ExpenseManager:
         src = str(exp.get("source") or "").strip().lower()
         if src == "eparagon_myorlen":
             return "gas"
+        if src == "eparagon_tauron":
+            return "electricity"
         hay = _fold(f"{exp.get('title') or ''} {exp.get('merchant') or ''} {exp.get('notes') or ''}")
         if not hay:
             return None
@@ -4330,9 +4383,9 @@ class ExpenseManager:
         full_prev_m3 = full_prev_kwh = full_prev_pln = 0.0
         prev_months_with_data = 0
 
-        # Seasonality accumulators (Heating: Oct-Apr [10,11,12,1,2,3,4]; Warm/Base: May-Sep [5,6,7,8,9])
-        heat_cur_m3 = heat_prev_m3 = heat_cur_pln = heat_prev_pln = 0.0
-        warm_cur_m3 = warm_prev_m3 = warm_cur_pln = warm_prev_pln = 0.0
+        # Seasonality accumulators (Heating/Autumn-Winter: Oct-Apr; Warm/Spring-Summer: May-Sep)
+        heat_cur_m3 = heat_prev_m3 = heat_cur_kwh = heat_prev_kwh = heat_cur_pln = heat_prev_pln = 0.0
+        warm_cur_m3 = warm_prev_m3 = warm_cur_kwh = warm_prev_kwh = warm_cur_pln = warm_prev_pln = 0.0
         warm_cur_months = 0
 
         for mk in target_months:
@@ -4347,12 +4400,14 @@ class ExpenseManager:
             c_pln = round(float(cb.get("cost_pln") or 0.0), 2)
             c_cnt = int(cb.get("invoices_count") or 0)
             c_up = round(c_pln / c_m3, 2) if c_m3 > 0 else None
+            c_up_kwh = round(c_pln / c_kwh, 3) if c_kwh > 0 else None
 
             p_m3 = round(float(pb.get("wear_m3") or 0.0), 2)
             p_kwh = round(float(pb.get("wear_kwh") or 0.0), 1)
             p_pln = round(float(pb.get("cost_pln") or 0.0), 2)
             p_cnt = int(pb.get("invoices_count") or 0)
             p_up = round(p_pln / p_m3, 2) if p_m3 > 0 else None
+            p_up_kwh = round(p_pln / p_kwh, 3) if p_kwh > 0 else None
 
             is_heat = mm in (10, 11, 12, 1, 2, 3, 4)
 
@@ -4363,9 +4418,11 @@ class ExpenseManager:
                 cur_pln += c_pln
                 if is_heat:
                     heat_cur_m3 += c_m3
+                    heat_cur_kwh += c_kwh
                     heat_cur_pln += c_pln
                 else:
                     warm_cur_m3 += c_m3
+                    warm_cur_kwh += c_kwh
                     warm_cur_pln += c_pln
                     warm_cur_months += 1
             if p_cnt > 0:
@@ -4383,9 +4440,11 @@ class ExpenseManager:
                 cmp_prev_pln += p_pln
                 if is_heat:
                     heat_prev_m3 += p_m3
+                    heat_prev_kwh += p_kwh
                     heat_prev_pln += p_pln
                 else:
                     warm_prev_m3 += p_m3
+                    warm_prev_kwh += p_kwh
                     warm_prev_pln += p_pln
 
             months_out.append(
@@ -4402,17 +4461,20 @@ class ExpenseManager:
                     "wear_kwh": c_kwh,
                     "cost_pln": c_pln,
                     "unit_price_m3": c_up,
+                    "unit_price_kwh": c_up_kwh,
                     "has_forecast": bool(cb.get("has_forecast", False)) and not bool(cb.get("has_actual", False)),
                     "invoices_count": c_cnt,
                     "prev_wear_m3": p_m3,
                     "prev_wear_kwh": p_kwh,
                     "prev_cost_pln": p_pln,
                     "prev_unit_price_m3": p_up,
+                    "prev_unit_price_kwh": p_up_kwh,
                     "prev_invoices_count": p_cnt,
                     "yoy_m3_pct": self._pct_delta(c_m3, p_m3) if (c_cnt > 0 and p_cnt > 0) else None,
                     "yoy_kwh_pct": self._pct_delta(c_kwh, p_kwh) if (c_cnt > 0 and p_cnt > 0) else None,
                     "yoy_cost_pct": self._pct_delta(c_pln, p_pln) if (c_cnt > 0 and p_cnt > 0) else None,
                     "yoy_unit_price_pct": self._pct_delta(c_up, p_up) if (c_up and p_up) else None,
+                    "yoy_unit_price_kwh_pct": self._pct_delta(c_up_kwh, p_up_kwh) if (c_up_kwh and p_up_kwh) else None,
                     "is_heating_season": is_heat,
                 }
             )
@@ -4422,11 +4484,15 @@ class ExpenseManager:
         cmp_cur_up = round(cmp_cur_pln / cmp_cur_m3, 4) if cmp_cur_m3 > 0 else None
         cmp_prev_up = round(cmp_prev_pln / cmp_prev_m3, 4) if cmp_prev_m3 > 0 else None
         prev_unit_m3 = round(full_prev_pln / full_prev_m3, 2) if full_prev_m3 > 0 else None
+        cmp_cur_up_kwh = round(cmp_cur_pln / cmp_cur_kwh, 4) if cmp_cur_kwh > 0 else None
+        cmp_prev_up_kwh = round(cmp_prev_pln / cmp_prev_kwh, 4) if cmp_prev_kwh > 0 else None
+        prev_unit_kwh = round(full_prev_pln / full_prev_kwh, 3) if full_prev_kwh > 0 else None
 
         m3_delta = self._pct_delta(cmp_cur_m3, cmp_prev_m3) if cmp_months > 0 else None
         kwh_delta = self._pct_delta(cmp_cur_kwh, cmp_prev_kwh) if cmp_months > 0 else None
         cost_delta = self._pct_delta(cmp_cur_pln, cmp_prev_pln) if cmp_months > 0 else None
         up_delta = self._pct_delta(cmp_cur_up, cmp_prev_up) if (cmp_cur_up and cmp_prev_up) else None
+        up_kwh_delta = self._pct_delta(cmp_cur_up_kwh, cmp_prev_up_kwh) if (cmp_cur_up_kwh and cmp_prev_up_kwh) else None
 
         unpaid_invs = [r for r in records if not r["is_paid"] and not r["is_interest_note"]]
         unpaid_invs.sort(key=lambda r: r.get("due_date") or r["attributed_date"])
@@ -4436,58 +4502,108 @@ class ExpenseManager:
             r for r in records if r["is_interest_note"] and r["attributed_month"] in set(target_months)
         ]
 
-        # Build concise, data-driven Polish insights
+        # Build concise, data-driven Polish insights (tailored for gas m3 OR electricity kWh OR cost-only)
+        is_elec = ut_req == "electricity"
         insights: list[dict[str, str]] = []
-        if cmp_months > 0 and m3_delta is not None and cost_delta is not None:
-            m3_pct_pl = f"{abs(m3_delta):.1f}".replace(".", ",")
-            cost_pct_pl = f"{abs(cost_delta):.1f}".replace(".", ",")
-            m3_phrase = (
-                f"wzrosło o {m3_pct_pl}% r/r"
-                if m3_delta > 0.5
-                else (f"spadło o {m3_pct_pl}% r/r" if m3_delta < -0.5 else "utrzymało się na zbliżonym poziomie r/r")
-            )
-            cost_phrase = (
-                f"były wyższe o {cost_pct_pl}%"
-                if cost_delta > 0.5
-                else (f"były niższe o {cost_pct_pl}%" if cost_delta < -0.5 else "były zbliżone")
-            )
-            tone = "ok" if cost_delta <= 0 else ("warn" if cost_delta <= 15 else "err")
-            up_part = ""
-            if up_delta is not None:
-                up_sign = "+" if up_delta > 0 else ""
-                up_part = f" Efektywna cena za 1 m³ zmieniła się o {up_sign}{str(up_delta).replace('.', ',')}% ({format_pln(cmp_prev_up)} → {format_pln(cmp_cur_up)})."
-            insights.append(
-                {
-                    "icon": "⚖️",
-                    "tone": tone,
-                    "title": f"Porównanie r/r ({cmp_months} wspólnych mies.)",
-                    "text": f"Zużycie gazu {m3_phrase} ({cmp_cur_m3:.0f} vs {cmp_prev_m3:.0f} m³), a koszty {cost_phrase} ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)}).{up_part}",
-                }
-            )
-        months_with_vol = [m for m in months_out if m["wear_m3"] > 0]
-        if months_with_vol:
-            peak_m = max(months_with_vol, key=lambda m: m["wear_m3"])
-            low_m = min(months_with_vol, key=lambda m: m["wear_m3"])
-            insights.append(
-                {
-                    "icon": "🏔️",
-                    "tone": "info",
-                    "title": "Szczyt i minimum zużycia",
-                    "text": f"Najwyższe zużycie: {peak_m['label_full']} — {peak_m['wear_m3']:.0f} m³ ({format_pln(peak_m['cost_pln'])}). Najniższe: {low_m['label_full']} — {low_m['wear_m3']:.0f} m³ ({format_pln(low_m['cost_pln'])}).",
-                }
-            )
-        if warm_cur_months >= 2 and heat_cur_m3 > 0:
-            base_mo = round(warm_cur_m3 / warm_cur_months, 1)
-            est_annual_base = round(base_mo * max(1, cur_months_with_data), 1)
-            heating_share = max(0.0, min(100.0, round(((cur_m3 - est_annual_base) / cur_m3) * 100.0, 0))) if cur_m3 > 0 else 0.0
-            insights.append(
-                {
-                    "icon": "🌡️",
-                    "tone": "info",
-                    "title": "Baza letnia (CWU) vs ogrzewanie",
-                    "text": f"Letnia baza (Maj–Wrz) to średnio ~{str(base_mo).replace('.', ',')} m³/mies. Ogrzewanie domu odpowiada za ok. {int(heating_share)}% całego zużycia gazu w okresie.",
-                }
-            )
+        if is_elec:
+            if cmp_months > 0 and cost_delta is not None:
+                cost_pct_pl = f"{abs(cost_delta):.1f}".replace(".", ",")
+                cost_phrase = (
+                    f"były wyższe o {cost_pct_pl}%"
+                    if cost_delta > 0.5
+                    else (f"były niższe o {cost_pct_pl}%" if cost_delta < -0.5 else "były zbliżone")
+                )
+                tone = "ok" if cost_delta <= 0 else ("warn" if cost_delta <= 15 else "err")
+                if kwh_delta is not None and cmp_cur_kwh > 0 and cmp_prev_kwh > 0:
+                    kwh_pct_pl = f"{abs(kwh_delta):.1f}".replace(".", ",")
+                    kwh_phrase = (
+                        f"wzrosło o {kwh_pct_pl}% r/r"
+                        if kwh_delta > 0.5
+                        else (f"spadło o {kwh_pct_pl}% r/r" if kwh_delta < -0.5 else "utrzymało się na zbliżonym poziomie r/r")
+                    )
+                    up_part = ""
+                    if up_kwh_delta is not None and cmp_prev_up_kwh and cmp_cur_up_kwh:
+                        up_sign = "+" if up_kwh_delta > 0 else ""
+                        up_part = f" Efektywna cena za 1 kWh zmieniła się o {up_sign}{str(up_kwh_delta).replace('.', ',')}% ({cmp_prev_up_kwh:.2f} → {cmp_cur_up_kwh:.2f} zł/kWh).".replace(".", ",")
+                    txt_e = f"Zużycie prądu {kwh_phrase} ({cmp_cur_kwh:.0f} vs {cmp_prev_kwh:.0f} kWh), a koszty {cost_phrase} ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)}).{up_part}"
+                else:
+                    txt_e = f"Koszty prądu {cost_phrase} r/r ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)})."
+                insights.append({"icon": "⚖️", "tone": tone, "title": f"Porównanie r/r ({cmp_months} wspólnych mies.)", "text": txt_e})
+            months_with_kwh = [m for m in months_out if m["wear_kwh"] > 0]
+            months_with_cost = [m for m in months_out if m["cost_pln"] > 0]
+            if months_with_kwh:
+                peak_m = max(months_with_kwh, key=lambda m: m["wear_kwh"])
+                low_m = min(months_with_kwh, key=lambda m: m["wear_kwh"])
+                insights.append(
+                    {
+                        "icon": "🏔️",
+                        "tone": "info",
+                        "title": "Szczyt i minimum zużycia prądu",
+                        "text": f"Najwyższe zużycie: {peak_m['label_full']} — {peak_m['wear_kwh']:.0f} kWh ({format_pln(peak_m['cost_pln'])}). Najniższe: {low_m['label_full']} — {low_m['wear_kwh']:.0f} kWh ({format_pln(low_m['cost_pln'])}).",
+                    }
+                )
+            elif months_with_cost:
+                peak_m = max(months_with_cost, key=lambda m: m["cost_pln"])
+                low_m = min(months_with_cost, key=lambda m: m["cost_pln"])
+                insights.append(
+                    {
+                        "icon": "🏔️",
+                        "tone": "info",
+                        "title": "Najwyższy i najniższy rachunek za prąd",
+                        "text": f"Najwyższy koszt: {peak_m['label_full']} — {format_pln(peak_m['cost_pln'])}. Najniższy: {low_m['label_full']} — {format_pln(low_m['cost_pln'])}.",
+                    }
+                )
+        else:
+            if cmp_months > 0 and m3_delta is not None and cost_delta is not None:
+                m3_pct_pl = f"{abs(m3_delta):.1f}".replace(".", ",")
+                cost_pct_pl = f"{abs(cost_delta):.1f}".replace(".", ",")
+                m3_phrase = (
+                    f"wzrosło o {m3_pct_pl}% r/r"
+                    if m3_delta > 0.5
+                    else (f"spadło o {m3_pct_pl}% r/r" if m3_delta < -0.5 else "utrzymało się na zbliżonym poziomie r/r")
+                )
+                cost_phrase = (
+                    f"były wyższe o {cost_pct_pl}%"
+                    if cost_delta > 0.5
+                    else (f"były niższe o {cost_pct_pl}%" if cost_delta < -0.5 else "były zbliżone")
+                )
+                tone = "ok" if cost_delta <= 0 else ("warn" if cost_delta <= 15 else "err")
+                up_part = ""
+                if up_delta is not None:
+                    up_sign = "+" if up_delta > 0 else ""
+                    up_part = f" Efektywna cena za 1 m³ zmieniła się o {up_sign}{str(up_delta).replace('.', ',')}% ({format_pln(cmp_prev_up)} → {format_pln(cmp_cur_up)})."
+                insights.append(
+                    {
+                        "icon": "⚖️",
+                        "tone": tone,
+                        "title": f"Porównanie r/r ({cmp_months} wspólnych mies.)",
+                        "text": f"Zużycie gazu {m3_phrase} ({cmp_cur_m3:.0f} vs {cmp_prev_m3:.0f} m³), a koszty {cost_phrase} ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)}).{up_part}",
+                    }
+                )
+            months_with_vol = [m for m in months_out if m["wear_m3"] > 0]
+            if months_with_vol:
+                peak_m = max(months_with_vol, key=lambda m: m["wear_m3"])
+                low_m = min(months_with_vol, key=lambda m: m["wear_m3"])
+                insights.append(
+                    {
+                        "icon": "🏔️",
+                        "tone": "info",
+                        "title": "Szczyt i minimum zużycia",
+                        "text": f"Najwyższe zużycie: {peak_m['label_full']} — {peak_m['wear_m3']:.0f} m³ ({format_pln(peak_m['cost_pln'])}). Najniższe: {low_m['label_full']} — {low_m['wear_m3']:.0f} m³ ({format_pln(low_m['cost_pln'])}).",
+                    }
+                )
+            if warm_cur_months >= 2 and heat_cur_m3 > 0:
+                base_mo = round(warm_cur_m3 / warm_cur_months, 1)
+                est_annual_base = round(base_mo * max(1, cur_months_with_data), 1)
+                heating_share = max(0.0, min(100.0, round(((cur_m3 - est_annual_base) / cur_m3) * 100.0, 0))) if cur_m3 > 0 else 0.0
+                insights.append(
+                    {
+                        "icon": "🌡️",
+                        "tone": "info",
+                        "title": "Baza letnia (CWU) vs ogrzewanie",
+                        "text": f"Letnia baza (Maj–Wrz) to średnio ~{str(base_mo).replace('.', ',')} m³/mies. Ogrzewanie domu odpowiada za ok. {int(heating_share)}% całego zużycia gazu w okresie.",
+                    }
+                )
         if interest_notes_in_period:
             in_cnt = len(interest_notes_in_period)
             in_sum = round(sum(float(r["amount"]) for r in interest_notes_in_period), 2)
@@ -4497,12 +4613,13 @@ class ExpenseManager:
                 in_lbl = "drobne noty odsetkowe"
             else:
                 in_lbl = "drobnych not odsetkowych"
+            unit_lbl_in = "1 kWh" if is_elec else "1 m³"
             insights.append(
                 {
                     "icon": "⏱️",
                     "tone": "warn",
                     "title": f"Noty odsetkowe w okresie ({in_cnt})",
-                    "text": f"Wykryto {in_cnt} {in_lbl} na łączną kwotę {format_pln(in_sum)} (domyślnie wykluczone z ceny za 1 m³, widoczne na liście faktur).",
+                    "text": f"Wykryto {in_cnt} {in_lbl} na łączną kwotę {format_pln(in_sum)} (domyślnie wykluczone z ceny za {unit_lbl_in}, widoczne na liście faktur).",
                 }
             )
 
@@ -4536,6 +4653,7 @@ class ExpenseManager:
                     "unit_price_m3": cur_unit_m3,
                     "unit_price_kwh": cur_unit_kwh,
                     "avg_monthly_m3": round(cur_m3 / cur_months_with_data, 1) if cur_months_with_data else 0.0,
+                    "avg_monthly_kwh": round(cur_kwh / cur_months_with_data, 1) if cur_months_with_data else 0.0,
                     "avg_monthly_pln": round(cur_pln / cur_months_with_data, 2) if cur_months_with_data else 0.0,
                     "months_with_data": cur_months_with_data,
                     "invoices_count": len([r for r in invoices_in_period if not r["is_interest_note"]]),
@@ -4548,7 +4666,9 @@ class ExpenseManager:
                     "wear_kwh": round(cmp_prev_kwh, 0),
                     "cost_pln": round(cmp_prev_pln, 2),
                     "unit_price_m3": round(cmp_prev_up, 2) if cmp_prev_up else prev_unit_m3,
+                    "unit_price_kwh": round(cmp_prev_up_kwh, 3) if cmp_prev_up_kwh else prev_unit_kwh,
                     "full_wear_m3": round(full_prev_m3, 1),
+                    "full_wear_kwh": round(full_prev_kwh, 0),
                     "full_cost_pln": round(full_prev_pln, 2),
                     "months_with_data": prev_months_with_data,
                 },
@@ -4557,6 +4677,7 @@ class ExpenseManager:
                     "wear_kwh_pct": kwh_delta,
                     "cost_pln_pct": cost_delta,
                     "unit_price_m3_pct": up_delta,
+                    "unit_price_kwh_pct": up_kwh_delta,
                     "comparable_months": cmp_months,
                 },
                 "latest_invoice": latest_inv,
@@ -4566,15 +4687,22 @@ class ExpenseManager:
             "seasonality": {
                 "heating_cur_m3": round(heat_cur_m3, 1),
                 "heating_prev_m3": round(heat_prev_m3, 1),
+                "heating_cur_kwh": round(heat_cur_kwh, 0),
+                "heating_prev_kwh": round(heat_prev_kwh, 0),
                 "heating_cur_pln": round(heat_cur_pln, 2),
                 "heating_prev_pln": round(heat_prev_pln, 2),
                 "heating_yoy_m3_pct": self._pct_delta(heat_cur_m3, heat_prev_m3) if heat_prev_m3 > 0 else None,
+                "heating_yoy_kwh_pct": self._pct_delta(heat_cur_kwh, heat_prev_kwh) if heat_prev_kwh > 0 else None,
                 "warm_cur_m3": round(warm_cur_m3, 1),
                 "warm_prev_m3": round(warm_prev_m3, 1),
+                "warm_cur_kwh": round(warm_cur_kwh, 0),
+                "warm_prev_kwh": round(warm_prev_kwh, 0),
                 "warm_cur_pln": round(warm_cur_pln, 2),
                 "warm_prev_pln": round(warm_prev_pln, 2),
                 "warm_yoy_m3_pct": self._pct_delta(warm_cur_m3, warm_prev_m3) if warm_prev_m3 > 0 else None,
+                "warm_yoy_kwh_pct": self._pct_delta(warm_cur_kwh, warm_prev_kwh) if warm_prev_kwh > 0 else None,
                 "warm_avg_monthly_m3": round(warm_cur_m3 / warm_cur_months, 1) if warm_cur_months else 0.0,
+                "warm_avg_monthly_kwh": round(warm_cur_kwh / warm_cur_months, 1) if warm_cur_months else 0.0,
             },
             "insights": insights,
             "invoices": records[:120],

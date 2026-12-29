@@ -2836,10 +2836,10 @@ class PostgresStore:
                     END LOOP;
                 END $$;
 
-                -- E-Receipts Provider Accounts (Lidl Plus / Moja Biedronka / Rossmann PL / eBOK myORLEN)
+                -- E-Receipts Provider Accounts (Lidl Plus / Moja Biedronka / Rossmann PL / eBOK myORLEN / Mój TAURON)
                 CREATE TABLE IF NOT EXISTS receipt_provider_accounts (
                     account_id SERIAL PRIMARY KEY,
-                    provider TEXT NOT NULL CHECK (provider IN ('lidl', 'biedronka', 'rossmann', 'myorlen')),
+                    provider TEXT NOT NULL CHECK (provider IN ('lidl', 'biedronka', 'rossmann', 'myorlen', 'tauron')),
                     label TEXT NOT NULL,
                     owner_id TEXT NOT NULL DEFAULT 'przemek' CHECK (owner_id <> ''),
                     default_scope TEXT NOT NULL DEFAULT 'HOUSEHOLD' CHECK (default_scope = 'HOUSEHOLD' OR default_scope ~ '^PRIVATE:[a-z0-9_]+$'),
@@ -2858,7 +2858,7 @@ class PostgresStore:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
-                -- Live migration: widen provider & auth_mode CHECK constraints to include Rossmann PL & eBOK myORLEN
+                -- Live migration: widen provider & auth_mode CHECK constraints to include Rossmann PL, eBOK myORLEN & Mój TAURON
                 DO $$
                 DECLARE
                     rec RECORD;
@@ -2869,11 +2869,11 @@ class PostgresStore:
                         WHERE conrelid = 'receipt_provider_accounts'::regclass
                           AND contype = 'c'
                     LOOP
-                        IF rec.def ILIKE '%provider%' AND (rec.def NOT ILIKE '%rossmann%' OR rec.def NOT ILIKE '%myorlen%') THEN
+                        IF rec.def ILIKE '%provider%' AND (rec.def NOT ILIKE '%rossmann%' OR rec.def NOT ILIKE '%myorlen%' OR rec.def NOT ILIKE '%tauron%') THEN
                             EXECUTE format('ALTER TABLE receipt_provider_accounts DROP CONSTRAINT %I', rec.conname);
                             ALTER TABLE receipt_provider_accounts
                                 ADD CONSTRAINT receipt_provider_accounts_provider_check
-                                CHECK (provider IN ('lidl', 'biedronka', 'rossmann', 'myorlen'));
+                                CHECK (provider IN ('lidl', 'biedronka', 'rossmann', 'myorlen', 'tauron'));
                         ELSIF rec.def ILIKE '%auth_mode%' AND rec.def NOT ILIKE '%credentials%' THEN
                             EXECUTE format('ALTER TABLE receipt_provider_accounts DROP CONSTRAINT %I', rec.conname);
                             ALTER TABLE receipt_provider_accounts
@@ -14693,6 +14693,9 @@ class PostgresStore:
             "auth_method": str(data.get("auth_method") or ""),
             "linked_recurring_id": int(data["linked_recurring_id"]) if str(data.get("linked_recurring_id") or "").isdigit() and int(data["linked_recurring_id"]) > 0 else None,
             "agreement_number": str(data.get("agreement_number") or ""),
+            "client_number": str(data.get("client_number") or ""),
+            "ppe_number": str(data.get("ppe_number") or ""),
+            "ppe_numbers": [str(x) for x in (data.get("ppe_numbers") or []) if str(x).strip()] if isinstance(data.get("ppe_numbers"), list) else [],
             "include_forecasts": bool(data.get("include_forecasts", True)),
             "has_password": bool(str(data.get("password") or "").strip()),
             "expires_at": int(data.get("expires_at") or 0) or None,
@@ -14717,7 +14720,7 @@ class PostgresStore:
         params: list[Any] = []
         if enabled_only:
             conds.append("enabled = TRUE")
-        if provider and provider.strip().lower() in ("lidl", "biedronka", "rossmann", "myorlen"):
+        if provider and provider.strip().lower() in ("lidl", "biedronka", "rossmann", "myorlen", "tauron"):
             conds.append("provider = %s")
             params.append(provider.strip().lower())
         where_sql = f"WHERE {' AND '.join(conds)}" if conds else ""
@@ -14794,8 +14797,8 @@ class PostgresStore:
         last_error: str | None = None,
     ) -> dict[str, Any]:
         prov = str(provider or "").strip().lower()
-        if prov not in ("lidl", "biedronka", "rossmann", "myorlen"):
-            raise ValueError(f"Nieobsługiwany dostawca e-paragonów/faktur: {provider!r} (dozwolone: lidl, biedronka, rossmann, myorlen)")
+        if prov not in ("lidl", "biedronka", "rossmann", "myorlen", "tauron"):
+            raise ValueError(f"Nieobsługiwany dostawca e-paragonów/faktur: {provider!r} (dozwolone: lidl, biedronka, rossmann, myorlen, tauron)")
         from .household import get_household_config  # noqa: PLC0415
 
         hh = get_household_config()
@@ -14807,15 +14810,16 @@ class PostgresStore:
         valid_scopes = {"HOUSEHOLD", *(f"PRIVATE:{aid}" for aid in adult_ids)}
         if sc not in valid_scopes:
             sc = "HOUSEHOLD"
-        ben = str(default_beneficiary or ("dom" if prov == "myorlen" else "wspolne")).strip().lower() or "wspolne"
+        ben = str(default_beneficiary or ("dom" if prov in ("myorlen", "tauron") else "wspolne")).strip().lower() or "wspolne"
         amode = str(auth_mode or "oauth_token").strip().lower()
         if amode not in ("oauth_token", "session_token", "imap_email", "credentials"):
-            amode = "credentials" if prov in ("rossmann", "myorlen") else "oauth_token"
+            amode = "credentials" if prov in ("rossmann", "myorlen", "tauron") else "oauth_token"
         prov_names = {
             "lidl": "Lidl Plus",
             "biedronka": "Moja Biedronka",
             "rossmann": "Rossmann PL",
             "myorlen": "eBOK myORLEN (Gaz)",
+            "tauron": "Mój TAURON (Prąd)",
         }
         lbl = (label or "").strip() or f"{prov_names[prov]} ({hh.display_name(own)})"
         cc = (country or "PL").strip().upper()[:2] or "PL"

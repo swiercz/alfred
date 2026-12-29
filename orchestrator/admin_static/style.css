@@ -5790,7 +5790,8 @@ select option:disabled {
 .util-leg-swatch.util-leg-cur.metric-cost_pln {
   background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
 }
-.util-leg-swatch.util-leg-cur.metric-unit_price_m3 {
+.util-leg-swatch.util-leg-cur.metric-unit_price_m3,
+.util-leg-swatch.util-leg-cur.metric-unit_price_kwh {
   background: linear-gradient(180deg, #a78bfa 0%, #7c3aed 100%);
 }
 .util-leg-swatch.util-leg-shadow {
@@ -5953,7 +5954,8 @@ select option:disabled {
   background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
   box-shadow: 0 -1px 0 rgba(255, 255, 255, 0.25) inset, 0 4px 14px rgba(2, 132, 199, 0.28);
 }
-.util-bar-cur.metric-unit_price_m3 {
+.util-bar-cur.metric-unit_price_m3,
+.util-bar-cur.metric-unit_price_kwh {
   background: linear-gradient(180deg, #a78bfa 0%, #7c3aed 100%);
   box-shadow: 0 -1px 0 rgba(255, 255, 255, 0.25) inset, 0 4px 14px rgba(124, 58, 237, 0.26);
 }

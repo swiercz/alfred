@@ -5832,23 +5832,29 @@ class AdminExtensions:
             scope=scope,
             include_vaults=bool(self.ctx.debug_mode),
         )
-        # Attach connected myORLEN account status for 1-click sync right from the Media tab
+        # Attach connected myORLEN & Mój TAURON account statuses for 1-click sync right from the Media tab
         myorlen_accounts = []
+        tauron_accounts = []
         if hasattr(self.ctx.pg, "list_receipt_provider_accounts"):
             try:
                 for a in self.ctx.pg.list_receipt_provider_accounts():
-                    if str(a.get("provider") or "").lower() == "myorlen":
-                        myorlen_accounts.append(
-                            {
-                                "account_id": a.get("account_id"),
-                                "label": a.get("label"),
-                                "status": a.get("status"),
-                                "last_sync_at": a.get("last_sync_at"),
-                            }
-                        )
+                    prov_a = str(a.get("provider") or "").lower()
+                    item_a = {
+                        "account_id": a.get("account_id"),
+                        "provider": prov_a,
+                        "label": a.get("label"),
+                        "status": a.get("status"),
+                        "last_sync_at": a.get("last_sync_at"),
+                    }
+                    if prov_a == "myorlen":
+                        myorlen_accounts.append(item_a)
+                    elif prov_a == "tauron":
+                        tauron_accounts.append(item_a)
             except Exception:
                 pass
         res["myorlen_accounts"] = myorlen_accounts
+        res["tauron_accounts"] = tauron_accounts
+        res["utility_accounts"] = [*myorlen_accounts, *tauron_accounts]
         res["debug_mode"] = bool(self.ctx.debug_mode)
         return res
 
@@ -7143,6 +7149,7 @@ class AdminExtensions:
                         "cadence": str(r.get("cadence") or "monthly"),
                         "active": bool(r.get("active", True)),
                         "is_gas_candidate": bool(mgr.is_gas_utility_recurring(r)),
+                        "is_electricity_candidate": bool(mgr.is_electricity_utility_recurring(r)),
                     }
                 )
         except Exception:
@@ -7185,6 +7192,17 @@ class AdminExtensions:
                     "id": "myorlen",
                     "name": "eBOK myORLEN (Gaz)",
                     "icon": "🔥",
+                    "supports_oauth_pkce": False,
+                    "supports_credentials_login": True,
+                    "supports_mfa": True,
+                    "supports_imap": True,
+                    "supports_file_import": True,
+                    "redirect_uri": "",
+                },
+                {
+                    "id": "tauron",
+                    "name": "Mój TAURON (Prąd)",
+                    "icon": "⚡",
                     "supports_oauth_pkce": False,
                     "supports_credentials_login": True,
                     "supports_mfa": True,
@@ -7412,14 +7430,113 @@ class AdminExtensions:
                 sync_res = {"ok": False, "error": str(exc)[:220]}
         return {"ok": True, "mfa_required": False, "account": self.ctx.pg.get_receipt_provider_account(int(acc["account_id"])), "sync": sync_res}
 
+    def login_tauron_ereceipt_account(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Log in to Mój TAURON (Keycloak CAS SSO + optional OTP/2FA), save ONLY session cookies, and optionally sync."""
+        import secrets as _secrets  # noqa: PLC0415
+        from orchestrator.ereceipts import (  # noqa: PLC0415
+            TAURON_DEFAULT_PORTAL_URL,
+            complete_tauron_mfa,
+            login_tauron_account,
+        )
+
+        if not hasattr(self, "_tauron_mfa_states"):
+            self._tauron_mfa_states: dict[str, dict[str, Any]] = {}
+        now_ts = time.time()
+        self._tauron_mfa_states = {
+            k: v for k, v in self._tauron_mfa_states.items() if (now_ts - float(v.get("created_ts") or 0)) < 1800
+        }
+
+        mfa_state_id = str(body.get("mfa_state_id") or "").strip()
+        mfa_code = str(body.get("mfa_code") or "").strip()
+        extra_meta: dict[str, Any] = {}
+        if body.get("linked_recurring_id") not in (None, "", 0, "0"):
+            extra_meta["linked_recurring_id"] = int(body["linked_recurring_id"])
+        if str(body.get("client_number") or "").strip():
+            extra_meta["client_number"] = str(body["client_number"]).strip()
+        if str(body.get("ppe_number") or "").strip():
+            extra_meta["ppe_number"] = str(body["ppe_number"]).strip()
+        if "include_forecasts" in body:
+            extra_meta["include_forecasts"] = bool(body.get("include_forecasts", True))
+
+        if mfa_state_id:
+            st_rec = self._tauron_mfa_states.get(mfa_state_id)
+            if not st_rec:
+                raise ValueError("Sesja weryfikacji 2FA Mój TAURON wygasła — rozpocznij logowanie ponownie.")
+            if not mfa_code:
+                raise ValueError("Wpisz kod weryfikacyjny OTP/2FA z Mój TAURON.")
+            creds = complete_tauron_mfa(mfa_code, mfa_state=st_rec["mfa_state"])
+            self._tauron_mfa_states.pop(mfa_state_id, None)
+            merged_meta = {**dict(st_rec.get("meta") or {}), **extra_meta}
+            creds.update(merged_meta)
+            aid_raw = body.get("account_id") if body.get("account_id") not in (None, "", 0, "0") else st_rec.get("account_id")
+            form_ctx = st_rec
+        else:
+            username = str(body.get("username") or "").strip()
+            password = str(body.get("password") or "")
+            portal_base = str(body.get("api_base_url") or TAURON_DEFAULT_PORTAL_URL).strip() or TAURON_DEFAULT_PORTAL_URL
+            if not username or not password:
+                raise ValueError("Podaj adres e-mail (login) i hasło do konta Mój TAURON.")
+            res = login_tauron_account(username, password, portal_base_url=portal_base)
+            if res.get("mfa_required"):
+                sid = _secrets.token_urlsafe(18)
+                self._tauron_mfa_states[sid] = {
+                    "mfa_state": res["mfa_state"],
+                    "account_id": body.get("account_id"),
+                    "label": str(body.get("label") or "").strip(),
+                    "owner_id": str(body.get("owner_id") or "przemek").strip().lower(),
+                    "default_scope": str(body.get("default_scope") or "HOUSEHOLD").strip(),
+                    "default_beneficiary": str(body.get("default_beneficiary") or "dom").strip().lower(),
+                    "auto_sync_interval_minutes": int(body.get("auto_sync_interval_minutes") or 360),
+                    "enabled": bool(body.get("enabled", True)),
+                    "meta": extra_meta,
+                    "created_ts": now_ts,
+                }
+                return {
+                    "ok": True,
+                    "mfa_required": True,
+                    "mfa_state_id": sid,
+                    "message": str(res.get("message") or "Wpisz kod jednorazowy OTP/2FA z Mój TAURON."),
+                }
+            creds = {**dict(res["credentials"]), **extra_meta}
+            aid_raw = body.get("account_id")
+            form_ctx = body
+
+        aid = int(aid_raw) if aid_raw not in (None, "", 0, "0") else None
+        acc = self.ctx.pg.upsert_receipt_provider_account(
+            account_id=aid,
+            provider="tauron",
+            label=str(body.get("label") or form_ctx.get("label") or ""),
+            owner_id=str(body.get("owner_id") or form_ctx.get("owner_id") or "przemek"),
+            default_scope=str(body.get("default_scope") or form_ctx.get("default_scope") or "HOUSEHOLD"),
+            default_beneficiary=str(body.get("default_beneficiary") or form_ctx.get("default_beneficiary") or "dom"),
+            country="PL",
+            language="pl",
+            auth_mode="credentials",
+            credentials=creds,
+            enabled=bool(body.get("enabled", form_ctx.get("enabled", True))),
+            auto_sync_interval_minutes=int(body.get("auto_sync_interval_minutes") or form_ctx.get("auto_sync_interval_minutes") or 360),
+            auto_mark_shopping=False,
+            status="connected",
+            last_error="",
+        )
+        sync_res = None
+        if bool(body.get("sync_now", True)):
+            try:
+                sync_res = self.sync_ereceipt_account(int(acc["account_id"]), max_pages=10, days=180)
+            except Exception as exc:
+                sync_res = {"ok": False, "error": str(exc)[:220]}
+        return {"ok": True, "mfa_required": False, "account": self.ctx.pg.get_receipt_provider_account(int(acc["account_id"])), "sync": sync_res}
+
     def save_ereceipt_account(self, body: dict[str, Any]) -> dict[str, Any]:
         prov = str(body.get("provider") or "lidl").strip().lower()
-        mode = str(body.get("auth_mode") or ("credentials" if prov in ("rossmann", "myorlen") else "oauth_token")).strip().lower()
-        # Exchange plaintext password immediately for session tokens (never persist raw passwords!)
+        mode = str(body.get("auth_mode") or ("credentials" if prov in ("rossmann", "myorlen", "tauron") else "oauth_token")).strip().lower()
+        # Exchange plaintext password immediately for session tokens/cookies (never persist raw passwords!)
         if prov == "rossmann" and mode == "credentials" and str(body.get("password") or ""):
             return self.login_rossmann_ereceipt_account({**body, "sync_now": bool(body.get("sync_now", False))})
         if prov == "myorlen" and mode == "credentials" and (str(body.get("password") or "") or str(body.get("mfa_state_id") or "")):
             return self.login_myorlen_ereceipt_account({**body, "sync_now": bool(body.get("sync_now", False))})
+        if prov == "tauron" and mode == "credentials" and (str(body.get("password") or "") or str(body.get("mfa_state_id") or "")):
+            return self.login_tauron_ereceipt_account({**body, "sync_now": bool(body.get("sync_now", False))})
         aid_raw = body.get("account_id")
         aid = int(aid_raw) if aid_raw not in (None, "", 0, "0") else None
         creds: dict[str, Any] = {}
@@ -7434,6 +7551,8 @@ class AdminExtensions:
             "client_id",
             "linked_recurring_id",
             "agreement_number",
+            "client_number",
+            "ppe_number",
             "imap_host",
             "imap_port",
             "imap_user",
@@ -7450,21 +7569,21 @@ class AdminExtensions:
             label=str(body.get("label") or ""),
             owner_id=str(body.get("owner_id") or "przemek"),
             default_scope=str(body.get("default_scope") or "HOUSEHOLD"),
-            default_beneficiary=str(body.get("default_beneficiary") or ("dom" if prov == "myorlen" else "wspolne")),
+            default_beneficiary=str(body.get("default_beneficiary") or ("dom" if prov in ("myorlen", "tauron") else "wspolne")),
             country=str(body.get("country") or "PL"),
             language=str(body.get("language") or "pl"),
             auth_mode=mode,
             credentials=creds or None,
             enabled=bool(body.get("enabled", True)),
-            auto_sync_interval_minutes=int(body.get("auto_sync_interval_minutes") or (360 if prov == "myorlen" else 60)),
-            auto_mark_shopping=bool(body.get("auto_mark_shopping", False)) if prov != "myorlen" else False,
+            auto_sync_interval_minutes=int(body.get("auto_sync_interval_minutes") or (360 if prov in ("myorlen", "tauron") else 60)),
+            auto_mark_shopping=bool(body.get("auto_mark_shopping", False)) if prov not in ("myorlen", "tauron") else False,
         )
-        # If user explicitly linked a recurring bill on an existing myORLEN account, retroactively link existing invoices!
-        if prov == "myorlen" and creds.get("linked_recurring_id") and str(creds["linked_recurring_id"]).isdigit():
+        # If user explicitly linked a recurring bill on an existing utility account, retroactively link existing invoices!
+        if prov in ("myorlen", "tauron") and creds.get("linked_recurring_id") and str(creds["linked_recurring_id"]).isdigit():
             try:
                 ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches).link_provider_expenses_to_recurring(
                     int(creds["linked_recurring_id"]),
-                    provider_source="eparagon_myorlen",
+                    provider_source=("eparagon_tauron" if prov == "tauron" else "eparagon_myorlen"),
                     include_vaults=bool(self.ctx.debug_mode),
                 )
             except Exception:
