@@ -602,6 +602,22 @@ class TestAdminStaticJs(unittest.TestCase):
         ):
             self.assertIn(sel, css_src, f"Missing split-payer CSS selector {sel!r}")
 
+    def test_expenses_trend_category_checkbox_filters(self) -> None:
+        led_src = (STATIC_DIR / "ledger.js").read_text(encoding="utf-8")
+        css_src = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+        for sym in (
+            "const expTrendSeriesFilter = { purchases: true, bills: true };",
+            "function renderExpensesTrendChart(",
+            'id="exp-trend-chk-purchases"',
+            'id="exp-trend-chk-bills"',
+            'data-exp-trend-series="purchases"',
+            'data-exp-trend-series="bills"',
+            "trendBox.dataset.trendBound",
+        ):
+            self.assertIn(sym, led_src, f"Missing trend checkbox symbol {sym!r} in ledger.js")
+        for sel in (".exp-trend-toggle", ".exp-trend-toggle-purchases", ".exp-trend-toggle-bills", ".exp-trend-visible-sum", ".exp-trend-empty"):
+            self.assertIn(sel, css_src, f"Missing trend checkbox CSS selector {sel!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

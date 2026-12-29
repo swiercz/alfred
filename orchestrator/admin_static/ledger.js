@@ -1485,6 +1485,172 @@
     }
   }
 
+  const expTrendSeriesFilter = { purchases: true, bills: true };
+  let lastExpTrendAnalytics = null;
+
+  function renderExpensesTrendChart(an, refocusId) {
+    if (!an) return;
+    lastExpTrendAnalytics = an;
+
+    const showPurch = !!expTrendSeriesFilter.purchases;
+    const showBills = !!expTrendSeriesFilter.bills;
+    const trendTitleEl = $("#exp-trend-title");
+    if (trendTitleEl) {
+      let baseTitle = an.trend_title || "Trend miesięczny — Zakupy vs Opłaty (PLN)";
+      if (showPurch && !showBills) {
+        baseTitle = baseTitle.replace("Zakupy vs Opłaty", "Zakupy");
+      } else if (!showPurch && showBills) {
+        baseTitle = baseTitle.replace("Zakupy vs Opłaty", "Opłaty");
+      }
+      trendTitleEl.textContent = `📈 ${baseTitle}`;
+    }
+
+    const trendBox = $("#exp-trend-chart");
+    if (!trendBox) return;
+
+    if (!trendBox.dataset.trendBound) {
+      trendBox.dataset.trendBound = "1";
+      trendBox.addEventListener("change", (ev) => {
+        const inp = ev.target && ev.target.closest ? ev.target.closest("input[data-exp-trend-series]") : null;
+        if (!inp) return;
+        const key = inp.dataset.expTrendSeries;
+        if (key === "purchases" || key === "bills") {
+          expTrendSeriesFilter[key] = !!inp.checked;
+          if (lastExpTrendAnalytics) {
+            renderExpensesTrendChart(lastExpTrendAnalytics, inp.id || "");
+          }
+        }
+      });
+    }
+
+    const tr = an.trend || [];
+    const points = tr.map((pt) => {
+      const totalAll = Number(pt.total_pln || 0);
+      const billsVal = Number(pt.bills_pln || 0);
+      const purchVal = pt.purchases_pln != null ? Number(pt.purchases_pln || 0) : Math.max(0, totalAll - billsVal);
+      const vehVal = Number(pt.vehicles_pln || 0);
+      const activePurch = showPurch ? purchVal : 0;
+      const activeBills = showBills ? billsVal : 0;
+      return {
+        pt,
+        totalAll,
+        purchVal,
+        billsVal,
+        vehVal,
+        activePurch,
+        activeBills,
+        dispVal: activePurch + activeBills,
+      };
+    });
+
+    const sumPurch = points.reduce((acc, x) => acc + x.purchVal, 0);
+    const sumBills = points.reduce((acc, x) => acc + x.billsVal, 0);
+    const visibleTotal = (showPurch ? sumPurch : 0) + (showBills ? sumBills : 0);
+
+    const legendHtml = `<div class="exp-trend-legend" role="group" aria-label="Filtr kategorii trendu miesięcznego">
+      <label class="exp-trend-toggle exp-trend-toggle-purchases ${showPurch ? "is-on" : "is-off"}" title="Pokaż lub ukryj słupek Zakupy (paragony, faktury)">
+        <input type="checkbox" id="exp-trend-chk-purchases" data-exp-trend-series="purchases" ${showPurch ? "checked" : ""} />
+        <span class="exp-trend-swatch" style="background:#38bdf8"></span>
+        <span class="exp-trend-toggle-txt"><strong>Zakupy</strong> <span class="exp-trend-toggle-sub">(paragony, faktury)</span>: <strong>${fmtPln(sumPurch)}</strong></span>
+      </label>
+      <label class="exp-trend-toggle exp-trend-toggle-bills ${showBills ? "is-on" : "is-off"}" title="Pokaż lub ukryj słupek Opłaty (cykliczne i jednorazowe)">
+        <input type="checkbox" id="exp-trend-chk-bills" data-exp-trend-series="bills" ${showBills ? "checked" : ""} />
+        <span class="exp-trend-swatch" style="background:#f59e0b"></span>
+        <span class="exp-trend-toggle-txt"><strong>Opłaty</strong> <span class="exp-trend-toggle-sub">(cykliczne i jednorazowe)</span>: <strong>${fmtPln(sumBills)}</strong></span>
+      </label>
+      <span class="exp-trend-visible-sum">Widoczne: <strong>${fmtPln(visibleTotal)}</strong></span>
+    </div>`;
+
+    const zeroBillsHint =
+      showBills && sumBills <= 0 && Number(an.recurring_monthly_commitment_pln || 0) > 0
+        ? `<div class="muted-note mt-6" style="font-size:11.5px">ℹ️ Brak zaksięgowanych opłat w tym okresie (zdefiniowane stałe opłaty: <strong>${fmtPln(an.recurring_monthly_commitment_pln)}/mies.</strong> — zaksięguj w zakładce <button type="button" class="btn btn-ghost btn-xs" style="padding:0 4px" onclick="switchTab('expenses','recurring')">🧾 Opłaty</button>).</div>`
+        : "";
+
+    if (!showPurch && !showBills) {
+      trendBox.innerHTML = `${legendHtml}<div class="exp-trend-empty muted-note">Zaznacz co najmniej jedną kategorię powyżej (<strong>Zakupy</strong> lub <strong>Opłaty</strong>), aby wyświetlić słupki.</div>`;
+    } else {
+      const maxV = Math.max(1, ...points.map((x) => x.dispVal));
+      const w = 480;
+      const h = 152;
+      const baseY = 114;
+      const maxH = 92;
+      const bw = Math.floor((w - 20) / Math.max(1, points.length));
+      const pFromYm = an.period_from ? String(an.period_from).slice(0, 7) : "";
+      const pToYm = an.period_to ? String(an.period_to).slice(0, 7) : "";
+      const dense = points.length > 8;
+
+      const bars = points
+        .map((item, i) => {
+          const { pt, vehVal, activePurch, activeBills, dispVal } = item;
+          let purchH = activePurch > 0 ? Math.round((activePurch / maxV) * maxH) : 0;
+          let billsH = activeBills > 0 ? Math.round((activeBills / maxV) * maxH) : 0;
+          if (activePurch > 0 && purchH < 3) purchH = 3;
+          if (activeBills > 0 && billsH < 3) billsH = 3;
+          if (purchH + billsH > maxH) {
+            const sc = maxH / (purchH + billsH);
+            purchH = Math.max(activePurch > 0 ? 2 : 0, Math.round(purchH * sc));
+            billsH = Math.max(activeBills > 0 ? 2 : 0, Math.round(billsH * sc));
+          }
+          const x = 10 + i * bw;
+          const inPeriod =
+            an.period_mode === "all" ||
+            (pFromYm && pToYm ? pt.month >= pFromYm && pt.month <= pToYm : pt.month === an.month);
+          const barW = Math.max(11, bw - (dense ? 8 : 16));
+          const barX = x + Math.floor((bw - barW) / 2);
+          const lbl = _fmtMonthAxis(pt.month, an.period_mode === "year");
+          const purchColor = inPeriod ? "#38bdf8" : "#475569";
+          const billsColor = inPeriod ? "#f59e0b" : "#92400e";
+
+          const tipParts = [];
+          if (showPurch && showBills) {
+            tipParts.push(`Łącznie ${fmtPln(dispVal)}`);
+            tipParts.push(`Zakupy: ${fmtPln(activePurch)}`);
+            tipParts.push(`Opłaty: ${fmtPln(activeBills)}`);
+          } else if (showPurch) {
+            tipParts.push(`Zakupy: ${fmtPln(activePurch)}`);
+          } else {
+            tipParts.push(`Opłaty: ${fmtPln(activeBills)}`);
+          }
+          const tip = `${fmtMonthOnly(pt.month)}: ${tipParts.join(" • ")}${showPurch && vehVal > 0 ? ` (w tym Pojazdy: ${fmtPln(vehVal)})` : ""}`;
+
+          let rects = "";
+          if (dispVal <= 0) {
+            rects = `<rect x="${barX}" y="${baseY - 2}" width="${barW}" height="2" rx="1" fill="#334155" opacity="0.6"/>`;
+          } else if (purchH > 0 && billsH > 0) {
+            const pY = baseY - purchH;
+            const bY = pY - billsH;
+            rects = `
+              <rect x="${barX}" y="${pY}" width="${barW}" height="${purchH}" rx="2" fill="${purchColor}" opacity="${inPeriod ? "1" : "0.68"}"/>
+              <rect x="${barX}" y="${bY}" width="${barW}" height="${billsH}" rx="3" fill="${billsColor}" opacity="${inPeriod ? "1" : "0.72"}"/>
+              <line x1="${barX}" y1="${pY}" x2="${barX + barW}" y2="${pY}" stroke="#0f172a" stroke-width="1"/>
+            `;
+          } else if (billsH > 0) {
+            rects = `<rect x="${barX}" y="${baseY - billsH}" width="${barW}" height="${billsH}" rx="4" fill="${billsColor}" opacity="${inPeriod ? "1" : "0.72"}"/>`;
+          } else {
+            rects = `<rect x="${barX}" y="${baseY - purchH}" width="${barW}" height="${purchH}" rx="4" fill="${purchColor}" opacity="${inPeriod ? "1" : "0.68"}"/>`;
+          }
+          const actualTopY = dispVal > 0 ? baseY - (purchH + billsH) : baseY - 2;
+          return `<g>
+            <title>${esc(tip)}</title>
+            ${rects}
+            <text x="${x + bw / 2}" y="${Math.max(11, actualTopY - 5)}" text-anchor="middle" fill="#cbd5e1" font-size="${dense ? "8.5" : "10"}">${dispVal > 0 ? Math.round(dispVal) : "0"}</text>
+            <text x="${x + bw / 2}" y="134" text-anchor="middle" fill="#94a3b8" font-size="${dense ? "9" : "10"}">${esc(lbl)}</text>
+          </g>`;
+        })
+        .join("");
+
+      trendBox.innerHTML = `${legendHtml}<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:540px;height:152px;display:block">
+        <line x1="8" y1="${baseY}" x2="${w - 8}" y2="${baseY}" stroke="rgba(148,163,184,0.22)" stroke-width="1"/>
+        ${bars}
+      </svg>${zeroBillsHint}`;
+    }
+
+    if (refocusId) {
+      const el = document.getElementById(refocusId);
+      if (el && typeof el.focus === "function") el.focus();
+    }
+  }
+
   function renderExpensesOverview(data) {
     const an = data.analytics || {};
     document.querySelectorAll(".ledger-vault-opt").forEach((el) => {
@@ -1636,96 +1802,7 @@
         : `<div class="muted-note">Brak sklepów / odbiorców w wybranym okresie.</div>`;
     }
 
-    const trendTitleEl = $("#exp-trend-title");
-    if (trendTitleEl) {
-      trendTitleEl.textContent = `📈 ${an.trend_title || "Trend miesięczny — Zakupy vs Opłaty (PLN)"}`;
-    }
-
-    const trendBox = $("#exp-trend-chart");
-    if (trendBox) {
-      const tr = an.trend || [];
-      const maxV = Math.max(1, ...tr.map((x) => Number(x.total_pln || 0)));
-      const w = 480;
-      const h = 152;
-      const baseY = 114;
-      const maxH = 92;
-      const bw = Math.floor((w - 20) / Math.max(1, tr.length));
-      const pFromYm = an.period_from ? String(an.period_from).slice(0, 7) : "";
-      const pToYm = an.period_to ? String(an.period_to).slice(0, 7) : "";
-      const dense = tr.length > 8;
-      let sumPurch = 0;
-      let sumBills = 0;
-      const bars = tr
-        .map((pt, i) => {
-          const val = Number(pt.total_pln || 0);
-          const billsVal = Number(pt.bills_pln || 0);
-          const purchVal = pt.purchases_pln != null ? Number(pt.purchases_pln || 0) : Math.max(0, val - billsVal);
-          const vehVal = Number(pt.vehicles_pln || 0);
-          sumPurch += purchVal;
-          sumBills += billsVal;
-
-          const totalH = val > 0 ? Math.max(4, Math.round((val / maxV) * maxH)) : 2;
-          let purchH = purchVal > 0 ? Math.round((purchVal / maxV) * maxH) : 0;
-          let billsH = billsVal > 0 ? Math.round((billsVal / maxV) * maxH) : 0;
-          if (purchVal > 0 && purchH < 3) purchH = 3;
-          if (billsVal > 0 && billsH < 3) billsH = 3;
-          if (purchH + billsH > maxH) {
-            const sc = maxH / (purchH + billsH);
-            purchH = Math.max(purchVal > 0 ? 2 : 0, Math.round(purchH * sc));
-            billsH = Math.max(billsVal > 0 ? 2 : 0, Math.round(billsH * sc));
-          }
-          const stackH = Math.max(val > 0 ? purchH + billsH : 2, totalH);
-          const topY = baseY - stackH;
-          const x = 10 + i * bw;
-          const inPeriod =
-            an.period_mode === "all" ||
-            (pFromYm && pToYm ? pt.month >= pFromYm && pt.month <= pToYm : pt.month === an.month);
-          const barW = Math.max(11, bw - (dense ? 8 : 16));
-          const barX = x + Math.floor((bw - barW) / 2);
-          const lbl = _fmtMonthAxis(pt.month, an.period_mode === "year");
-          const purchColor = inPeriod ? "#38bdf8" : "#475569";
-          const billsColor = inPeriod ? "#f59e0b" : "#92400e";
-          const tip = `${fmtMonthOnly(pt.month)}: Łącznie ${fmtPln(val)} • Zakupy: ${fmtPln(purchVal)} • Opłaty: ${fmtPln(billsVal)}${vehVal > 0 ? ` (w tym Pojazdy: ${fmtPln(vehVal)})` : ""}`;
-
-          let rects = "";
-          if (val <= 0) {
-            rects = `<rect x="${barX}" y="${baseY - 2}" width="${barW}" height="2" rx="1" fill="#334155" opacity="0.6"/>`;
-          } else if (purchH > 0 && billsH > 0) {
-            const pY = baseY - purchH;
-            const bY = pY - billsH;
-            rects = `
-              <rect x="${barX}" y="${pY}" width="${barW}" height="${purchH}" rx="2" fill="${purchColor}" opacity="${inPeriod ? "1" : "0.68"}"/>
-              <rect x="${barX}" y="${bY}" width="${barW}" height="${billsH}" rx="3" fill="${billsColor}" opacity="${inPeriod ? "1" : "0.72"}"/>
-              <line x1="${barX}" y1="${pY}" x2="${barX + barW}" y2="${pY}" stroke="#0f172a" stroke-width="1"/>
-            `;
-          } else if (billsH > 0) {
-            rects = `<rect x="${barX}" y="${baseY - billsH}" width="${barW}" height="${billsH}" rx="4" fill="${billsColor}" opacity="${inPeriod ? "1" : "0.72"}"/>`;
-          } else {
-            rects = `<rect x="${barX}" y="${baseY - purchH}" width="${barW}" height="${purchH}" rx="4" fill="${purchColor}" opacity="${inPeriod ? "1" : "0.68"}"/>`;
-          }
-          const actualTopY = val > 0 ? baseY - (purchH + billsH) : baseY - 2;
-          return `<g>
-            <title>${esc(tip)}</title>
-            ${rects}
-            <text x="${x + bw / 2}" y="${Math.max(11, actualTopY - 5)}" text-anchor="middle" fill="#cbd5e1" font-size="${dense ? "8.5" : "10"}">${val > 0 ? Math.round(val) : "0"}</text>
-            <text x="${x + bw / 2}" y="134" text-anchor="middle" fill="#94a3b8" font-size="${dense ? "9" : "10"}">${esc(lbl)}</text>
-          </g>`;
-        })
-        .join("");
-
-      const legendHtml = `<div class="exp-trend-legend">
-        <span class="exp-trend-legend-item"><span class="exp-trend-swatch" style="background:#38bdf8"></span><strong>Zakupy</strong> (paragony, faktury): <strong>${fmtPln(sumPurch)}</strong></span>
-        <span class="exp-trend-legend-item"><span class="exp-trend-swatch" style="background:#f59e0b"></span><strong>Opłaty</strong> (cykliczne i jednorazowe): <strong>${fmtPln(sumBills)}</strong></span>
-      </div>`;
-      const zeroBillsHint =
-        sumBills <= 0 && Number(an.recurring_monthly_commitment_pln || 0) > 0
-          ? `<div class="muted-note mt-6" style="font-size:11.5px">ℹ️ Brak zaksięgowanych opłat w tym okresie (zdefiniowane stałe opłaty: <strong>${fmtPln(an.recurring_monthly_commitment_pln)}/mies.</strong> — zaksięguj w zakładce <button type="button" class="btn btn-ghost btn-xs" style="padding:0 4px" onclick="switchTab('expenses','recurring')">🧾 Opłaty</button>).</div>`
-          : "";
-      trendBox.innerHTML = `${legendHtml}<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:540px;height:152px;display:block">
-        <line x1="8" y1="${baseY}" x2="${w - 8}" y2="${baseY}" stroke="rgba(148,163,184,0.22)" stroke-width="1"/>
-        ${bars}
-      </svg>${zeroBillsHint}`;
-    }
+    renderExpensesTrendChart(an);
 
     const upBox = $("#exp-upcoming-list");
     if (upBox) {
