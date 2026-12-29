@@ -628,6 +628,50 @@ class ProactiveGatekeeper:
             )
         return {"ok": True, "proposal_id": int(proposal_id), "status": new_status, "executed": exec_result}
 
+    def bulk_resolve_proposals(
+        self,
+        proposal_ids: Sequence[int],
+        *,
+        action: str = "accept",
+        resolved_by: str = "admin",
+        include_vaults: bool = False,
+    ) -> dict[str, Any]:
+        act = str(action or "accept").strip().lower()
+        if act not in ("accept", "dismiss", "delete"):
+            raise ValueError("action musi być 'accept', 'dismiss' lub 'delete'")
+        clean_ids = list(dict.fromkeys(int(x) for x in (proposal_ids or []) if str(x).strip().isdigit() and int(x) > 0))
+        if not clean_ids:
+            return {"ok": True, "action": act, "resolved": 0, "failed": 0, "errors": []}
+        if act == "delete":
+            with self.pg._tx() as cur:
+                if include_vaults:
+                    cur.execute("DELETE FROM agent_proposals WHERE proposal_id = ANY(%s)", (clean_ids,))
+                else:
+                    cur.execute(
+                        "DELETE FROM agent_proposals WHERE proposal_id = ANY(%s) AND scope = 'HOUSEHOLD'",
+                        (clean_ids,),
+                    )
+                deleted = int(cur.rowcount or 0)
+            return {"ok": True, "action": "delete", "resolved": deleted, "failed": 0, "errors": []}
+
+        resolved = 0
+        failed = 0
+        errors: list[str] = []
+        for pid in clean_ids:
+            try:
+                self.resolve_proposal(pid, action=act, resolved_by=resolved_by, include_vaults=include_vaults)
+                resolved += 1
+            except Exception as exc:
+                failed += 1
+                errors.append(f"#{pid}: {exc}")
+        return {
+            "ok": failed == 0 or resolved > 0,
+            "action": act,
+            "resolved": resolved,
+            "failed": failed,
+            "errors": errors[:10],
+        }
+
 
 # ---------------------------------------------------------------------------
 # BaseDomainAgent & Concrete 6 Specialist Domain Agents
@@ -1888,7 +1932,7 @@ class DomainAgentCoordinator:
             },
         ]
 
-        proposals = self.gatekeeper.list_proposals(status="pending", include_vaults=include_vaults, limit=40)
+        proposals = self.gatekeeper.list_proposals(status="pending", include_vaults=include_vaults, limit=150)
         events = self.event_bus.list_recent(limit=35, include_vaults=include_vaults)
         with self.pg._tx() as cur:
             cur.execute(

@@ -431,12 +431,20 @@ class CalendarPresenceAndCommsIntentTests(unittest.TestCase):
             "domain-agents-grid",
             "agent-cross-workflows-box",
             "agent-proposals-list",
+            "agent-prop-filter-agent",
+            "agent-prop-filter-kind",
+            "agent-prop-filter-scope",
             "agent-events-tbody",
             "agent-runs-tbody",
             "btn-agents-refresh",
         ):
             self.assertIn(f'id="{dom_id}"', html)
             self.assertIn(f"#{dom_id}", ws_js)
+        lk_js = (base / "list_kit.js").read_text(encoding="utf-8")
+        self.assertIn('id: "agent-proposals-list"', lk_js)
+        self.assertIn("/api/agents/proposals/bulk", lk_js)
+        self.assertIn('id: "agent-events-tbody"', lk_js)
+        self.assertIn('id: "agent-runs-tbody"', lk_js)
         for dom_id in (
             "subpanel-shopping-list",
             "subpanel-shopping-pantry",
@@ -451,6 +459,24 @@ class CalendarPresenceAndCommsIntentTests(unittest.TestCase):
             if dom_id.startswith("subpanel-"):
                 continue
             self.assertIn(f"#{dom_id}", led_js)
+
+    def test_gatekeeper_bulk_resolve_proposals_accept_dismiss_and_vault_guard(self) -> None:
+        from orchestrator.domain_agents import ProactiveGatekeeper
+
+        gk = ProactiveGatekeeper(pg=MagicMock())
+        called: list[tuple[int, str, bool]] = []
+
+        def _fake_resolve(pid, *, action="accept", resolved_by="admin", include_vaults=False):
+            if pid == 99 and not include_vaults:
+                raise PermissionError("vault")
+            called.append((int(pid), action, bool(include_vaults)))
+            return {"ok": True, "proposal_id": pid, "status": "accepted" if action == "accept" else "dismissed"}
+
+        gk.resolve_proposal = _fake_resolve  # type: ignore[method-assign]
+        res = gk.bulk_resolve_proposals([10, 11, 99, 10], action="dismiss", include_vaults=False)
+        self.assertEqual(res["resolved"], 2)
+        self.assertEqual(res["failed"], 1)
+        self.assertEqual(called, [(10, "dismiss", False), (11, "dismiss", False)])
 
 
 if __name__ == "__main__":

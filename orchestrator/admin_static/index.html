@@ -4511,9 +4511,22 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <div class="card-header">
               <div>
                 <h2>📨 Propozycje agentów (Centralna bramka proaktywna)</h2>
-                <div class="muted-note mt-4">Żaden agent nie spamuje bezpośrednio na Signal — propozycje trafiają tutaj (z deduplikacją i ochroną sejfów <code>PRIVATE:*</code>), a 1 kliknięcie wykonuje akcję (np. dopisuje produkt do Listy zakupów).</div>
+                <div class="muted-note mt-4">Żaden agent nie spamuje bezpośrednio na Signal — propozycje trafiają tutaj (z deduplikacją i ochroną sejfów <code>PRIVATE:*</code>), a 1 kliknięcie lub zaznaczenie wielu pozycji wykonuje akcję masowo (np. dopisuje produkty do Listy zakupów).</div>
               </div>
               <span id="agent-proposals-count" class="pill pill-purple">0 oczekujących</span>
+            </div>
+            <div class="btn-row mt-8" style="flex-wrap:wrap;gap:6px;align-items:center">
+              <select id="agent-prop-filter-agent" class="select-sm" title="Filtruj po agencie">
+                <option value="">🤖 Wszyscy agenci</option>
+              </select>
+              <select id="agent-prop-filter-kind" class="select-sm" title="Filtruj po typie propozycji">
+                <option value="">🏷️ Wszystkie typy</option>
+              </select>
+              <select id="agent-prop-filter-scope" class="select-sm" title="Filtruj po zakresie">
+                <option value="">🌐 Wszystkie zakresy</option>
+                <option value="HOUSEHOLD">🏠 Dom (HOUSEHOLD)</option>
+                <option value="PRIVATE">🔐 Sejfy prywatne</option>
+              </select>
             </div>
             <div id="agent-proposals-list" class="kv-list mt-8">
               <div class="muted-note">Ładowanie propozycji…</div>

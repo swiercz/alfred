@@ -2785,6 +2785,78 @@
       ],
     });
 
+    // 34. Domain Agent Proposals (#agent-proposals-list)
+    enhanceList({
+      id: "agent-proposals-list",
+      itemSelector: ":scope > .home-att-row",
+      showSearch: true,
+      showDatePresets: true,
+      searchPlaceholder: "🔎 Filtruj propozycje agentów (tytuł, szczegóły, agent, typ)…",
+      extractItem: (el) => {
+        const id = Number(el.dataset.proposalId || 0);
+        return id ? { id: String(id), proposal_id: id } : null;
+      },
+      extractDateMs: (el) => parseAnyDateMs(el.dataset.calDate || el.textContent || ""),
+      actions: [
+        {
+          key: "agent_prop_accept",
+          label: "✓ Zatwierdź zaznaczone",
+          variant: "btn-primary",
+          run: async (items) => {
+            const r = await _apiJson("/api/agents/proposals/bulk", {
+              method: "POST",
+              body: JSON.stringify({ action: "accept", proposal_ids: items.map((x) => x.proposal_id) }),
+            });
+            _toast(`✅ Zatwierdzono i wykonano propozycje: ${r.resolved ?? items.length}`);
+            if (window.AlfredWorkspace?.loadDomainAgentsPanel) await window.AlfredWorkspace.loadDomainAgentsPanel();
+          },
+        },
+        {
+          key: "agent_prop_dismiss",
+          label: "✖ Odrzuć zaznaczone",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const r = await _apiJson("/api/agents/proposals/bulk", {
+              method: "POST",
+              body: JSON.stringify({ action: "dismiss", proposal_ids: items.map((x) => x.proposal_id) }),
+            });
+            _toast(`✖ Odrzucono propozycje: ${r.resolved ?? items.length}`);
+            if (window.AlfredWorkspace?.loadDomainAgentsPanel) await window.AlfredWorkspace.loadDomainAgentsPanel();
+          },
+        },
+        {
+          key: "agent_prop_delete",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Trwale usunąć ${items.length} zaznaczonych propozycji agentów?`,
+          run: async (items) => {
+            const r = await _apiJson("/api/agents/proposals/bulk", {
+              method: "POST",
+              body: JSON.stringify({ action: "delete", proposal_ids: items.map((x) => x.proposal_id) }),
+            });
+            _toast(`🗑️ Usunięto propozycji: ${r.resolved ?? items.length}`);
+            if (window.AlfredWorkspace?.loadDomainAgentsPanel) await window.AlfredWorkspace.loadDomainAgentsPanel();
+          },
+        },
+      ],
+    });
+
+    // 35–36. Domain Agents Event Bus & Runs History (unified search + 6 date presets)
+    enhanceList({
+      id: "agent-events-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj zdarzenia Event Bus (typ, źródło, zakres)…",
+    });
+    enhanceList({
+      id: "agent-runs-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj przebiegi agentów (agent, wyzwalacz, wynik)…",
+    });
+
     // 24–27. Audit Tables (read-only unified search + 6 date presets)
     enhanceList({
       id: "audit-vault-tbody",

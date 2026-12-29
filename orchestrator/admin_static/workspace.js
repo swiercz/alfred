@@ -813,6 +813,56 @@
   // 5b. ASYNCHRONOUS DOMAIN AGENTS, EVENT BUS & PROACTIVE GATEKEEPER
   // =========================================================================
 
+  ws.renderAgentProposalsList = function renderAgentProposalsList() {
+    const pBox = $("#agent-proposals-list");
+    if (!pBox) return;
+    const all = Array.isArray(ws._agentProposalsCache) ? ws._agentProposalsCache : [];
+    const agF = $("#agent-prop-filter-agent")?.value || "";
+    const kF = $("#agent-prop-filter-kind")?.value || "";
+    const scF = $("#agent-prop-filter-scope")?.value || "";
+    const filtered = all.filter((p) => {
+      if (agF && String(p.agent_name || "") !== agF) return false;
+      if (kF && String(p.kind || "") !== kF) return false;
+      if (scF === "HOUSEHOLD" && String(p.scope || "HOUSEHOLD") !== "HOUSEHOLD") return false;
+      if (scF === "PRIVATE" && !String(p.scope || "").startsWith("PRIVATE:")) return false;
+      return true;
+    });
+    if ($("#agent-proposals-count")) {
+      const isFilt = Boolean(agF || kF || scF);
+      $("#agent-proposals-count").textContent = isFilt
+        ? `${filtered.length} / ${all.length} oczekujących`
+        : `${all.length} oczekujących`;
+    }
+    if (!all.length) {
+      pBox.innerHTML = '<div class="muted-note">✅ Brak oczekujących propozycji agentów — wszystko obsłużone.</div>';
+      return;
+    }
+    if (!filtered.length) {
+      pBox.innerHTML = '<div class="muted-note">Brak propozycji spełniających wybrane filtry.</div>';
+      return;
+    }
+    pBox.innerHTML = filtered
+      .map(
+        (p) => `<div class="home-att-row" data-proposal-id="${p.proposal_id}" data-agent-name="${esc(p.agent_name)}" data-kind="${esc(p.kind)}" data-cal-date="${esc(p.created_at || "")}" style="align-items:flex-start;gap:10px">
+          <div style="flex:1;min-width:200px">
+            <div class="dbg-pills" style="margin-bottom:4px">
+              <span class="pill pill-purple">${esc(p.agent_name)}</span>
+              <span class="pill pill-blue">${esc(p.kind)}</span>
+              ${scopePillHtml(p.scope)}
+              ${p.created_at ? `<span class="pill pill-muted" style="font-size:10.5px">🕒 ${_fmtDateShort(p.created_at)}</span>` : ""}
+            </div>
+            <div><strong>${esc(p.title)}</strong></div>
+            ${p.detail ? `<div class="muted-note mt-4" style="font-size:11.8px">${esc(p.detail)}</div>` : ""}
+          </div>
+          <div class="btn-row" style="flex-shrink:0">
+            <button type="button" class="btn btn-primary btn-xs" data-proposal-resolve="${p.proposal_id}" data-proposal-act="accept">✓ Zatwierdź</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-proposal-resolve="${p.proposal_id}" data-proposal-act="dismiss">✖ Odrzuć</button>
+          </div>
+        </div>`
+      )
+      .join("");
+  };
+
   ws.loadDomainAgentsPanel = async function loadDomainAgentsPanel() {
     const grid = $("#domain-agents-grid");
     if (!grid) return;
@@ -927,30 +977,26 @@
           : conciergeRow;
       }
 
-      const pBox = $("#agent-proposals-list");
-      if (pBox) {
-        pBox.innerHTML = props.length
-          ? props
-              .map(
-                (p) => `<div class="home-att-row" style="align-items:flex-start;gap:10px">
-                  <div style="flex:1;min-width:200px">
-                    <div class="dbg-pills" style="margin-bottom:4px">
-                      <span class="pill pill-purple">${esc(p.agent_name)}</span>
-                      <span class="pill pill-blue">${esc(p.kind)}</span>
-                      ${scopePillHtml(p.scope)}
-                    </div>
-                    <div><strong>${esc(p.title)}</strong></div>
-                    ${p.detail ? `<div class="muted-note mt-4" style="font-size:11.8px">${esc(p.detail)}</div>` : ""}
-                  </div>
-                  <div class="btn-row" style="flex-shrink:0">
-                    <button type="button" class="btn btn-primary btn-xs" data-proposal-resolve="${p.proposal_id}" data-proposal-act="accept">✓ Zatwierdź</button>
-                    <button type="button" class="btn btn-secondary btn-xs" data-proposal-resolve="${p.proposal_id}" data-proposal-act="dismiss">✖ Odrzuć</button>
-                  </div>
-                </div>`
-              )
-              .join("")
-          : '<div class="muted-note">✅ Brak oczekujących propozycji agentów — wszystko obsłużone.</div>';
+      ws._agentProposalsCache = props;
+      const agSel = $("#agent-prop-filter-agent");
+      if (agSel) {
+        const prevAg = agSel.value || "";
+        const agNames = Array.from(new Set(props.map((p) => String(p.agent_name || "")).filter(Boolean))).sort();
+        agSel.innerHTML =
+          '<option value="">🤖 Wszyscy agenci</option>' +
+          agNames.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+        if (prevAg && agNames.includes(prevAg)) agSel.value = prevAg;
       }
+      const kindSel = $("#agent-prop-filter-kind");
+      if (kindSel) {
+        const prevK = kindSel.value || "";
+        const kinds = Array.from(new Set(props.map((p) => String(p.kind || "")).filter(Boolean))).sort();
+        kindSel.innerHTML =
+          '<option value="">🏷️ Wszystkie typy</option>' +
+          kinds.map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join("");
+        if (prevK && kinds.includes(prevK)) kindSel.value = prevK;
+      }
+      ws.renderAgentProposalsList();
 
       const evBody = $("#agent-events-tbody");
       if (evBody) {
@@ -2730,6 +2776,9 @@
         showToast(err.message, true);
         btn.disabled = false;
       }
+    });
+    ["#agent-prop-filter-agent", "#agent-prop-filter-kind", "#agent-prop-filter-scope"].forEach((sel) => {
+      $(sel)?.addEventListener("change", () => ws.renderAgentProposalsList());
     });
     $("#btn-admin-jobs-refresh")?.addEventListener("click", () => _pollAdminJobsLiveOnce({ forceSlots: true }));
     $("#btn-admin-jobs-live-toggle")?.addEventListener("click", () => {

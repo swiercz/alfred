@@ -7189,6 +7189,19 @@ class AdminExtensions:
             include_vaults=bool(self.ctx.debug_mode),
         )
 
+    def bulk_resolve_agent_proposals(self, body: dict[str, Any]) -> dict[str, Any]:
+        coord = self._domain_agents_coordinator()
+        raw_ids = body.get("proposal_ids") if isinstance(body.get("proposal_ids"), list) else []
+        ids = [int(x) for x in raw_ids if str(x).strip().isdigit()]
+        if not ids:
+            raise ValueError("Zaznacz co najmniej jedną propozycję agenta")
+        return coord.gatekeeper.bulk_resolve_proposals(
+            ids,
+            action=str(body.get("action") or "accept"),
+            resolved_by="admin",
+            include_vaults=bool(self.ctx.debug_mode),
+        )
+
     def get_pantry_overview(self) -> dict[str, Any]:
         from .domain_agents import evaluate_vacation_shopping_policy  # noqa: PLC0415
         from .pantry_agent import PantryForecaster  # noqa: PLC0415
@@ -7199,7 +7212,7 @@ class AdminExtensions:
         forecaster = PantryForecaster(self.ctx.pg)
         prods = forecaster.list_products(include_vaults=bool(self.ctx.debug_mode), only_tracked=False, limit=160)
         proposals = [
-            p for p in coord.gatekeeper.list_proposals(status="pending", include_vaults=bool(self.ctx.debug_mode), limit=30)
+            p for p in coord.gatekeeper.list_proposals(status="pending", include_vaults=bool(self.ctx.debug_mode), limit=100)
             if p.get("kind") == "shopping_suggestion"
         ]
         # Recent aliases sample for transparency

@@ -13397,6 +13397,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.update_domain_agent_config(body))
                 elif path == "/api/agents/proposals/resolve":
                     self._send_json(ctx.ext.resolve_agent_proposal(body))
+                elif path == "/api/agents/proposals/bulk":
+                    self._send_json(ctx.ext.bulk_resolve_agent_proposals(body))
                 elif path == "/api/pantry/recompute":
                     self._send_json(ctx.ext.recompute_pantry_and_calendar())
                 elif path == "/api/pantry/product/save":

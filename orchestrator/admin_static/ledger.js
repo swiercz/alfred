@@ -3202,16 +3202,24 @@
           ? `<div class="subcard">
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
                 <div class="dbg-sec-title" style="margin:0">🤖 Sugestie zakupów do zatwierdzenia (${props.length})</div>
-                <div class="btn-row" style="gap:6px">
-                  <button type="button" class="btn btn-primary btn-xs" data-pan-prop-bulk="accept">🛒 Zatwierdź wszystkie (${props.length})</button>
-                  <button type="button" class="btn btn-secondary btn-xs" data-pan-prop-bulk="dismiss">✖ Pomiń wszystkie</button>
+                <div class="btn-row" style="gap:6px;flex-wrap:wrap;align-items:center">
+                  <input type="text" class="input-sm pantry-prop-filter-q" placeholder="🔎 Filtruj sugestie…" style="width:170px" />
+                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;cursor:pointer;margin:0"><input type="checkbox" class="pantry-prop-selall" /> Zaznacz widoczne</label>
+                  <button type="button" class="btn btn-primary btn-xs" data-pan-prop-bulk="accept">🛒 Zatwierdź zazn./wszystkie</button>
+                  <button type="button" class="btn btn-secondary btn-xs" data-pan-prop-bulk="dismiss">✖ Pomiń zazn./wszystkie</button>
                 </div>
               </div>
-              <div class="kv-list mt-8">` +
+              <div class="kv-list mt-8 pantry-prop-items">` +
             props
               .map(
-                (pr) => `<div class="home-att-row">
-                  <div><strong>${esc(pr.title)}</strong><div class="muted-note" style="font-size:11.5px">${esc(pr.detail || "")}</div></div>
+                (pr) => `<div class="home-att-row uni-card-item" data-pan-prop-hay="${esc(`${pr.title || ""} ${pr.detail || ""}`.toLowerCase())}">
+                  <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;flex:1;min-width:0">
+                    <input type="checkbox" class="pantry-prop-chk" value="${pr.proposal_id}" style="margin-top:3px;width:15px;height:15px;flex-shrink:0" title="Zaznacz sugestię (Shift+klik zaznacza zakres)" />
+                    <div style="min-width:0">
+                      <strong>${esc(pr.title)}</strong>
+                      <div class="muted-note" style="font-size:11.5px">${esc(pr.detail || "")}</div>
+                    </div>
+                  </label>
                   <div class="btn-row">
                     <button type="button" class="btn btn-primary btn-xs" data-pan-prop-id="${pr.proposal_id}" data-pan-prop-act="accept">🛒 Dodaj na listę</button>
                     <button type="button" class="btn btn-secondary btn-xs" data-pan-prop-id="${pr.proposal_id}" data-pan-prop-act="dismiss">✖ Pomiń</button>
@@ -3221,6 +3229,9 @@
               .join("") +
             "</div></div>"
           : "";
+        if (props.length && window.AlfredListKit?.wireShiftSelect) {
+          window.AlfredListKit.wireShiftSelect(pBox, ".pantry-prop-chk");
+        }
       }
 
       // Populate alias target select + recent alias pills
@@ -3269,21 +3280,44 @@
     const _debouncedRenderPantry = typeof _debounce === "function" ? _debounce(_renderPantryTable, 160) : _renderPantryTable;
     $("#pantry-filter-q")?.addEventListener("input", _debouncedRenderPantry);
 
+    $("#pantry-proposals-box")?.addEventListener("input", (e) => {
+      const inp = e.target.closest(".pantry-prop-filter-q");
+      if (!inp) return;
+      const q = (inp.value || "").trim().toLowerCase();
+      $("#pantry-proposals-box")
+        ?.querySelectorAll(".pantry-prop-items > .home-att-row")
+        .forEach((row) => {
+          row.classList.toggle("uni-row-hidden", Boolean(q && !String(row.dataset.panPropHay || "").includes(q)));
+        });
+    });
+    $("#pantry-proposals-box")?.addEventListener("change", (e) => {
+      const selAll = e.target.closest(".pantry-prop-selall");
+      if (!selAll) return;
+      $("#pantry-proposals-box")
+        ?.querySelectorAll(".pantry-prop-chk")
+        .forEach((c) => {
+          if (!c.closest(".home-att-row")?.classList.contains("uni-row-hidden")) {
+            c.checked = selAll.checked;
+          }
+        });
+    });
     $("#pantry-proposals-box")?.addEventListener("click", async (e) => {
       const bulkBtn = e.target.closest("[data-pan-prop-bulk]");
       if (bulkBtn && pantryOverviewCache) {
         const act = bulkBtn.dataset.panPropBulk;
-        const props = pantryOverviewCache.proposals || [];
-        if (!props.length) return;
+        const checkedIds = Array.from($("#pantry-proposals-box")?.querySelectorAll(".pantry-prop-chk:checked") || []).map((c) => Number(c.value));
+        const visIds = Array.from($("#pantry-proposals-box")?.querySelectorAll(".pantry-prop-chk") || [])
+          .filter((c) => !c.closest(".home-att-row")?.classList.contains("uni-row-hidden"))
+          .map((c) => Number(c.value));
+        const targetIds = checkedIds.length ? checkedIds : visIds;
+        if (!targetIds.length) return;
         bulkBtn.disabled = true;
         try {
-          for (const pr of props) {
-            await apiJson("/api/agents/proposals/resolve", {
-              method: "POST",
-              body: JSON.stringify({ proposal_id: Number(pr.proposal_id), action: act }),
-            });
-          }
-          showToast(act === "accept" ? `🛒 Zatwierdzono wszystkie sugestie (${props.length})` : `✖ Pominięto wszystkie sugestie (${props.length})`);
+          const r = await apiJson("/api/agents/proposals/bulk", {
+            method: "POST",
+            body: JSON.stringify({ proposal_ids: targetIds, action: act }),
+          });
+          showToast(act === "accept" ? `🛒 Zatwierdzono sugestie (${r.resolved ?? targetIds.length})` : `✖ Pominięto sugestie (${r.resolved ?? targetIds.length})`);
           await loadPantryPanel();
         } catch (err) {
           showToast(err.message, true);
