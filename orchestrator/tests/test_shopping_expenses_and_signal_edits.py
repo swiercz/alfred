@@ -1865,8 +1865,10 @@ class TestExpensesOverviewFlexiblePeriodAndDecoupling(unittest.TestCase):
         ledger_js = (repo / "orchestrator" / "admin_static" / "ledger.js").read_text(encoding="utf-8")
         for tok in ("recurring-backfill-modal", "rec-bf-from", "rec-bf-to", "er-mode-myorlen", "er-myorlen-linked-rec", "er-myorlen-mfa-box"):
             self.assertIn(tok, html)
-        for tok in ("openBackfillModal", "applyRecBackfillPreset", "submitMyOrlenLogin", "/api/expenses/recurring/backfill", "/api/expenses/ereceipts/myorlen/login"):
+        for tok in ("openBackfillModal", "applyRecBackfillPreset", "submitMyOrlenLogin", "/api/expenses/recurring/backfill", "/api/expenses/ereceipts/myorlen/login", "ERECEIPT_PROVIDER_MODES", "opt.disabled = !ok"):
             self.assertIn(tok, ledger_js)
+        # Guard against DOMStringMap SyntaxError: dataset keys MUST NEVER embed raw hyphenated idPrefix
+        self.assertNotIn("dataset[`psBound_${cfg.idPrefix}`]", ledger_js)
 
 
 if __name__ == "__main__":

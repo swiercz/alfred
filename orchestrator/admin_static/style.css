@@ -5507,3 +5507,7 @@ tr.sent-row-active {
     font-size: 13.5px;
   }
 }
+select option:disabled {
+  color: #64748b;
+  opacity: 0.55;
+}

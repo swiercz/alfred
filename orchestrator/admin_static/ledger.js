@@ -861,25 +861,26 @@
     }
 
     function bindExternalListeners() {
+      const boundKey = `psBound_${String(cfg.idPrefix || "x").replace(/[^a-zA-Z0-9_]/g, "_")}`;
       const btn = getBtn();
       if (btn && !btn.dataset.psBound) {
         btn.dataset.psBound = "1";
         btn.addEventListener("click", () => setEnabled(!st.enabled));
       }
       const amtEl = getAmtEl();
-      if (amtEl && !amtEl.dataset[`psBound_${cfg.idPrefix}`]) {
-        amtEl.dataset[`psBound_${cfg.idPrefix}`] = "1";
+      if (amtEl && !amtEl.dataset[boundKey]) {
+        amtEl.dataset[boundKey] = "1";
         amtEl.addEventListener("input", () => { if (st.enabled) refreshView(); });
         amtEl.addEventListener("change", () => { if (st.enabled) refreshView(); });
       }
       const curEl = getCurEl();
-      if (curEl && !curEl.dataset[`psBound_${cfg.idPrefix}`]) {
-        curEl.dataset[`psBound_${cfg.idPrefix}`] = "1";
+      if (curEl && !curEl.dataset[boundKey]) {
+        curEl.dataset[boundKey] = "1";
         curEl.addEventListener("change", () => { if (st.enabled) refreshView(); });
       }
       const varEl = getVarEl();
-      if (varEl && !varEl.dataset[`psBound_${cfg.idPrefix}`]) {
-        varEl.dataset[`psBound_${cfg.idPrefix}`] = "1";
+      if (varEl && !varEl.dataset[boundKey]) {
+        varEl.dataset[boundKey] = "1";
         varEl.addEventListener("change", () => { if (st.enabled) refreshView(); });
       }
     }
@@ -3761,7 +3762,11 @@
   // =========================================================================
 
   document.addEventListener("DOMContentLoaded", () => {
-    initAllPayerSplitControllers();
+    try {
+      initAllPayerSplitControllers();
+    } catch (err) {
+      console.error("initAllPayerSplitControllers failed:", err);
+    }
     // Shopping form submit
     $("#shop-add-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -4911,134 +4916,24 @@
     });
 
     // E-Paragony UI form bindings
-    $("#er-auth-mode")?.addEventListener("change", syncEReceiptModeVisibility);
+    $("#er-auth-mode")?.addEventListener("change", () => syncEReceiptModeVisibility());
     $("#er-provider")?.addEventListener("change", () => {
       const prov = $("#er-provider")?.value || "lidl";
-      const modeSel = $("#er-auth-mode");
-      if (modeSel && !$("#er-acc-id")?.value) {
-        if ((prov === "rossmann" || prov === "myorlen") && modeSel.value === "oauth_token") {
-          modeSel.value = "credentials";
-        } else if (prov !== "rossmann" && prov !== "myorlen" && modeSel.value === "credentials") {
-          modeSel.value = "oauth_token";
-        }
+      const isNew = !$("#er-acc-id")?.value;
+      if (isNew) {
         if (prov === "myorlen") {
           if ($("#er-beneficiary")) $("#er-beneficiary").value = "dom";
           if ($("#er-interval")) $("#er-interval").value = "360";
+          if ($("#er-auto-shop")) $("#er-auto-shop").checked = false;
+        } else {
+          if ($("#er-beneficiary") && $("#er-beneficiary").value === "dom") $("#er-beneficiary").value = "wspolne";
+          if ($("#er-interval") && $("#er-interval").value === "360") $("#er-interval").value = "60";
         }
       }
-      syncEReceiptModeVisibility();
+      syncEReceiptModeVisibility({ forceDefaultMode: isNew });
     });
     $("#btn-ereceipts-refresh")?.addEventListener("click", () => loadEReceiptsPanel());
     $("#btn-er-form-reset")?.addEventListener("click", () => resetEReceiptForm());
-
-    // E-Paragony per-account filters, selection presets, Shift+Click & bulk actions
-    function getFilteredEReceiptAccounts() {
-      const q = ($("#er-filter-q")?.value || "").trim().toLowerCase();
-      const prov = $("#er-filter-provider")?.value || "";
-      const st = $("#er-filter-status")?.value || "";
-      return (eReceiptAccountsCache || []).filter((a) => {
-        if (prov && !_mfMatch(a.provider || "", prov)) return false;
-        if (st && !_mfMatch(a, st, { test: (acc, tok) => (tok === "disabled" ? acc.enabled === false : acc.status === tok) })) return false;
-        if (q) {
-          const cm = a.credentials_meta || {};
-          const hay = `${a.label || ""} ${a.provider || ""} ${a.owner_id || ""} ${payerLbl(a.owner_id)} ${a.auth_mode || ""} ${cm.imap_user || ""} ${cm.username || ""} ${a.status || ""}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-    }
-
-    function renderFilteredEReceiptAccounts() {
-      const listBox = $("#ereceipts-accounts-list");
-      if (!listBox) return;
-      const all = eReceiptAccountsCache || [];
-      const filtered = getFilteredEReceiptAccounts();
-      const cntEl = $("#er-filter-count");
-      if (cntEl) {
-        const isFilt = Boolean(($("#er-filter-q")?.value || "").trim() || $("#er-filter-provider")?.value || $("#er-filter-status")?.value);
-        cntEl.textContent = isFilt ? `${filtered.length} / ${all.length} kont` : `${all.length} kont`;
-        cntEl.className = `pill ${isFilt ? (filtered.length ? "pill-blue" : "pill-warn") : "pill-muted"}`;
-      }
-      if (!all.length) {
-        listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak podłączonych kont e-paragonów. Dodaj konto <strong>Lidl Plus</strong>, <strong>Moja Biedronka</strong> lub <strong>Rossmann PL</strong> w formularzu poniżej albo zaimportuj pliki JSON/HTML.</div>';
-        syncEReceiptSelectionUi();
-        return;
-      }
-      if (!filtered.length) {
-        listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak kont pasujących do aktywnych filtrów.</div>';
-        syncEReceiptSelectionUi();
-        return;
-      }
-      const modeLbl = {
-        oauth_token: "🔐 OAuth2 / Token",
-        credentials: "🔑 Sesja logowania",
-        session_token: "🪙 Token sesyjny",
-        imap_email: "📧 IMAP E-mail",
-      };
-      listBox.innerHTML = filtered
-        .map((a) => {
-          const aid = Number(a.account_id);
-          const isChecked = eReceiptSelectedIds.has(aid);
-          const ico = a.provider === "lidl" ? "🟡" : (a.provider === "rossmann" ? "💄" : (a.provider === "myorlen" ? "🔥" : "🐞"));
-          const stCls = a.status === "connected" ? "pill-ok" : (a.status === "needs_reauth" ? "pill-warn" : (a.status === "error" ? "pill-err" : "pill-muted"));
-          const stTxt = a.status === "connected" ? "🟢 Połączono" : (a.status === "needs_reauth" ? "🟡 Wymaga odnowienia" : (a.status === "error" ? "🔴 Błąd" : "⏳ Oczekuje"));
-          const cm = a.credentials_meta || {};
-          const authDetail = a.auth_mode === "imap_email"
-            ? `${cm.imap_user || "?"} @ ${cm.imap_host || "?"} (${cm.imap_folder || "INBOX"})`
-            : (a.provider === "myorlen"
-                ? (cm.has_access_token || cm.has_automatic_login_token || cm.has_cookies
-                    ? `sesja eBOK${cm.auth_method ? ` (${cm.auth_method})` : ""}${cm.username ? ` • ${cm.username}` : ""}`
-                    : "brak sesji")
-                : (cm.has_refresh_token
-                    ? "refresh_token zapisany"
-                    : (cm.has_access_token
-                        ? (cm.username ? `JWT zapisany (${cm.username})` : "access_token zapisany")
-                        : "brak tokenu")));
-          const linkedBillPill = a.provider === "myorlen"
-            ? `<span class="pill pill-warn" title="Powiązanie faktur za gaz z Opłatami zmiennymi">🔗 ${cm.linked_recurring_id ? `Opłata #${cm.linked_recurring_id}` : "Auto-link: Gaz"}</span>`
-            : "";
-          return `<div class="subcard er-acc-card uni-card-item" style="display:flex;flex-direction:column;gap:6px;${isChecked ? "border-color:rgba(56,189,248,0.65)" : ""}">
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
-              <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;flex:1;min-width:0">
-                <input type="checkbox" class="er-acc-chk" value="${aid}" ${isChecked ? "checked" : ""} style="margin-top:3px;width:16px;height:16px;flex-shrink:0" title="Zaznacz konto do akcji masowej / backfillu (Shift+klik zaznacza zakres)" />
-                <div style="min-width:0">
-                  <strong>${ico} ${esc(a.label)}</strong>
-                  <div class="muted-note mt-4" style="font-size:11.5px">${esc(modeLbl[a.auth_mode] || a.auth_mode)} • ${esc(authDetail)}</div>
-                </div>
-              </label>
-              <span class="pill ${stCls}">${stTxt}</span>
-            </div>
-            <div class="dbg-pills">
-              <span class="pill pill-blue">👤 ${esc(payerLbl(a.owner_id))}</span>
-              <span class="pill pill-purple">→ ${esc(benLbl(a.default_beneficiary))}</span>
-              ${scopePillHtml(a.default_scope)}
-              <span class="pill pill-muted">⏱ co ${a.auto_sync_interval_minutes || 60} min${a.enabled ? "" : " (WYŁ.)"}</span>
-              <span class="pill pill-muted">🧾 ${a.receipts_synced_count || 0} pobranych</span>
-              ${linkedBillPill}
-            </div>
-            ${a.last_sync_at ? `<div class="muted-note" style="font-size:11px">Ostatni sync: ${esc(fmtTime(a.last_sync_at))}</div>` : ""}
-            ${a.last_error ? `<div class="alert alert-warn" style="padding:5px 8px;font-size:11.5px;margin:0">⚠️ ${esc(a.last_error)}</div>` : ""}
-            <div class="btn-row mt-4">
-              <button type="button" class="btn btn-primary btn-xs" data-er-sync="${aid}">🔄 Synchronizuj</button>
-              <button type="button" class="btn btn-secondary btn-xs" data-er-edit="${aid}">✏️ Edytuj / Odnów</button>
-              <button type="button" class="btn btn-danger btn-xs" data-er-del="${aid}">🗑️ Usuń</button>
-            </div>
-          </div>`;
-        })
-        .join("");
-      syncEReceiptSelectionUi();
-      if (window.AlfredListKit?.wireShiftSelect) {
-        window.AlfredListKit.wireShiftSelect(listBox, ".er-acc-chk", () => {
-          listBox.querySelectorAll(".er-acc-chk").forEach((c) => {
-            const aid = Number(c.value);
-            if (c.checked) eReceiptSelectedIds.add(aid);
-            else eReceiptSelectedIds.delete(aid);
-          });
-          syncEReceiptSelectionUi();
-        });
-      }
-    }
-    window._renderFilteredEReceiptAccounts = renderFilteredEReceiptAccounts;
 
     if (window.AlfredListKit?.wireExplicitSearchBar) {
       window.AlfredListKit.wireExplicitSearchBar({
@@ -5479,12 +5374,127 @@
   });
 
   // =========================================================================
-  // 3. E-PARAGONY PANEL (LIDL PLUS / MOJA BIEDRONKA)
+  // 3. E-PARAGONY PANEL (LIDL PLUS / MOJA BIEDRONKA / ROSSMANN / myORLEN)
   // =========================================================================
 
   let eReceiptAccountsCache = [];
   let eReceiptSelectedIds = new Set();
   let eReceiptSelectionInitialized = false;
+
+  const ERECEIPT_PROVIDER_MODES = {
+    lidl: { defaultMode: "oauth_token", allowed: ["oauth_token", "imap_email", "session_token"] },
+    biedronka: { defaultMode: "oauth_token", allowed: ["oauth_token", "imap_email", "session_token"] },
+    rossmann: { defaultMode: "credentials", allowed: ["credentials", "session_token", "imap_email"] },
+    myorlen: { defaultMode: "credentials", allowed: ["credentials", "session_token", "imap_email"] },
+  };
+
+  function getFilteredEReceiptAccounts() {
+    const q = ($("#er-filter-q")?.value || "").trim().toLowerCase();
+    const prov = $("#er-filter-provider")?.value || "";
+    const st = $("#er-filter-status")?.value || "";
+    return (eReceiptAccountsCache || []).filter((a) => {
+      if (prov && !_mfMatch(a.provider || "", prov)) return false;
+      if (st && !_mfMatch(a, st, { test: (acc, tok) => (tok === "disabled" ? acc.enabled === false : acc.status === tok) })) return false;
+      if (q) {
+        const cm = a.credentials_meta || {};
+        const hay = `${a.label || ""} ${a.provider || ""} ${a.owner_id || ""} ${payerLbl(a.owner_id)} ${a.auth_mode || ""} ${cm.imap_user || ""} ${cm.username || ""} ${a.status || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderFilteredEReceiptAccounts() {
+    const listBox = $("#ereceipts-accounts-list");
+    if (!listBox) return;
+    const all = eReceiptAccountsCache || [];
+    const filtered = getFilteredEReceiptAccounts();
+    const cntEl = $("#er-filter-count");
+    if (cntEl) {
+      const isFilt = Boolean(($("#er-filter-q")?.value || "").trim() || $("#er-filter-provider")?.value || $("#er-filter-status")?.value);
+      cntEl.textContent = isFilt ? `${filtered.length} / ${all.length} kont` : `${all.length} kont`;
+      cntEl.className = `pill ${isFilt ? (filtered.length ? "pill-blue" : "pill-warn") : "pill-muted"}`;
+    }
+    if (!all.length) {
+      listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak podłączonych kont e-paragonów. Dodaj konto <strong>Lidl Plus</strong>, <strong>Moja Biedronka</strong>, <strong>Rossmann PL</strong> lub <strong>eBOK myORLEN</strong> w formularzu poniżej albo zaimportuj pliki JSON/HTML.</div>';
+      syncEReceiptSelectionUi();
+      return;
+    }
+    if (!filtered.length) {
+      listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak kont pasujących do aktywnych filtrów.</div>';
+      syncEReceiptSelectionUi();
+      return;
+    }
+    const modeLbl = {
+      oauth_token: "🔐 OAuth2 / Token",
+      credentials: "🔑 Sesja logowania",
+      session_token: "🪙 Token sesyjny",
+      imap_email: "📧 IMAP E-mail",
+    };
+    listBox.innerHTML = filtered
+      .map((a) => {
+        const aid = Number(a.account_id);
+        const isChecked = eReceiptSelectedIds.has(aid);
+        const ico = a.provider === "lidl" ? "🟡" : (a.provider === "rossmann" ? "💄" : (a.provider === "myorlen" ? "🔥" : "🐞"));
+        const stCls = a.status === "connected" ? "pill-ok" : (a.status === "needs_reauth" ? "pill-warn" : (a.status === "error" ? "pill-err" : "pill-muted"));
+        const stTxt = a.status === "connected" ? "🟢 Połączono" : (a.status === "needs_reauth" ? "🟡 Wymaga odnowienia" : (a.status === "error" ? "🔴 Błąd" : "⏳ Oczekuje"));
+        const cm = a.credentials_meta || {};
+        const authDetail = a.auth_mode === "imap_email"
+          ? `${cm.imap_user || "?"} @ ${cm.imap_host || "?"} (${cm.imap_folder || "INBOX"})`
+          : (a.provider === "myorlen"
+              ? (cm.has_access_token || cm.has_automatic_login_token || cm.has_cookies
+                  ? `sesja eBOK${cm.auth_method ? ` (${cm.auth_method})` : ""}${cm.username ? ` • ${cm.username}` : ""}`
+                  : "brak sesji")
+              : (cm.has_refresh_token
+                  ? "refresh_token zapisany"
+                  : (cm.has_access_token
+                      ? (cm.username ? `JWT zapisany (${cm.username})` : "access_token zapisany")
+                      : "brak tokenu")));
+        const linkedBillPill = a.provider === "myorlen"
+          ? `<span class="pill pill-warn" title="Powiązanie faktur za gaz z Opłatami zmiennymi">🔗 ${cm.linked_recurring_id ? `Opłata #${cm.linked_recurring_id}` : "Auto-link: Gaz"}</span>`
+          : "";
+        return `<div class="subcard er-acc-card uni-card-item" style="display:flex;flex-direction:column;gap:6px;${isChecked ? "border-color:rgba(56,189,248,0.65)" : ""}">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
+            <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;flex:1;min-width:0">
+              <input type="checkbox" class="er-acc-chk" value="${aid}" ${isChecked ? "checked" : ""} style="margin-top:3px;width:16px;height:16px;flex-shrink:0" title="Zaznacz konto do akcji masowej / backfillu (Shift+klik zaznacza zakres)" />
+              <div style="min-width:0">
+                <strong>${ico} ${esc(a.label)}</strong>
+                <div class="muted-note mt-4" style="font-size:11.5px">${esc(modeLbl[a.auth_mode] || a.auth_mode)} • ${esc(authDetail)}</div>
+              </div>
+            </label>
+            <span class="pill ${stCls}">${stTxt}</span>
+          </div>
+          <div class="dbg-pills">
+            <span class="pill pill-blue">👤 ${esc(payerLbl(a.owner_id))}</span>
+            <span class="pill pill-purple">→ ${esc(benLbl(a.default_beneficiary))}</span>
+            ${scopePillHtml(a.default_scope)}
+            <span class="pill pill-muted">⏱ co ${a.auto_sync_interval_minutes || 60} min${a.enabled ? "" : " (WYŁ.)"}</span>
+            <span class="pill pill-muted">🧾 ${a.receipts_synced_count || 0} pobranych</span>
+            ${linkedBillPill}
+          </div>
+          ${a.last_sync_at ? `<div class="muted-note" style="font-size:11px">Ostatni sync: ${esc(fmtTime(a.last_sync_at))}</div>` : ""}
+          ${a.last_error ? `<div class="alert alert-warn" style="padding:5px 8px;font-size:11.5px;margin:0">⚠️ ${esc(a.last_error)}</div>` : ""}
+          <div class="btn-row mt-4">
+            <button type="button" class="btn btn-primary btn-xs" data-er-sync="${aid}">🔄 Synchronizuj</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-er-edit="${aid}">✏️ Edytuj / Odnów</button>
+            <button type="button" class="btn btn-danger btn-xs" data-er-del="${aid}">🗑️ Usuń</button>
+          </div>
+        </div>`;
+      })
+      .join("");
+    syncEReceiptSelectionUi();
+    if (window.AlfredListKit?.wireShiftSelect) {
+      window.AlfredListKit.wireShiftSelect(listBox, ".er-acc-chk", () => {
+        listBox.querySelectorAll(".er-acc-chk").forEach((c) => {
+          const aid = Number(c.value);
+          if (c.checked) eReceiptSelectedIds.add(aid);
+          else eReceiptSelectedIds.delete(aid);
+        });
+        syncEReceiptSelectionUi();
+      });
+    }
+  }
+  window._renderFilteredEReceiptAccounts = renderFilteredEReceiptAccounts;
 
   function syncEReceiptSelectionUi() {
     const total = (eReceiptAccountsCache || []).length;
@@ -5516,24 +5526,48 @@
     });
   }
 
-  function syncEReceiptModeVisibility() {
-    const mode = $("#er-auth-mode")?.value || "oauth_token";
+  function syncEReceiptModeVisibility({ forceDefaultMode = false } = {}) {
     const prov = $("#er-provider")?.value || "lidl";
+    const modeSel = $("#er-auth-mode");
+    const cfg = ERECEIPT_PROVIDER_MODES[prov] || ERECEIPT_PROVIDER_MODES.lidl;
+    if (modeSel) {
+      Array.from(modeSel.options || []).forEach((opt) => {
+        if (!opt.dataset.baseLabel) opt.dataset.baseLabel = opt.textContent || "";
+        const ok = cfg.allowed.includes(opt.value);
+        opt.disabled = !ok;
+        opt.textContent = ok ? opt.dataset.baseLabel : `${opt.dataset.baseLabel} — niedostępne dla tej sieci`;
+      });
+      if (forceDefaultMode || !cfg.allowed.includes(modeSel.value)) {
+        modeSel.value = cfg.defaultMode;
+      }
+    }
+    const mode = modeSel?.value || cfg.defaultMode;
     $("#er-mode-oauth")?.classList.toggle("hidden", mode !== "oauth_token");
-    $("#er-mode-rossmann")?.classList.toggle("hidden", !(mode === "credentials" && prov !== "myorlen"));
+    $("#er-mode-rossmann")?.classList.toggle("hidden", !(mode === "credentials" && prov === "rossmann"));
     $("#er-mode-myorlen")?.classList.toggle("hidden", !(mode === "credentials" && prov === "myorlen"));
     $("#er-mode-session")?.classList.toggle("hidden", mode !== "session_token");
     $("#er-mode-imap")?.classList.toggle("hidden", mode !== "imap_email");
+
+    // Hide shopping-list auto-checkoff toggle for gas utility bills
+    const autoShopLbl = $("#er-auto-shop")?.closest("label");
+    if (autoShopLbl) autoShopLbl.classList.toggle("hidden", prov === "myorlen");
+
     const help = $("#er-oauth-help");
     if (help) {
       if (prov === "lidl") {
         help.innerHTML = "Wygeneruj link logowania <strong>Lidl Plus</strong>, zaloguj się w swojej przeglądarce (przejdź ew. SMS) i wklej końcowy adres <code>com.lidlplus.app://callback?code=…</code> albo gotowy <code>refresh_token</code> (np. z <code>lidl-plus auth</code>).";
-      } else if (prov === "rossmann") {
-        help.innerHTML = "Dla <strong>Rossmann PL</strong> wybierz tryb <strong>🔑 Logowanie e-mail + hasło → sesja</strong> powyżej (nie wymaga PKCE) albo wklej sam token Bearer w trybie <em>Token sesyjny</em>.";
-      } else if (prov === "myorlen") {
-        help.innerHTML = "Dla <strong>eBOK myORLEN (Gaz)</strong> wybierz tryb <strong>🔑 Logowanie e-mail + hasło → sesja</strong> powyżej (obsługuje klasyczne eBOK oraz OrlenID + SMS) albo wklej <code>AuthToken</code> w trybie <em>Token sesyjny</em>.";
       } else {
         help.innerHTML = "Wygeneruj link logowania <strong>Moja Biedronka (API v8)</strong>, otwórz go w przeglądarce, wpisz numer telefonu i rozwiąż captchę. <strong>Przed wpisaniem kodu SMS</strong> otwórz Narzędzia deweloperskie (<code>F12</code> → Konsola lub Sieć). Po kodzie SMS skopiuj adres <code>app://cma20.biedronka.pl?code=…</code> (lub cały komunikat <code>Failed to launch…</code> / nagłówek <code>Location:</code>) i wklej poniżej w ciągu ~60 s. Alternatywnie użyj trybu <strong>IMAP</strong> lub importu plików JSON.";
+      }
+    }
+    const sessNote = $("#er-mode-session .muted-note");
+    if (sessNote) {
+      if (prov === "rossmann") {
+        sessNote.innerHTML = "Wklej token Bearer JWT pobrany z przeglądarki na <code>rossmann.pl</code> (klucz <code>access_token</code>) — alternatywa dla logowania e-mail + hasło.";
+      } else if (prov === "myorlen") {
+        sessNote.innerHTML = "Wklej aktywny nagłówek <code>AuthToken</code> z sesji <code>ebok.myorlen.pl</code> (DevTools → Sieć) — alternatywa dla logowania hasłem / OrlenID.";
+      } else {
+        sessNote.innerHTML = "Przydatne zwłaszcza dla <strong>Moja Biedronka</strong> i <strong>Lidl Plus</strong>, gdy token sesyjny pobierasz z aplikacji / przeglądarki lub chcesz wskazać aktualny adres API e-paragonów.";
       }
     }
     const lblInp = $("#er-label");
@@ -5634,11 +5668,8 @@
           if (a.enabled !== false) eReceiptSelectedIds.add(Number(a.account_id));
         }
       }
-      if (typeof window._renderFilteredEReceiptAccounts === "function") {
-        window._renderFilteredEReceiptAccounts();
-      } else {
-        syncEReceiptSelectionUi();
-      }
+      renderFilteredEReceiptAccounts();
+      syncEReceiptModeVisibility();
     } catch (err) {
       listBox.innerHTML = `<div class="alert alert-err" style="grid-column:1/-1">Błąd ładowania kont e-paragonów: ${esc(err.message)}</div>`;
     }
