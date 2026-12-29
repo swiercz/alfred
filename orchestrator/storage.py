@@ -2832,10 +2832,10 @@ class PostgresStore:
                     END LOOP;
                 END $$;
 
-                -- E-Receipts Provider Accounts (Lidl Plus / Moja Biedronka / Rossmann PL)
+                -- E-Receipts Provider Accounts (Lidl Plus / Moja Biedronka / Rossmann PL / eBOK myORLEN)
                 CREATE TABLE IF NOT EXISTS receipt_provider_accounts (
                     account_id SERIAL PRIMARY KEY,
-                    provider TEXT NOT NULL CHECK (provider IN ('lidl', 'biedronka', 'rossmann')),
+                    provider TEXT NOT NULL CHECK (provider IN ('lidl', 'biedronka', 'rossmann', 'myorlen')),
                     label TEXT NOT NULL,
                     owner_id TEXT NOT NULL DEFAULT 'przemek' CHECK (owner_id <> ''),
                     default_scope TEXT NOT NULL DEFAULT 'HOUSEHOLD' CHECK (default_scope = 'HOUSEHOLD' OR default_scope ~ '^PRIVATE:[a-z0-9_]+$'),
@@ -2854,7 +2854,7 @@ class PostgresStore:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
-                -- Live migration: widen provider & auth_mode CHECK constraints to include Rossmann PL
+                -- Live migration: widen provider & auth_mode CHECK constraints to include Rossmann PL & eBOK myORLEN
                 DO $$
                 DECLARE
                     rec RECORD;
@@ -2865,11 +2865,11 @@ class PostgresStore:
                         WHERE conrelid = 'receipt_provider_accounts'::regclass
                           AND contype = 'c'
                     LOOP
-                        IF rec.def ILIKE '%provider%' AND rec.def NOT ILIKE '%rossmann%' THEN
+                        IF rec.def ILIKE '%provider%' AND (rec.def NOT ILIKE '%rossmann%' OR rec.def NOT ILIKE '%myorlen%') THEN
                             EXECUTE format('ALTER TABLE receipt_provider_accounts DROP CONSTRAINT %I', rec.conname);
                             ALTER TABLE receipt_provider_accounts
                                 ADD CONSTRAINT receipt_provider_accounts_provider_check
-                                CHECK (provider IN ('lidl', 'biedronka', 'rossmann'));
+                                CHECK (provider IN ('lidl', 'biedronka', 'rossmann', 'myorlen'));
                         ELSIF rec.def ILIKE '%auth_mode%' AND rec.def NOT ILIKE '%credentials%' THEN
                             EXECUTE format('ALTER TABLE receipt_provider_accounts DROP CONSTRAINT %I', rec.conname);
                             ALTER TABLE receipt_provider_accounts
@@ -14682,8 +14682,14 @@ class PostgresStore:
             "auth_mode": auth_mode,
             "has_refresh_token": bool(str(data.get("refresh_token") or "").strip()),
             "has_access_token": bool(str(data.get("access_token") or "").strip()),
+            "has_automatic_login_token": bool(str(data.get("automatic_login_token") or "").strip()),
+            "has_cookies": bool(isinstance(data.get("cookies"), list) and data.get("cookies")),
             "has_cookie": bool(str(data.get("cookie") or "").strip()),
             "username": str(data.get("username") or ""),
+            "auth_method": str(data.get("auth_method") or ""),
+            "linked_recurring_id": int(data["linked_recurring_id"]) if str(data.get("linked_recurring_id") or "").isdigit() and int(data["linked_recurring_id"]) > 0 else None,
+            "agreement_number": str(data.get("agreement_number") or ""),
+            "include_forecasts": bool(data.get("include_forecasts", True)),
             "has_password": bool(str(data.get("password") or "").strip()),
             "expires_at": int(data.get("expires_at") or 0) or None,
             "app_version": str(data.get("app_version") or ""),
@@ -14707,7 +14713,7 @@ class PostgresStore:
         params: list[Any] = []
         if enabled_only:
             conds.append("enabled = TRUE")
-        if provider and provider.strip().lower() in ("lidl", "biedronka", "rossmann"):
+        if provider and provider.strip().lower() in ("lidl", "biedronka", "rossmann", "myorlen"):
             conds.append("provider = %s")
             params.append(provider.strip().lower())
         where_sql = f"WHERE {' AND '.join(conds)}" if conds else ""
@@ -14784,8 +14790,8 @@ class PostgresStore:
         last_error: str | None = None,
     ) -> dict[str, Any]:
         prov = str(provider or "").strip().lower()
-        if prov not in ("lidl", "biedronka", "rossmann"):
-            raise ValueError(f"Nieobsługiwany dostawca e-paragonów: {provider!r} (dozwolone: lidl, biedronka, rossmann)")
+        if prov not in ("lidl", "biedronka", "rossmann", "myorlen"):
+            raise ValueError(f"Nieobsługiwany dostawca e-paragonów/faktur: {provider!r} (dozwolone: lidl, biedronka, rossmann, myorlen)")
         from .household import get_household_config  # noqa: PLC0415
 
         hh = get_household_config()
@@ -14797,11 +14803,16 @@ class PostgresStore:
         valid_scopes = {"HOUSEHOLD", *(f"PRIVATE:{aid}" for aid in adult_ids)}
         if sc not in valid_scopes:
             sc = "HOUSEHOLD"
-        ben = str(default_beneficiary or "wspolne").strip().lower() or "wspolne"
+        ben = str(default_beneficiary or ("dom" if prov == "myorlen" else "wspolne")).strip().lower() or "wspolne"
         amode = str(auth_mode or "oauth_token").strip().lower()
         if amode not in ("oauth_token", "session_token", "imap_email", "credentials"):
-            amode = "credentials" if prov == "rossmann" else "oauth_token"
-        prov_names = {"lidl": "Lidl Plus", "biedronka": "Moja Biedronka", "rossmann": "Rossmann PL"}
+            amode = "credentials" if prov in ("rossmann", "myorlen") else "oauth_token"
+        prov_names = {
+            "lidl": "Lidl Plus",
+            "biedronka": "Moja Biedronka",
+            "rossmann": "Rossmann PL",
+            "myorlen": "eBOK myORLEN (Gaz)",
+        }
         lbl = (label or "").strip() or f"{prov_names[prov]} ({hh.display_name(own)})"
         cc = (country or "PL").strip().upper()[:2] or "PL"
         lang = (language or "pl").strip().lower()[:2] or "pl"
@@ -14850,6 +14861,8 @@ class PostgresStore:
                 has_auth = bool(
                     creds_dict.get("refresh_token")
                     or creds_dict.get("access_token")
+                    or creds_dict.get("automatic_login_token")
+                    or (isinstance(creds_dict.get("cookies"), list) and creds_dict.get("cookies"))
                     or (creds_dict.get("imap_host") and creds_dict.get("imap_user") and creds_dict.get("imap_password"))
                 )
                 eff_status = status if status in ("pending", "connected", "needs_reauth", "error") else ("connected" if has_auth else "pending")

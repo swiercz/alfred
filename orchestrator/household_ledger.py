@@ -159,7 +159,7 @@ _EXPENSE_CAT_KEYWORDS: dict[str, tuple[str, ...]] = {
         "lewiatan", "stokrotk", "piekarni", "warzywniak", "spożywcz", "spozywcz", "zakup", "jedzen", "market", "delikates",
     ),
     "dom i rachunki": (
-        "czynsz", "prad", "prąd", "energi", "gaz", "woda", "internet", "swiatlowod", "światłowód",
+        "czynsz", "prad", "prąd", "energi", "gaz", "pgnig", "myorlen", "woda", "internet", "swiatlowod", "światłowód",
         "media", "castorama", "leroy", "ikea", "obi", "remont", "kredyt", "hipotek", "ubezpieczen", "rachun", "opłat", "oplat",
     ),
     "przedszkole i dziecko": ("przedszkol", "maple bear", "czeszne", "czesne", "romek", "romk", "dzieck", "zajęci", "zajeci", "zabawk", "smyk"),
@@ -652,6 +652,66 @@ def advance_due_date(
     return dt.date(ny, nm, min(max(1, target_day), last_day))
 
 
+def iter_recurring_dates_in_range(
+    anchor_date: dt.date,
+    cadence: str,
+    *,
+    interval_count: int = 1,
+    day_of_month: int | None = None,
+    date_from: dt.date,
+    date_to: dt.date,
+    max_items: int = 400,
+) -> list[dt.date]:
+    """Generate all scheduled occurrence dates for a recurring rule within `[date_from, date_to]` inclusive."""
+    if date_from > date_to:
+        return []
+    cad = (cadence or "monthly").strip().lower()
+    if cad == "once":
+        return [anchor_date] if (date_from <= anchor_date <= date_to) else []
+    n = max(1, int(interval_count or 1))
+    out: list[dt.date] = []
+    if cad in ("daily", "weekly"):
+        step = dt.timedelta(days=n if cad == "daily" else 7 * n)
+        step_days = step.days
+        cur = anchor_date
+        if cur > date_from:
+            back = ((cur - date_from).days // step_days) + 1
+            cur = cur - dt.timedelta(days=back * step_days)
+        while cur < date_from:
+            cur += step
+        while cur <= date_to and len(out) < max_items:
+            out.append(cur)
+            cur += step
+        return out
+
+    months_step = 1 * n if cad == "monthly" else (3 * n if cad == "quarterly" else 12 * n)
+    target_day = int(day_of_month) if day_of_month else anchor_date.day
+
+    def _date_for_m(m_idx: int) -> dt.date:
+        y, m0 = divmod(m_idx, 12)
+        m = m0 + 1
+        ld = calendar.monthrange(y, m)[1]
+        return dt.date(y, m, min(max(1, target_day), ld))
+
+    am = anchor_date.year * 12 + (anchor_date.month - 1)
+    fm = date_from.year * 12 + (date_from.month - 1)
+    if am > fm:
+        steps_back = ((am - fm) // months_step) + 1
+        cur_m = am - steps_back * months_step
+    else:
+        steps_fwd = (fm - am) // months_step
+        cur_m = am + steps_fwd * months_step
+    while _date_for_m(cur_m) < date_from:
+        cur_m += months_step
+    while len(out) < max_items:
+        d = _date_for_m(cur_m)
+        if d > date_to:
+            break
+        out.append(d)
+        cur_m += months_step
+    return out
+
+
 def monthly_equivalent(amount: float | None, cadence: str, interval_count: int = 1) -> float | None:
     """Normalize a recurring expense amount to its approximate monthly equivalent (None when variable or one-time)."""
     if amount is None:
@@ -691,7 +751,7 @@ def normalize_expense_section(
     if vehicle_id is not None or (vehicle_expense_type or "").strip():
         return "vehicles"
     src_l = (source or "").strip().lower()
-    if recurring_id is not None or src_l in ("recurring", "bill", "bill_onetime"):
+    if recurring_id is not None or src_l in ("recurring", "bill", "bill_onetime", "eparagon_myorlen"):
         return "bills"
     if src_l == "vehicle":
         return "vehicles"
@@ -2991,6 +3051,17 @@ class ExpenseManager:
             new_rid = int(cur.fetchone()[0])
             rec = self._fetch_recurring_by_id(cur, new_rid)
             assert rec is not None
+        # Retroactively link already-synced myORLEN gas invoices if this new rule tracks gas bills!
+        if self.is_gas_utility_recurring(rec):
+            try:
+                linked = self.link_provider_expenses_to_recurring(new_rid, provider_source="eparagon_myorlen", include_vaults=True)
+                if linked.get("linked_count"):
+                    with self.pg._tx() as cur2:
+                        refreshed = self._fetch_recurring_by_id(cur2, new_rid)
+                        if refreshed is not None:
+                            rec = refreshed
+            except Exception as exc:
+                log.debug("Retroactive myORLEN link on add_recurring skipped: %s", exc)
         self._notify_changed()
         return rec
 
@@ -3110,6 +3181,11 @@ class ExpenseManager:
             )
             out = self._fetch_recurring_by_id(cur, int(recurring_id))
             assert out is not None
+        if self.is_gas_utility_recurring(out):
+            try:
+                self.link_provider_expenses_to_recurring(int(recurring_id), provider_source="eparagon_myorlen", include_vaults=include_vaults)
+            except Exception as exc:
+                log.debug("Retroactive myORLEN link on update_recurring skipped: %s", exc)
         self._notify_changed()
         return out
 
@@ -3350,6 +3426,279 @@ class ExpenseManager:
                     }
                 )
         return {"generated": generated, "generated_count": len(generated), "upcoming_reminders": upcoming_reminders}
+
+    _GAS_RECURRING_RE = re.compile(r"\b(?:gaz\w*|pgnig|myorlen|orlen\s+gaz)\b", re.IGNORECASE)
+
+    @classmethod
+    def is_gas_utility_recurring(cls, rec: Mapping[str, Any] | None) -> bool:
+        if not isinstance(rec, Mapping):
+            return False
+        hay = _fold(f"{rec.get('title') or ''} {rec.get('merchant') or ''} {rec.get('notes') or ''}")
+        return bool(cls._GAS_RECURRING_RE.search(hay))
+
+    def find_matching_gas_recurring(
+        self,
+        *,
+        linked_recurring_id: int | None = None,
+        scope: str = "HOUSEHOLD",
+        include_vaults: bool = True,
+    ) -> dict[str, Any] | None:
+        """Resolve an existing variable (or fixed) gas bill rule for myORLEN auto-integration."""
+        recs = self.list_recurring(include_vaults=include_vaults)
+        if linked_recurring_id:
+            for r in recs:
+                if int(r["recurring_id"]) == int(linked_recurring_id):
+                    return r
+        candidates = [r for r in recs if self.is_gas_utility_recurring(r)]
+        if not candidates:
+            return None
+        candidates.sort(
+            key=lambda r: (
+                0 if r.get("active", True) else 1,
+                0 if r.get("is_variable_amount", False) else 1,
+                0 if str(r.get("scope") or "HOUSEHOLD") == str(scope or "HOUSEHOLD") else 1,
+                int(r["recurring_id"]),
+            )
+        )
+        return candidates[0]
+
+    def link_provider_expenses_to_recurring(
+        self,
+        recurring_id: int,
+        *,
+        provider_source: str = "eparagon_myorlen",
+        include_vaults: bool = True,
+    ) -> dict[str, Any]:
+        """Retroactively attach unlinked provider bill expenses (e.g. myORLEN) to a recurring rule."""
+        if not hasattr(self.pg, "_tx"):
+            return {"linked_count": 0}
+        with self.pg._tx() as cur:
+            rec = self._fetch_recurring_by_id(cur, int(recurring_id))
+            if rec is None:
+                return {"linked_count": 0}
+            if not include_vaults and str(rec.get("scope") or "").startswith("PRIVATE:"):
+                return {"linked_count": 0}
+            rec_scope = str(rec.get("scope") or "HOUSEHOLD")
+            cur.execute(
+                """
+                UPDATE expenses
+                SET recurring_id = %s,
+                    expense_section = 'bills',
+                    updated_at = NOW()
+                WHERE source = %s
+                  AND recurring_id IS NULL
+                  AND (scope = %s OR %s = 'HOUSEHOLD')
+                RETURNING expense_id, expense_date
+                """,
+                (int(recurring_id), str(provider_source), rec_scope, rec_scope),
+            )
+            linked_rows = cur.fetchall()
+            linked_cnt = len(linked_rows)
+            if linked_rows:
+                newest_d = max((parse_date_safe(r[1]) for r in linked_rows if r[1]), default=None)
+                cur_due = parse_date_safe(rec["next_due_date"])
+                if newest_d and rec.get("cadence") != "once" and newest_d >= cur_due:
+                    next_d = advance_due_date(
+                        newest_d,
+                        rec["cadence"],
+                        interval_count=rec["interval_count"],
+                        day_of_month=rec["day_of_month"],
+                    )
+                    cur.execute(
+                        "UPDATE recurring_expenses SET next_due_date = %s, updated_at = NOW() WHERE recurring_id = %s",
+                        (next_d, int(recurring_id)),
+                    )
+        if linked_cnt:
+            self._notify_changed()
+        return {"linked_count": linked_cnt, "recurring_id": int(recurring_id)}
+
+    def backfill_recurring_expenses(
+        self,
+        *,
+        date_from: Any,
+        date_to: Any = None,
+        recurring_ids: Sequence[int] | None = None,
+        respect_start_date: bool = False,
+        include_inactive: bool = False,
+        dry_run: bool = False,
+        include_vaults: bool = True,
+    ) -> dict[str, Any]:
+        """Idempotently log historical occurrences of fixed-amount recurring bills across `[date_from, date_to]`.
+
+        Safe against duplicates: checks BOTH exact `recurring_period_key` (`rec:{id}:{date}`) AND
+        whether an expense for that `recurring_id` was already booked in the same billing month/date.
+        """
+        df = parse_date_safe(date_from)
+        dt_end = parse_date_safe(date_to, default=dt.date.today()) if date_to else dt.date.today()
+        if df > dt_end:
+            raise ValueError("Data początkowa backfillu nie może być późniejsza niż data końcowa.")
+        if (dt_end - df).days > 3660:
+            raise ValueError("Maksymalny zakres jednorazowego backfillu opłat stałych to 10 lat.")
+
+        recs = self.list_recurring(active_only=not include_inactive, include_vaults=include_vaults)
+        sel_ids = {int(x) for x in (recurring_ids or []) if str(x).strip().isdigit()}
+        if sel_ids:
+            recs = [r for r in recs if int(r["recurring_id"]) in sel_ids]
+
+        created_count = 0
+        skipped_existing_count = 0
+        skipped_variable_count = 0
+        skipped_once_count = 0
+        total_amount = Decimal("0.00")
+        per_rule: list[dict[str, Any]] = []
+
+        for rec in recs:
+            rid = int(rec["recurring_id"])
+            if rec.get("cadence") == "once":
+                skipped_once_count += 1
+                per_rule.append({"recurring_id": rid, "title": rec["title"], "status": "skipped_once", "created": 0, "skipped_existing": 0, "total_pln": 0.0, "dates": []})
+                continue
+            if rec.get("amount") is None:
+                skipped_variable_count += 1
+                per_rule.append({"recurring_id": rid, "title": rec["title"], "status": "skipped_variable", "created": 0, "skipped_existing": 0, "total_pln": 0.0, "dates": []})
+                continue
+
+            eff_amt = Decimal(str(rec["amount"])).quantize(Decimal("0.01"))
+            rule_from = df
+            if respect_start_date and rec.get("start_date"):
+                rule_from = max(df, parse_date_safe(rec["start_date"]))
+            rule_to = dt_end
+            if rec.get("end_date"):
+                rule_to = min(dt_end, parse_date_safe(rec["end_date"]))
+            if rule_from > rule_to:
+                per_rule.append({"recurring_id": rid, "title": rec["title"], "status": "out_of_range", "created": 0, "skipped_existing": 0, "total_pln": 0.0, "dates": []})
+                continue
+
+            anchor = parse_date_safe(rec["next_due_date"])
+            cad = str(rec.get("cadence") or "monthly")
+            ic = int(rec.get("interval_count") or 1)
+            dom = rec.get("day_of_month")
+            occ_dates = iter_recurring_dates_in_range(
+                anchor,
+                cad,
+                interval_count=ic,
+                day_of_month=dom,
+                date_from=rule_from,
+                date_to=rule_to,
+            )
+
+            existing_keys: set[str] = set()
+            existing_dates: set[dt.date] = set()
+            existing_ym: set[tuple[int, int]] = set()
+            if hasattr(self.pg, "_tx"):
+                with self.pg._tx() as cur:
+                    cur.execute(
+                        "SELECT expense_date, recurring_period_key FROM expenses WHERE recurring_id = %s",
+                        (rid,),
+                    )
+                    for er in cur.fetchall():
+                        if er[1]:
+                            existing_keys.add(str(er[1]))
+                        if er[0]:
+                            ed = parse_date_safe(er[0])
+                            existing_dates.add(ed)
+                            existing_ym.add((ed.year, ed.month))
+
+            rule_created = 0
+            rule_skipped = 0
+            rule_dates: list[str] = []
+            last_created_date: dt.date | None = None
+            eff_section = "vehicles" if rec.get("vehicle_id") else "bills"
+            if rec.get("payer_splits"):
+                eff_payer, eff_splits = recompute_payer_splits_for_amount(
+                    rec["payer_splits"],
+                    new_amount=eff_amt,
+                    currency=rec["currency"],
+                    fallback_payer=rec["paid_by"],
+                )
+            else:
+                eff_payer, eff_splits = rec["paid_by"], []
+
+            for occ_d in occ_dates:
+                pkey = f"rec:{rid}:{occ_d.isoformat()}"
+                is_dup = (
+                    pkey in existing_keys
+                    or occ_d in existing_dates
+                    or (cad in ("monthly", "quarterly", "yearly") and (occ_d.year, occ_d.month) in existing_ym)
+                )
+                if is_dup:
+                    rule_skipped += 1
+                    skipped_existing_count += 1
+                    continue
+
+                rule_dates.append(occ_d.isoformat())
+                if not dry_run:
+                    created = self.add_expense(
+                        title=rec["title"],
+                        amount=eff_amt,
+                        currency=rec["currency"],
+                        category=rec["category"],
+                        merchant=rec["merchant"],
+                        scope=rec["scope"],
+                        paid_by=eff_payer,
+                        payer_splits=eff_splits,
+                        beneficiary=rec["beneficiary"],
+                        expense_date=occ_d,
+                        source="recurring",
+                        expense_section=eff_section,
+                        document_type="bill",
+                        recurring_id=rid,
+                        recurring_period_key=pkey,
+                        vehicle_id=rec.get("vehicle_id"),
+                        vehicle_expense_type=rec.get("vehicle_expense_type") or "",
+                        notes=rec.get("notes") or "",
+                    )
+                    if created.get("duplicate"):
+                        rule_skipped += 1
+                        skipped_existing_count += 1
+                        continue
+                    last_created_date = occ_d
+                existing_keys.add(pkey)
+                existing_dates.add(occ_d)
+                existing_ym.add((occ_d.year, occ_d.month))
+                rule_created += 1
+                created_count += 1
+                total_amount += eff_amt
+
+            # Never pull `next_due_date` backwards; only advance if backfill caught up past current `next_due_date`
+            if not dry_run and last_created_date is not None and anchor <= last_created_date and hasattr(self.pg, "_tx"):
+                next_d = advance_due_date(last_created_date, cad, interval_count=ic, day_of_month=dom)
+                end_d = parse_date_safe(rec["end_date"]) if rec.get("end_date") else None
+                still_active = False if (end_d and next_d > end_d) else bool(rec.get("active", True))
+                with self.pg._tx() as cur:
+                    cur.execute(
+                        "UPDATE recurring_expenses SET next_due_date = %s, last_generated_at = NOW(), active = %s, updated_at = NOW() WHERE recurring_id = %s",
+                        (next_d, still_active, rid),
+                    )
+
+            per_rule.append(
+                {
+                    "recurring_id": rid,
+                    "title": rec["title"],
+                    "status": "ok" if rule_created else "up_to_date",
+                    "created": rule_created,
+                    "skipped_existing": rule_skipped,
+                    "amount_per_entry": float(eff_amt),
+                    "total_pln": float((eff_amt * rule_created).quantize(Decimal("0.01"))),
+                    "dates": rule_dates,
+                }
+            )
+
+        if not dry_run and created_count:
+            self._notify_changed()
+
+        return {
+            "ok": True,
+            "dry_run": bool(dry_run),
+            "date_from": df.isoformat(),
+            "date_to": dt_end.isoformat(),
+            "created_count": created_count,
+            "skipped_existing_count": skipped_existing_count,
+            "skipped_variable_count": skipped_variable_count,
+            "skipped_once_count": skipped_once_count,
+            "total_amount_pln": float(total_amount.quantize(Decimal("0.01"))),
+            "per_rule": per_rule,
+        }
 
     def get_analytics(
         self,

@@ -61,7 +61,7 @@ from .household_ledger import (
 
 log = logging.getLogger("alfred.ereceipts")
 
-VALID_ERECEIPT_PROVIDERS: tuple[str, ...] = ("lidl", "biedronka", "rossmann")
+VALID_ERECEIPT_PROVIDERS: tuple[str, ...] = ("lidl", "biedronka", "rossmann", "myorlen")
 VALID_ERECEIPT_AUTH_MODES: tuple[str, ...] = ("oauth_token", "session_token", "imap_email", "credentials")
 
 ERECEIPTS_SYNC_LOCK_KEY = "alfred:ereceipts:sync_lock"
@@ -106,9 +106,194 @@ PROVIDER_DISPLAY: dict[str, dict[str, str]] = {
         "source_key": "eparagon_rossmann",
         "icon": "💄",
     },
+    "myorlen": {
+        "name": "eBOK myORLEN (Gaz)",
+        "merchant_prefix": "myORLEN (Gaz)",
+        "source_key": "eparagon_myorlen",
+        "icon": "🔥",
+    },
 }
 
 ROSSMANN_DEFAULT_BASE_URL = "https://www.rossmann.pl"
+MYORLEN_DEFAULT_BASE_URL = "https://ebok.myorlen.pl"
+
+
+def _import_myorlen_client() -> Any:
+    """Import the standalone `myorlen_client` library (`libs/myorlen-client/src`)."""
+    try:
+        import myorlen_client  # type: ignore[import-not-found]  # noqa: PLC0415
+
+        return myorlen_client
+    except ImportError:
+        lib_src = Path(__file__).resolve().parent.parent / "libs" / "myorlen-client" / "src"
+        if lib_src.is_dir() and str(lib_src) not in sys.path:
+            sys.path.insert(0, str(lib_src))
+        import myorlen_client  # type: ignore[import-not-found]  # noqa: PLC0415
+
+        return myorlen_client
+
+
+def login_myorlen_account(
+    username: str,
+    password: str,
+    *,
+    login_mode: str = "auto",
+    base_url: str = MYORLEN_DEFAULT_BASE_URL,
+) -> dict[str, Any]:
+    """Authenticate against eBOK myORLEN (classic or OrlenID SSO) and return session tokens (never stores password).
+
+    If OrlenID requests an SMS/OTP verification code, returns `{"mfa_required": True, "mfa_state": {...}, "message": ...}`.
+    """
+    mc = _import_myorlen_client()
+    eff_base = (base_url or MYORLEN_DEFAULT_BASE_URL).strip().rstrip("/") or MYORLEN_DEFAULT_BASE_URL
+    try:
+        with mc.MyOrlenClient(base_url=eff_base) as client:
+            sess = client.login(username, password, mode=login_mode)
+            creds = {**sess.to_dict(), "api_base_url": eff_base}
+            try:
+                ud = client.get_user_data()
+                if ud.get("Email"):
+                    creds["username"] = str(ud["Email"]).strip()
+            except Exception:
+                pass
+            return {"mfa_required": False, "credentials": creds}
+    except mc.MyOrlenMfaRequired as mfa_exc:
+        return {
+            "mfa_required": True,
+            "message": str(mfa_exc),
+            "mfa_state": {**dict(mfa_exc.mfa_state), "api_base_url": eff_base},
+        }
+    except mc.MyOrlenAuthError as exc:
+        raise EReceiptAuthError(str(exc)) from exc
+    except mc.MyOrlenError as exc:
+        raise EReceiptError(str(exc)) from exc
+
+
+def complete_myorlen_mfa(
+    code: str,
+    *,
+    mfa_state: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Complete an OrlenID SMS/OTP login step and return persistent session credentials."""
+    mc = _import_myorlen_client()
+    eff_base = str(mfa_state.get("api_base_url") or MYORLEN_DEFAULT_BASE_URL).strip().rstrip("/") or MYORLEN_DEFAULT_BASE_URL
+    try:
+        with mc.MyOrlenClient(base_url=eff_base) as client:
+            sess = client.complete_orlenid_mfa(code, mfa_state=mfa_state)
+            creds = {**sess.to_dict(), "api_base_url": eff_base}
+            try:
+                ud = client.get_user_data()
+                if ud.get("Email"):
+                    creds["username"] = str(ud["Email"]).strip()
+            except Exception:
+                pass
+            return creds
+    except mc.MyOrlenAuthError as exc:
+        raise EReceiptAuthError(str(exc)) from exc
+    except mc.MyOrlenError as exc:
+        raise EReceiptError(str(exc)) from exc
+
+
+def convert_myorlen_invoice(
+    inv: Any,
+    *,
+    linked_recurring: Mapping[str, Any] | None = None,
+    pdf_bytes: bytes | None = None,
+) -> NormalizedEReceipt | None:
+    """Convert a `myorlen_client.MyOrlenInvoice` into Alfred's `NormalizedEReceipt` (section='bills')."""
+    if inv is None:
+        return None
+    amt = _to_decimal(getattr(inv, "effective_amount", None), Decimal("0.00"))
+    if amt <= Decimal("0.00"):
+        return None
+    num = str(getattr(inv, "number", "") or "").strip()
+    eff_date = getattr(inv, "effective_date", None)
+    if not isinstance(eff_date, dt.date):
+        eff_date = dt.date.today()
+    due_d = getattr(inv, "due_date", None)
+    p_start = getattr(inv, "period_start", None)
+    p_end = getattr(inv, "period_end", None)
+    wear_m3 = getattr(inv, "wear_m3", None)
+    wear_kwh = getattr(inv, "wear_kwh", None)
+    is_paid = bool(getattr(inv, "is_paid", False))
+    kind_lbl = str(getattr(inv, "kind_label", "Faktura") or "Faktura")
+    agr = str(getattr(inv, "agreement_number", "") or "").strip()
+
+    if not num:
+        num = hashlib.sha256(f"myorlen|{eff_date.isoformat()}|{amt:.2f}|{agr}".encode("utf-8")).hexdigest()[:20]
+
+    rec_title = str(linked_recurring.get("title") or "").strip() if isinstance(linked_recurring, Mapping) else ""
+    base_title = rec_title or "Rachunek za gaz (myORLEN)"
+    title = f"{base_title} — {num}" if num else base_title
+
+    note_parts: list[str] = [f"eBOK myORLEN ({kind_lbl})"]
+    if p_start and p_end:
+        note_parts.append(f"okres {p_start.isoformat()} – {p_end.isoformat()}")
+    elif p_end:
+        note_parts.append(f"do {p_end.isoformat()}")
+    usage_bits: list[str] = []
+    if wear_m3 is not None and wear_m3 > 0:
+        usage_bits.append(f"{float(wear_m3):.1f} m³".replace(".", ","))
+    if wear_kwh is not None and wear_kwh > 0:
+        usage_bits.append(f"{float(wear_kwh):.0f} kWh")
+    if usage_bits:
+        note_parts.append("zużycie: " + " / ".join(usage_bits))
+    if is_paid:
+        note_parts.append("opłacona")
+    elif due_d:
+        note_parts.append(f"termin płatności: {due_d.isoformat()}")
+    else:
+        note_parts.append("do zapłaty")
+    if agr:
+        note_parts.append(f"umowa {agr}")
+
+    raw_obj = getattr(inv, "raw", None)
+    if pdf_bytes:
+        raw_payload = pdf_bytes
+        raw_mime = "application/pdf"
+    else:
+        raw_payload = json.dumps(raw_obj if isinstance(raw_obj, Mapping) else {"Number": num, "GrossAmount": float(amt)}, ensure_ascii=False).encode("utf-8")
+        raw_mime = "application/json"
+
+    linked_rid = int(linked_recurring["recurring_id"]) if isinstance(linked_recurring, Mapping) and linked_recurring.get("recurring_id") else None
+
+    return NormalizedEReceipt(
+        provider="myorlen",
+        external_id=num,
+        external_key=f"myorlen:PL:{num}",
+        merchant="myORLEN (PGNiG Gaz)",
+        purchase_date=eff_date,
+        purchase_datetime=eff_date.isoformat(),
+        total_amount=amt.quantize(Decimal("0.01")),
+        currency="PLN",
+        items=[],
+        discount_total=Decimal("0.00"),
+        raw_payload=raw_payload,
+        raw_mime=raw_mime,
+        notes=" • ".join(note_parts),
+        expense_section="bills",
+        document_type="invoice",
+        document_number=num[:80],
+        recurring_id=linked_rid,
+        title_override=title[:140],
+        due_date=due_d if isinstance(due_d, dt.date) else None,
+        is_paid=is_paid,
+    )
+
+
+def parse_myorlen_invoice_json(
+    raw_obj: Mapping[str, Any],
+    *,
+    linked_recurring: Mapping[str, Any] | None = None,
+) -> NormalizedEReceipt | None:
+    """Parse a raw myORLEN eBOK invoice object (from `/crm/get-invoices-v2`) into `NormalizedEReceipt`."""
+    if not isinstance(raw_obj, Mapping):
+        return None
+    if not any(k in raw_obj for k in ("GrossAmount", "AmountToPay", "PayingDeadlineDate", "WearM3", "WearKWH")):
+        return None
+    mc = _import_myorlen_client()
+    inv = mc.MyOrlenInvoice.from_api(raw_obj)
+    return convert_myorlen_invoice(inv, linked_recurring=linked_recurring)
 
 
 def _import_rossmann_client() -> Any:
@@ -324,7 +509,7 @@ class EReceiptAuthError(EReceiptError):
 
 @dataclass
 class NormalizedEReceipt:
-    provider: str  # 'lidl' | 'biedronka'
+    provider: str  # 'lidl' | 'biedronka' | 'rossmann' | 'myorlen'
     external_id: str
     external_key: str
     merchant: str
@@ -337,6 +522,13 @@ class NormalizedEReceipt:
     raw_payload: bytes | None = None
     raw_mime: str = "application/json"
     notes: str = ""
+    expense_section: str = ""
+    document_type: str = ""
+    document_number: str = ""
+    recurring_id: int | None = None
+    title_override: str = ""
+    due_date: dt.date | None = None
+    is_paid: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -1959,6 +2151,8 @@ def parse_eparagon_file(
             hint = "biedronka"
         elif "rossmann" in fname_low:
             hint = "rossmann"
+        elif "myorlen" in fname_low or "pgnig" in fname_low or "ebok" in fname_low:
+            hint = "myorlen"
 
     txt = raw_bytes.decode("utf-8", errors="replace").strip()
     if not txt:
@@ -1973,9 +2167,11 @@ def parse_eparagon_file(
         if parsed is not None:
             if isinstance(parsed, dict) and str(parsed.get("provider") or "").strip().lower() == "rossmann" and not hint:
                 hint = "rossmann"
+            if isinstance(parsed, dict) and isinstance(parsed.get("InvoicesList"), list) and not hint:
+                hint = "myorlen"
             objs = parsed if isinstance(parsed, list) else [parsed]
             if isinstance(parsed, dict):
-                for list_k in ("tickets", "receipts", "transactions", "paragony", "orders"):
+                for list_k in ("tickets", "receipts", "transactions", "paragony", "orders", "InvoicesList"):
                     if isinstance(parsed.get(list_k), list):
                         objs = parsed[list_k]
                         break
@@ -1983,13 +2179,18 @@ def parse_eparagon_file(
             for obj in objs:
                 if not isinstance(obj, Mapping):
                     continue
+                is_myorlen_obj = hint == "myorlen" or (
+                    "GrossAmount" in obj and ("PayingDeadlineDate" in obj or "WearM3" in obj or "AgreementNumber" in obj or "Number" in obj)
+                )
                 is_rossmann_obj = (
                     hint == "rossmann"
                     or str(obj.get("provider") or "").strip().lower() == "rossmann"
                     or str(obj.get("external_key") or "").startswith("rossmann:")
                     or ("productsSummary" in obj and ("transactionId" in obj or "orderDetails" in obj))
                 )
-                if is_rossmann_obj:
+                if is_myorlen_obj:
+                    rec = parse_myorlen_invoice_json(obj)
+                elif is_rossmann_obj:
                     rec = parse_rossmann_receipt_json(obj, raw_bytes=raw_bytes if len(objs) == 1 else None)
                 elif hint == "lidl" or "itemsLine" in obj or (isinstance(obj.get("ticket"), Mapping) and "itemsLine" in obj["ticket"]):
                     rec = parse_lidl_ticket(obj, raw_bytes=raw_bytes if len(objs) == 1 else None)
@@ -2083,6 +2284,8 @@ class ImapEReceiptClient:
             keywords = ("lidl", "lidlplus")
         elif prov == "rossmann":
             keywords = ("rossmann", "rossmann.pl")
+        elif prov == "myorlen":
+            keywords = ("myorlen", "pgnig", "ebok", "faktura za gaz")
         else:
             keywords = ("biedronka", "eparagon", "e-paragon", "jeronimo")
         eff_imap_days = 3650 if int(days or 0) == 0 else max(1, min(3650, int(days)))
@@ -2220,22 +2423,45 @@ class EReceiptSyncService:
             chain_kw = "%lidl%"
         elif provider == "rossmann":
             chain_kw = "%rossmann%"
+        elif provider == "myorlen":
+            chain_kw = "%gaz%"
         else:
             chain_kw = "%biedronk%"
         try:
             with self.pg._tx() as cur:
-                cur.execute(
-                    """
-                    SELECT expense_id
-                    FROM expenses
-                    WHERE expense_date = %s
-                      AND ABS(amount - %s) <= 0.01
-                      AND (LOWER(merchant) LIKE %s OR LOWER(title) LIKE %s)
-                    ORDER BY expense_id ASC
-                    LIMIT 1
-                    """,
-                    (purchase_date, total_amount, chain_kw, chain_kw),
-                )
+                if provider == "myorlen":
+                    cur.execute(
+                        """
+                        SELECT expense_id
+                        FROM expenses
+                        WHERE expense_date BETWEEN (%s::date - INTERVAL '5 days') AND (%s::date + INTERVAL '5 days')
+                          AND ABS(amount - %s) <= 0.02
+                          AND (
+                              LOWER(merchant) LIKE '%%orlen%%'
+                              OR LOWER(merchant) LIKE '%%pgnig%%'
+                              OR LOWER(merchant) LIKE '%%gaz%%'
+                              OR LOWER(title) LIKE '%%gaz%%'
+                              OR LOWER(title) LIKE '%%pgnig%%'
+                              OR LOWER(title) LIKE '%%myorlen%%'
+                          )
+                        ORDER BY expense_id ASC
+                        LIMIT 1
+                        """,
+                        (purchase_date, purchase_date, total_amount),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT expense_id
+                        FROM expenses
+                        WHERE expense_date = %s
+                          AND ABS(amount - %s) <= 0.01
+                          AND (LOWER(merchant) LIKE %s OR LOWER(title) LIKE %s)
+                        ORDER BY expense_id ASC
+                        LIMIT 1
+                        """,
+                        (purchase_date, total_amount, chain_kw, chain_kw),
+                    )
                 row = cur.fetchone()
                 return int(row[0]) if row else None
         except Exception:
@@ -2304,7 +2530,10 @@ class EReceiptSyncService:
         beneficiary: str = "wspolne",
         scope: str = "HOUSEHOLD",
         auto_mark_shopping: bool = False,
+        linked_recurring: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        from .household_ledger import recompute_payer_splits_for_amount  # noqa: PLC0415
+
         emgr = self._expense_mgr()
         eff_payer = normalize_payer(paid_by, fallback="przemek")
         eff_scope = normalize_scope(scope, requester_id=eff_payer)
@@ -2347,8 +2576,31 @@ class EReceiptSyncService:
             src_key = PROVIDER_DISPLAY.get(rec.provider, {}).get("source_key", f"eparagon_{rec.provider}")
 
             item_preview = ", ".join(str(it.get("name") or "") for it in rec.items[:3] if it.get("name"))
-            cat_guess = guess_expense_category(f"{rec.merchant} {item_preview}", rec.merchant)
-            title = f"E-paragon: {rec.merchant}"
+            cat_guess = (
+                str(linked_recurring.get("category") or "dom i rachunki")
+                if (linked_recurring and rec.provider == "myorlen")
+                else guess_expense_category(f"{rec.merchant} {item_preview}", rec.merchant)
+            )
+            title = rec.title_override or f"E-paragon: {rec.merchant}"
+
+            # If linked to a recurring bill with split payers, inherit & scale its split cleanly
+            row_payer = eff_payer
+            row_splits: Any = None
+            row_ben = eff_ben
+            row_scope = eff_scope
+            eff_rid = rec.recurring_id or (int(linked_recurring["recurring_id"]) if isinstance(linked_recurring, Mapping) and linked_recurring.get("recurring_id") else None)
+            if isinstance(linked_recurring, Mapping) and eff_rid is not None:
+                row_ben = str(linked_recurring.get("beneficiary") or eff_ben)
+                row_scope = str(linked_recurring.get("scope") or eff_scope)
+                if linked_recurring.get("payer_splits"):
+                    row_payer, row_splits = recompute_payer_splits_for_amount(
+                        linked_recurring["payer_splits"],
+                        new_amount=rec.total_amount,
+                        currency=rec.currency,
+                        fallback_payer=str(linked_recurring.get("paid_by") or eff_payer),
+                    )
+                elif linked_recurring.get("paid_by"):
+                    row_payer = str(linked_recurring["paid_by"])
 
             res = emgr.add_expense(
                 title=title,
@@ -2356,11 +2608,16 @@ class EReceiptSyncService:
                 currency=rec.currency,
                 category=cat_guess,
                 merchant=rec.merchant,
-                scope=eff_scope,
-                paid_by=eff_payer,
-                beneficiary=eff_ben,
+                scope=row_scope,
+                paid_by=row_payer,
+                payer_splits=row_splits,
+                beneficiary=row_ben,
                 expense_date=rec.purchase_date,
                 source=src_key,
+                expense_section=rec.expense_section,
+                document_type=rec.document_type,
+                document_number=rec.document_number,
+                recurring_id=eff_rid,
                 receipt_asset_uri=asset_uri,
                 external_receipt_key=rec.external_key,
                 items=rec.items,
@@ -2458,6 +2715,10 @@ class EReceiptSyncService:
             check_current_job_cancelled()
             receipts: list[NormalizedEReceipt] = []
             preflight_skipped = 0
+            linked_rec_for_persist: dict[str, Any] | None = None
+            myorlen_earliest_unpaid_due: dt.date | None = None
+            myorlen_newest_paid_date: dt.date | None = None
+            myorlen_retro_linked = 0
             if auth_mode == "imap_email":
                 if progress_cb:
                     progress_cb({"stage": "Skanowanie IMAP", "done": 0, "total": 1, "unit": "skrzynek", "detail": f"Łączenie z {creds.get('imap_host')}…"})
@@ -2621,6 +2882,98 @@ class EReceiptSyncService:
                     raise EReceiptAuthError(str(exc)) from exc
                 except rc.RossmannError as exc:
                     raise EReceiptError(str(exc)) from exc
+            elif provider == "myorlen":
+                mc = _import_myorlen_client()
+                api_base = str(creds.get("api_base_url") or MYORLEN_DEFAULT_BASE_URL).strip() or MYORLEN_DEFAULT_BASE_URL
+                if not (creds.get("access_token") or creds.get("automatic_login_token") or creds.get("cookies")):
+                    raise EReceiptAuthError("Brak aktywnej sesji eBOK myORLEN — zaloguj się ponownie w panelu E-Paragony")
+
+                emgr = self._expense_mgr()
+                req_rid_raw = creds.get("linked_recurring_id")
+                req_rid = int(req_rid_raw) if str(req_rid_raw or "").isdigit() and int(req_rid_raw) > 0 else None
+                linked_rec_for_persist = emgr.find_matching_gas_recurring(
+                    linked_recurring_id=req_rid,
+                    scope=str(acc.get("default_scope") or "HOUSEHOLD"),
+                    include_vaults=True,
+                )
+                if linked_rec_for_persist is not None:
+                    try:
+                        lnk = emgr.link_provider_expenses_to_recurring(
+                            int(linked_rec_for_persist["recurring_id"]),
+                            provider_source="eparagon_myorlen",
+                            include_vaults=True,
+                        )
+                        myorlen_retro_linked = int(lnk.get("linked_count") or 0)
+                    except Exception:
+                        pass
+
+                def _persist_myorlen_session(new_sess: Any) -> None:
+                    updated = {**creds, **new_sess.to_dict(), "api_base_url": api_base}
+                    if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+                        try:
+                            self.pg.update_receipt_provider_account_tokens(int(account_id), updated)
+                        except Exception as exc:
+                            log.debug("Could not persist rotated myORLEN session for account #%s: %s", account_id, exc)
+
+                try:
+                    with mc.MyOrlenClient.from_session_dict(
+                        creds,
+                        base_url=api_base,
+                        on_session_update=_persist_myorlen_session,
+                    ) as mcli:
+                        if progress_cb:
+                            progress_cb({"stage": "Pobieranie faktur myORLEN", "done": 0, "total": 1, "unit": "stron", "detail": "Łączenie z eBOK myORLEN…"})
+                        include_fc = bool(creds.get("include_forecasts", True))
+                        agr_no = str(creds.get("agreement_number") or "").strip()
+                        invs = list(
+                            mcli.iter_invoices(
+                                date_from=cutoff_date if raw_days > 0 else None,
+                                agreement_number=agr_no,
+                                page_size=50,
+                                max_pages=min(eff_max_pages, 40),
+                                include_forecasts=include_fc,
+                                progress_cb=progress_cb,
+                            )
+                        )
+                        tot_m = len(invs)
+                        if progress_cb:
+                            progress_cb({"stage": "Przetwarzanie faktur myORLEN", "done": 0, "total": tot_m, "unit": "faktur", "detail": f"Znaleziono {tot_m} faktur za gaz…"})
+                        for idx, inv in enumerate(invs, start=1):
+                            check_current_job_cancelled()
+                            if not inv.is_paid and inv.due_date is not None:
+                                if myorlen_earliest_unpaid_due is None or inv.due_date < myorlen_earliest_unpaid_due:
+                                    myorlen_earliest_unpaid_due = inv.due_date
+                            elif inv.is_paid and inv.effective_date is not None:
+                                if myorlen_newest_paid_date is None or inv.effective_date > myorlen_newest_paid_date:
+                                    myorlen_newest_paid_date = inv.effective_date
+
+                            ext_probe = f"myorlen:PL:{inv.number}" if inv.number else ""
+                            already = False
+                            if ext_probe and hasattr(self.pg, "_tx"):
+                                try:
+                                    with self.pg._tx() as cur:
+                                        cur.execute("SELECT 1 FROM expenses WHERE external_receipt_key = %s LIMIT 1", (ext_probe,))
+                                        already = cur.fetchone() is not None
+                                except Exception:
+                                    already = False
+                            if already:
+                                preflight_skipped += 1
+                                if progress_cb:
+                                    progress_cb({"stage": "Przetwarzanie faktur myORLEN", "done": idx, "total": tot_m, "unit": "faktur", "detail": f"Faktura {idx}/{tot_m} już w bazie"})
+                                continue
+
+                            pdf_b = None
+                            if inv.number and getattr(inv, "pdf_print_allowed", True) and self.asset_store is not None:
+                                pdf_b = mcli.download_invoice_pdf(inv.number)
+                            rec = convert_myorlen_invoice(inv, linked_recurring=linked_rec_for_persist, pdf_bytes=pdf_b)
+                            if rec is not None and rec.purchase_date >= cutoff_date:
+                                receipts.append(rec)
+                            if progress_cb:
+                                progress_cb({"stage": "Przetwarzanie faktur myORLEN", "done": idx, "total": tot_m, "unit": "faktur", "detail": f"Przetworzono {idx}/{tot_m} faktur myORLEN"})
+                except mc.MyOrlenAuthError as exc:
+                    raise EReceiptAuthError(str(exc)) from exc
+                except mc.MyOrlenError as exc:
+                    raise EReceiptError(str(exc)) from exc
             else:  # biedronka v8 API (modeled on home-assistant-mojabiedronka)
                 token, creds = self._ensure_account_access_token(acc)
 
@@ -2697,14 +3050,46 @@ class EReceiptSyncService:
             res = self.persist_receipts(
                 receipts,
                 paid_by=str(acc.get("owner_id") or "przemek"),
-                beneficiary=str(acc.get("default_beneficiary") or "wspolne"),
+                beneficiary=str(acc.get("default_beneficiary") or ("dom" if provider == "myorlen" else "wspolne")),
                 scope=str(acc.get("default_scope") or "HOUSEHOLD"),
-                auto_mark_shopping=bool(acc.get("auto_mark_shopping", False)),
+                auto_mark_shopping=bool(acc.get("auto_mark_shopping", False)) if provider != "myorlen" else False,
+                linked_recurring=linked_rec_for_persist,
             )
+            # Keep linked variable gas bill's `next_due_date` in sync with real myORLEN due dates!
+            if provider == "myorlen" and linked_rec_for_persist is not None and hasattr(self.pg, "_tx"):
+                try:
+                    from .household_ledger import advance_due_date  # noqa: PLC0415
+
+                    rid_l = int(linked_rec_for_persist["recurring_id"])
+                    new_due: dt.date | None = None
+                    if myorlen_earliest_unpaid_due is not None:
+                        new_due = myorlen_earliest_unpaid_due
+                    elif myorlen_newest_paid_date is not None and linked_rec_for_persist.get("cadence") != "once":
+                        cur_due = parse_date_safe(linked_rec_for_persist["next_due_date"])
+                        if myorlen_newest_paid_date >= cur_due:
+                            new_due = advance_due_date(
+                                myorlen_newest_paid_date,
+                                str(linked_rec_for_persist.get("cadence") or "monthly"),
+                                interval_count=int(linked_rec_for_persist.get("interval_count") or 1),
+                                day_of_month=linked_rec_for_persist.get("day_of_month"),
+                            )
+                    if new_due is not None:
+                        with self.pg._tx() as cur:
+                            cur.execute(
+                                "UPDATE recurring_expenses SET next_due_date = %s, updated_at = NOW() WHERE recurring_id = %s",
+                                (new_due, rid_l),
+                            )
+                except Exception as exc:
+                    log.debug("Could not update linked gas bill next_due_date: %s", exc)
             if preflight_skipped:
                 res["fetched"] = int(res.get("fetched", 0)) + preflight_skipped
                 res["skipped_duplicate"] = int(res.get("skipped_duplicate", 0)) + preflight_skipped
                 res["skipped_exact"] = int(res.get("skipped_exact", 0)) + preflight_skipped
+            if myorlen_retro_linked:
+                res["linked_to_recurring_count"] = myorlen_retro_linked
+            if linked_rec_for_persist is not None:
+                res["linked_recurring_id"] = int(linked_rec_for_persist["recurring_id"])
+                res["linked_recurring_title"] = str(linked_rec_for_persist.get("title") or "")
             if hasattr(self.pg, "update_receipt_provider_account_sync"):
                 self.pg.update_receipt_provider_account_sync(
                     int(account_id),

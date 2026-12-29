@@ -1623,6 +1623,251 @@ class TestExpensesOverviewFlexiblePeriodAndDecoupling(unittest.TestCase):
         self.assertNotIn("Biedronka", formatted)
         self.assertIn("Przemek lubi jabłka Gala", formatted)
 
+    def test_backfill_recurring_expenses_dry_run_idempotency_splits_and_dates(self) -> None:
+        from orchestrator.household_ledger import (
+            ExpenseManager,
+            iter_recurring_dates_in_range,
+        )
+
+        # 1. Schedule date generator across monthly (day=31 clamping), quarterly, yearly, weekly, once
+        m_dates = iter_recurring_dates_in_range(
+            dt.date(2026, 12, 31),
+            "monthly",
+            day_of_month=31,
+            date_from=dt.date(2026, 1, 1),
+            date_to=dt.date(2026, 4, 30),
+        )
+        self.assertEqual(m_dates, [dt.date(2026, 1, 31), dt.date(2026, 2, 28), dt.date(2026, 3, 31), dt.date(2026, 4, 30)])
+
+        q_dates = iter_recurring_dates_in_range(
+            dt.date(2027, 1, 15),
+            "quarterly",
+            day_of_month=15,
+            date_from=dt.date(2026, 1, 1),
+            date_to=dt.date(2026, 12, 31),
+        )
+        self.assertEqual(q_dates, [dt.date(2026, 1, 15), dt.date(2026, 4, 15), dt.date(2026, 7, 15), dt.date(2026, 10, 15)])
+
+        y_dates = iter_recurring_dates_in_range(
+            dt.date(2027, 5, 10),
+            "yearly",
+            day_of_month=10,
+            date_from=dt.date(2024, 1, 1),
+            date_to=dt.date(2026, 12, 31),
+        )
+        self.assertEqual(y_dates, [dt.date(2024, 5, 10), dt.date(2025, 5, 10), dt.date(2026, 5, 10)])
+
+        w_dates = iter_recurring_dates_in_range(
+            dt.date(2026, 12, 21),
+            "weekly",
+            interval_count=2,
+            date_from=dt.date(2026, 11, 1),
+            date_to=dt.date(2026, 12, 10),
+        )
+        self.assertEqual(w_dates, [dt.date(2026, 11, 9), dt.date(2026, 11, 23), dt.date(2026, 12, 7)])
+
+        # 2. Full ExpenseManager.backfill_recurring_expenses workflow with in-memory DB stub
+        import contextlib
+
+        stored_expenses: list[dict[str, Any]] = [
+            # Manual booking for rule #1 in Oct 2026 on day 8 (different day from rule day=10 -> MUST skip Oct 2026!)
+            {
+                "expense_id": 1,
+                "recurring_id": 1,
+                "expense_date": dt.date(2026, 10, 8),
+                "recurring_period_key": None,
+                "amount": Decimal("2000.00"),
+            }
+        ]
+        recurring_rules: list[dict[str, Any]] = [
+            {
+                "recurring_id": 1,
+                "title": "Czynsz",
+                "amount": 2000.0,
+                "is_variable_amount": False,
+                "currency": "PLN",
+                "category": "dom i rachunki",
+                "merchant": "Wspólnota",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "payer_splits": [
+                    {"payer": "przemek", "mode": "percent", "pct": 60.0, "amount": 1200.0},
+                    {"payer": "marta", "mode": "percent", "pct": 40.0, "amount": 800.0},
+                ],
+                "beneficiary": "dom",
+                "cadence": "monthly",
+                "interval_count": 1,
+                "day_of_month": 10,
+                "start_date": "2026-11-01",
+                "end_date": None,
+                "next_due_date": "2027-01-10",
+                "active": True,
+                "vehicle_id": None,
+                "vehicle_expense_type": "",
+                "notes": "",
+            },
+            {
+                "recurring_id": 2,
+                "title": "Leasing Skoda",
+                "amount": 1500.0,
+                "is_variable_amount": False,
+                "currency": "PLN",
+                "category": "transport i auto",
+                "merchant": "VWFS",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "payer_splits": [],
+                "beneficiary": "wspolne",
+                "cadence": "monthly",
+                "interval_count": 1,
+                "day_of_month": 5,
+                "start_date": "2026-09-01",
+                "end_date": None,
+                "next_due_date": "2027-01-05",
+                "active": True,
+                "vehicle_id": 7,
+                "vehicle_expense_type": "leasing",
+                "notes": "",
+            },
+            {
+                "recurring_id": 3,
+                "title": "Gaz (zmienna)",
+                "amount": None,
+                "is_variable_amount": True,
+                "currency": "PLN",
+                "category": "dom i rachunki",
+                "merchant": "myORLEN",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "payer_splits": [],
+                "beneficiary": "dom",
+                "cadence": "monthly",
+                "interval_count": 1,
+                "day_of_month": 20,
+                "start_date": "2026-09-01",
+                "end_date": None,
+                "next_due_date": "2027-01-20",
+                "active": True,
+                "vehicle_id": None,
+                "vehicle_expense_type": "",
+                "notes": "",
+            },
+            {
+                "recurring_id": 4,
+                "title": "Podatek roczny (jednorazowy)",
+                "amount": 450.0,
+                "is_variable_amount": False,
+                "currency": "PLN",
+                "category": "dom i rachunki",
+                "merchant": "UM",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "payer_splits": [],
+                "beneficiary": "dom",
+                "cadence": "once",
+                "interval_count": 1,
+                "day_of_month": None,
+                "start_date": "2026-10-15",
+                "end_date": None,
+                "next_due_date": "2026-10-15",
+                "active": True,
+                "vehicle_id": None,
+                "vehicle_expense_type": "",
+                "notes": "",
+            },
+        ]
+        due_updates: list[tuple] = []
+
+        class _BackfillPg:
+            @contextlib.contextmanager
+            def _tx(self):
+                class _Cur:
+                    def __init__(self) -> None:
+                        self._rows: list[tuple] = []
+
+                    def execute(self, sql: str, params=()):
+                        ql = " ".join(sql.split()).lower()
+                        self._rows = []
+                        if "select expense_date, recurring_period_key from expenses where recurring_id = %s" in ql:
+                            rid = int(params[0])
+                            self._rows = [(e["expense_date"], e.get("recurring_period_key")) for e in stored_expenses if e["recurring_id"] == rid]
+                        elif "update recurring_expenses set next_due_date" in ql:
+                            due_updates.append(params)
+
+                    def fetchall(self):
+                        return list(self._rows)
+
+                    def fetchone(self):
+                        return self._rows[0] if self._rows else None
+
+                yield _Cur()
+
+        mgr = ExpenseManager(_BackfillPg())
+        added_calls: list[dict[str, Any]] = []
+
+        def _fake_add_expense(**kw: Any) -> dict[str, Any]:
+            rec = {"expense_id": len(stored_expenses) + 1, **kw}
+            stored_expenses.append(rec)
+            added_calls.append(rec)
+            return rec
+
+        with unittest.mock.patch.object(mgr, "list_recurring", return_value=recurring_rules), unittest.mock.patch.object(
+            mgr, "add_expense", side_effect=_fake_add_expense
+        ):
+            # A. Dry-run over Oct-Dec 2026 (respect_start_date=False -> Czynsz gets Nov & Dec [Oct skipped!], Leasing gets Oct, Nov, Dec!)
+            preview = mgr.backfill_recurring_expenses(
+                date_from="2026-10-01",
+                date_to="2026-12-31",
+                respect_start_date=False,
+                dry_run=True,
+            )
+            self.assertTrue(preview["ok"])
+            self.assertTrue(preview["dry_run"])
+            self.assertEqual(preview["created_count"], 5)  # 2 Czynsz + 3 Leasing
+            self.assertEqual(preview["skipped_existing_count"], 1)  # Oct Czynsz manual entry
+            self.assertEqual(preview["skipped_variable_count"], 1)  # Gaz
+            self.assertEqual(preview["skipped_once_count"], 1)  # Podatek
+            self.assertAlmostEqual(preview["total_amount_pln"], 8500.0, places=2)
+            self.assertEqual(len(added_calls), 0)  # Dry-run writes NOTHING!
+
+            # B. Real run -> creates 5 entries with right sections & splits, does NOT pull future 2027-01-10 next_due_date backwards!
+            real = mgr.backfill_recurring_expenses(
+                date_from="2026-10-01",
+                date_to="2026-12-31",
+                respect_start_date=False,
+                dry_run=False,
+            )
+            self.assertEqual(real["created_count"], 5)
+            self.assertEqual(len(added_calls), 5)
+            self.assertEqual(due_updates, [])  # 2027-01-10 > 2026-12-10 -> NOT pulled backwards!
+            czynsz_added = [c for c in added_calls if c["recurring_id"] == 1]
+            self.assertEqual([c["expense_date"].isoformat() for c in czynsz_added], ["2026-11-10", "2026-12-10"])
+            self.assertEqual(czynsz_added[0]["expense_section"], "bills")
+            self.assertEqual(len(czynsz_added[0]["payer_splits"]), 2)
+            leasing_added = [c for c in added_calls if c["recurring_id"] == 2]
+            self.assertEqual(len(leasing_added), 3)
+            self.assertEqual(leasing_added[0]["expense_section"], "vehicles")
+            self.assertEqual(leasing_added[0]["vehicle_id"], 7)
+
+            # C. Re-running same range is 100% idempotent (0 new, 6 skipped)!
+            again = mgr.backfill_recurring_expenses(
+                date_from="2026-10-01",
+                date_to="2026-12-31",
+                respect_start_date=False,
+                dry_run=False,
+            )
+            self.assertEqual(again["created_count"], 0)
+            self.assertEqual(again["skipped_existing_count"], 6)
+
+        # 3. Verify UI wiring for myORLEN & recurring fixed backfill modal
+        repo = Path(__file__).resolve().parent.parent.parent
+        html = (repo / "orchestrator" / "admin_static" / "index.html").read_text(encoding="utf-8")
+        ledger_js = (repo / "orchestrator" / "admin_static" / "ledger.js").read_text(encoding="utf-8")
+        for tok in ("recurring-backfill-modal", "rec-bf-from", "rec-bf-to", "er-mode-myorlen", "er-myorlen-linked-rec", "er-myorlen-mfa-box"):
+            self.assertIn(tok, html)
+        for tok in ("openBackfillModal", "applyRecBackfillPreset", "submitMyOrlenLogin", "/api/expenses/recurring/backfill", "/api/expenses/ereceipts/myorlen/login"):
+            self.assertIn(tok, ledger_js)
+
 
 if __name__ == "__main__":
     unittest.main()

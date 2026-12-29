@@ -141,6 +141,38 @@ class _FakeCursor:
         )
 
     @staticmethod
+    def _rec_tuple(r: dict) -> tuple:
+        now = dt.datetime.now(dt.timezone.utc)
+        return (
+            r["recurring_id"],
+            r["title"],
+            r.get("amount"),
+            r.get("currency", "PLN"),
+            r.get("category", "dom i rachunki"),
+            r.get("merchant", ""),
+            r.get("scope", "HOUSEHOLD"),
+            r.get("paid_by", "przemek"),
+            r.get("cadence", "monthly"),
+            r.get("interval_count", 1),
+            r.get("day_of_month"),
+            r.get("start_date", dt.date(2026, 1, 1)),
+            r.get("end_date"),
+            r.get("next_due_date", dt.date(2026, 12, 1)),
+            r.get("auto_log", False),
+            r.get("remind_days_before", 3),
+            r.get("active", True),
+            r.get("last_generated_at"),
+            r.get("notes", ""),
+            now,
+            now,
+            r.get("beneficiary", "dom"),
+            r.get("vehicle_id"),
+            r.get("vehicle_expense_type", ""),
+            None,
+            r.get("payer_splits") or [],
+        )
+
+    @staticmethod
     def _shop_tuple(it: dict) -> tuple:
         now = dt.datetime.now(dt.timezone.utc)
         return (
@@ -192,6 +224,78 @@ class _FakeCursor:
                     if kw in hay:
                         self._rows = [(ex["expense_id"],)]
                         return
+        elif "select expense_id from expenses where expense_date between %s and %s" in q:
+            d_lo, d_hi, tot = params
+            for ex in self.pg.expenses:
+                ed = ex["expense_date"]
+                if d_lo <= ed <= d_hi and abs(Decimal(str(ex["amount"])) - Decimal(str(tot))) <= Decimal("0.02"):
+                    hay = f"{ex.get('merchant', '')} {ex.get('title', '')} {ex.get('source', '')}".lower()
+                    if any(t in hay for t in ("orlen", "pgnig", "gaz")):
+                        self._rows = [(ex["expense_id"],)]
+                        return
+        elif "from recurring_expenses r" in q and "where r.recurring_id = %s" in q:
+            rid = int(params[0])
+            for r in self.pg.recurring:
+                if r["recurring_id"] == rid:
+                    self._rows = [self._rec_tuple(r)]
+                    return
+        elif "from recurring_expenses r" in q:
+            self._rows = [self._rec_tuple(r) for r in self.pg.recurring]
+        elif "from expenses where recurring_id = any" in q:
+            month_start, rids_raw = params[0], params[1]
+            rids = set(int(x) for x in (rids_raw or []))
+            rows = []
+            for rid in rids:
+                exps = [e for e in self.pg.expenses if e.get("recurring_id") == rid]
+                if exps:
+                    exps.sort(key=lambda e: (e["expense_date"], e["expense_id"]))
+                    amts = [float(e["amount"]) for e in exps]
+                    paid_tm = any(e["expense_date"] >= month_start for e in exps)
+                    rows.append((rid, len(exps), sum(amts) / len(amts), paid_tm, amts[-1]))
+            self._rows = rows
+        elif "insert into recurring_expenses" in q:
+            rid = len(self.pg.recurring) + 1
+            rec = {
+                "recurring_id": rid,
+                "title": params[0],
+                "amount": params[1],
+                "currency": params[2],
+                "category": params[3],
+                "merchant": params[4],
+                "scope": params[5],
+                "paid_by": params[6],
+                "payer_splits": json.loads(params[7]) if isinstance(params[7], str) else (params[7] or []),
+                "beneficiary": params[8],
+                "cadence": params[9],
+                "interval_count": params[10],
+                "day_of_month": params[11],
+                "start_date": params[12],
+                "end_date": params[13],
+                "next_due_date": params[14],
+                "auto_log": params[15],
+                "remind_days_before": params[16],
+                "active": True,
+                "notes": params[17],
+                "vehicle_id": params[18],
+                "vehicle_expense_type": params[19],
+            }
+            self.pg.recurring.append(rec)
+            self._rows = [(rid,)]
+        elif "update expenses set recurring_id = %s" in q:
+            rid, src, rec_scope = int(params[0]), str(params[1]), str(params[2])
+            matched = []
+            for ex in self.pg.expenses:
+                if ex.get("source") == src and ex.get("recurring_id") is None and (ex.get("scope") == rec_scope or rec_scope == "HOUSEHOLD"):
+                    ex["recurring_id"] = rid
+                    ex["expense_section"] = "bills"
+                    matched.append((ex["expense_id"], ex["expense_date"]))
+            self._rows = matched
+        elif "update recurring_expenses set next_due_date = %s" in q:
+            new_due, rid = params[0], int(params[1])
+            for r in self.pg.recurring:
+                if r["recurring_id"] == rid:
+                    r["next_due_date"] = new_due
+                    return
         elif "insert into expenses" in q:
             eid = len(self.pg.expenses) + 1
             row = {
@@ -257,6 +361,7 @@ class _FakeCursor:
 class _FakePg:
     def __init__(self) -> None:
         self.expenses: list[dict] = []
+        self.recurring: list[dict] = []
         self.shopping_items: list[dict] = []
         self.accounts: dict[int, dict] = {}
         self._next_acc_id = 1
@@ -876,7 +981,7 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         # 1. List accounts & providers
         listed = ext.list_ereceipt_accounts()
         self.assertTrue(listed["ok"])
-        self.assertEqual([p["id"] for p in listed["providers"]], ["lidl", "biedronka", "rossmann"])
+        self.assertEqual([p["id"] for p in listed["providers"]], ["lidl", "biedronka", "rossmann", "myorlen"])
 
         # 2. OAuth init + complete (with sync_now=False)
         init_res = ext.start_ereceipt_oauth({"provider": "lidl", "owner_id": "marta", "label": "Lidl Marta"})
@@ -1260,6 +1365,193 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         stored_after = pg.get_receipt_provider_account(aid, include_secrets=True)
         assert stored_after is not None
         self.assertEqual(stored_after["credentials"]["access_token"], tok2)
+
+    def test_myorlen_login_mfa_sync_variable_bill_linking_retroactive_and_json_import(self) -> None:
+        """eBOK myORLEN integrates with variable gas bills (existing AND added later!), archives PDFs, and never stores passwords."""
+        from orchestrator.ereceipts import _import_myorlen_client, parse_eparagon_file
+        from orchestrator.household_ledger import ExpenseManager
+
+        mc = _import_myorlen_client()
+
+        # 1. Parse raw myORLEN InvoicesList JSON via file importer
+        raw_myorlen_json = {
+            "InvoicesList": [
+                {
+                    "Number": "FV/2026/11/555",
+                    "Date": "2026-11-14T00:00:00",
+                    "StartDate": "2026-09-01T00:00:00",
+                    "EndDate": "2026-10-31T00:00:00",
+                    "PayingDeadlineDate": "2026-11-28T00:00:00",
+                    "GrossAmount": 418.70,
+                    "AmountToPay": 0.0,
+                    "IsPaid": True,
+                    "TempType": "ROZLICZENIOWA",
+                    "WearM3": 98.4,
+                    "WearKWH": 1094.0,
+                    "AgreementNumber": "UM-GAZ-42",
+                }
+            ]
+        }
+        parsed = parse_eparagon_file(json.dumps(raw_myorlen_json).encode("utf-8"), filename="myorlen_invoices.json")
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0].provider, "myorlen")
+        self.assertEqual(parsed[0].expense_section, "bills")
+        self.assertEqual(parsed[0].document_type, "invoice")
+        self.assertEqual(parsed[0].document_number, "FV/2026/11/555")
+        self.assertEqual(parsed[0].total_amount, Decimal("418.70"))
+        self.assertEqual(parsed[0].external_key, "myorlen:PL:FV/2026/11/555")
+
+        # 2. Two-step OrlenID SMS/OTP MFA login via AdminExtensions — saves ONLY tokens/cookies (never plaintext password!)
+        pg = _FakePg()
+        assets = _FakeAssetStore()
+        ctx = types.SimpleNamespace(
+            pg=pg,
+            debug_mode=True,
+            asset_store=assets,
+            privacy_store=types.SimpleNamespace(_r=_FakeRedis()),
+            hot_cache=None,
+            _job_tracker=None,
+            signal_connector=None,
+        )
+        ext = AdminExtensions(ctx)  # type: ignore[arg-type]
+
+        with patch(
+            "orchestrator.ereceipts.login_myorlen_account",
+            return_value={
+                "mfa_required": True,
+                "message": "Wpisz kod SMS OrlenID",
+                "mfa_state": {"action": "https://login.orlenid.pl/mfa", "field_name": "smsCode", "username": "przemek@example.com"},
+            },
+        ):
+            step1 = ext.login_myorlen_ereceipt_account(
+                {
+                    "username": "przemek@example.com",
+                    "password": "SUPER_SECRET_ORLEN_PASSWORD",
+                    "owner_id": "przemek",
+                    "label": "Gaz myORLEN",
+                    "sync_now": False,
+                }
+            )
+        self.assertTrue(step1["ok"])
+        self.assertTrue(step1["mfa_required"])
+        self.assertTrue(step1["mfa_state_id"])
+
+        with patch(
+            "orchestrator.ereceipts.complete_myorlen_mfa",
+            return_value={
+                "access_token": "myorlen_tok_1",
+                "automatic_login_token": "myorlen_auto_1",
+                "device_id": "dev_abc",
+                "username": "przemek@example.com",
+                "auth_method": "orlenid",
+                "cookies": [{"name": "SID", "value": "c1", "domain": "ebok.myorlen.pl", "path": "/"}],
+                "api_base_url": "https://ebok.myorlen.pl",
+            },
+        ):
+            step2 = ext.login_myorlen_ereceipt_account(
+                {
+                    "mfa_state_id": step1["mfa_state_id"],
+                    "mfa_code": "123456",
+                    "sync_now": False,
+                }
+            )
+        self.assertTrue(step2["ok"])
+        self.assertFalse(step2["mfa_required"])
+        aid = int(step2["account"]["account_id"])
+        self.assertEqual(step2["account"]["provider"], "myorlen")
+        self.assertEqual(step2["account"]["default_beneficiary"], "dom")
+        self.assertTrue(step2["account"]["credentials"]["has_automatic_login_token"])
+        self.assertTrue(step2["account"]["credentials"]["has_cookies"])
+        self.assertNotIn("access_token", step2["account"]["credentials"])
+        self.assertNotIn("automatic_login_token", step2["account"]["credentials"])
+        raw_acc = pg.get_receipt_provider_account(aid, include_secrets=True)
+        assert raw_acc is not None
+        self.assertNotIn("password", raw_acc["credentials"])
+
+        # 3. Sync BEFORE any gas recurring bill exists -> imports bills with recurring_id=None, then add_recurring("Gaz") retroactively links them!
+        inv_paid = mc.MyOrlenInvoice.from_api(raw_myorlen_json["InvoicesList"][0])
+        inv_unpaid = mc.MyOrlenInvoice.from_api(
+            {
+                "Number": "FV/2026/12/777",
+                "Date": "2026-12-18T00:00:00",
+                "PayingDeadlineDate": "2027-01-05T00:00:00",
+                "GrossAmount": 520.00,
+                "AmountToPay": 520.00,
+                "IsPaid": False,
+                "TempType": "ROZLICZENIOWA",
+                "WearM3": 122.0,
+                "AgreementNumber": "UM-GAZ-42",
+            }
+        )
+
+        class _FakeMyOrlenClient:
+            def __init__(self, invoices, on_session_update=None) -> None:
+                self._invs = invoices
+                self._on_upd = on_session_update
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+            def iter_invoices(self, **kw):
+                if self._on_upd:
+                    self._on_upd(mc.MyOrlenSession(auth_token="myorlen_tok_rotated", automatic_login_token="myorlen_auto_2", device_id="dev_abc", username="przemek@example.com", auth_method="orlenid"))
+                yield from self._invs
+
+            def download_invoice_pdf(self, num: str) -> bytes | None:
+                return f"%PDF-1.4\n{num}".encode("ascii")
+
+        svc = EReceiptSyncService(pg=pg, asset_store=assets)
+        with patch.object(mc.MyOrlenClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeMyOrlenClient([inv_paid], on_session_update=kw.get("on_session_update"))):
+            r1 = svc.sync_account(aid, days=365)
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["saved_new"], 1)
+        self.assertEqual(pg.expenses[0]["expense_section"], "bills")
+        self.assertEqual(pg.expenses[0]["source"], "eparagon_myorlen")
+        self.assertEqual(pg.expenses[0]["document_type"], "invoice")
+        self.assertIsNone(pg.expenses[0]["recurring_id"])
+        # Rotated token persisted!
+        raw_after = pg.get_receipt_provider_account(aid, include_secrets=True)
+        assert raw_after is not None
+        self.assertEqual(raw_after["credentials"]["access_token"], "myorlen_tok_rotated")
+
+        # User adds a variable "Gaz (myORLEN)" bill LATER with 60/40 payer split -> retroactively links FV/2026/11/555!
+        emgr = ExpenseManager(pg)
+        gas_rule = emgr.add_recurring(
+            title="Gaz (myORLEN)",
+            amount=None,
+            merchant="myORLEN",
+            category="dom i rachunki",
+            paid_by="przemek",
+            payer_splits=[
+                {"payer": "przemek", "mode": "percent", "percent": 60},
+                {"payer": "marta", "mode": "percent", "percent": 40},
+            ],
+            beneficiary="dom",
+            cadence="monthly",
+            next_due_date="2026-11-01",
+        )
+        gas_rid = int(gas_rule["recurring_id"])
+        self.assertEqual(pg.expenses[0]["recurring_id"], gas_rid)
+
+        # 4. Next sync pulls BOTH old paid + new unpaid invoice -> skips old (exact key), saves new linked to gas_rid with 60/40 split (312/208 PLN), AND updates gas_rule.next_due_date to 2027-01-05!
+        with patch.object(mc.MyOrlenClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeMyOrlenClient([inv_paid, inv_unpaid], on_session_update=kw.get("on_session_update"))):
+            r2 = svc.sync_account(aid, days=365)
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["saved_new"], 1)
+        self.assertEqual(r2["skipped_exact"], 1)
+        self.assertEqual(len(pg.expenses), 2)
+        new_exp = pg.expenses[1]
+        self.assertEqual(new_exp["recurring_id"], gas_rid)
+        self.assertEqual(new_exp["expense_section"], "bills")
+        self.assertEqual(len(new_exp["payer_splits"]), 2)
+        by_p = {s["payer"]: float(s["amount"]) for s in new_exp["payer_splits"]}
+        self.assertAlmostEqual(by_p["przemek"], 312.00, places=2)
+        self.assertAlmostEqual(by_p["marta"], 208.00, places=2)
+        # Linked bill next_due_date updated to earliest unpaid invoice's PayingDeadlineDate (2027-01-05)!
+        self.assertEqual(pg.recurring[0]["next_due_date"], dt.date(2027, 1, 5))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "myorlen-ebok-client"
+version = "0.1.0"
+description = "Zero-dependency Python API client for eBOK myORLEN (ebok.myorlen.pl / former PGNiG eBOK) gas invoices and billing."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

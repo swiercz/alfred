@@ -68,6 +68,7 @@
     eparagon_lidl: "🟡 Lidl Plus (e-paragon)",
     eparagon_biedronka: "🐞 Biedronka (e-paragon)",
     eparagon_rossmann: "💄 Rossmann PL (e-paragon)",
+    eparagon_myorlen: "🔥 myORLEN (gaz)",
     receipt: "🧾 Paragon",
     invoice: "📄 Faktura",
     payment_confirmation: "🏦 Potw. płatności",
@@ -2866,6 +2867,7 @@
           <td style="white-space:nowrap">
             <div class="btn-row" style="gap:4px">
               <button type="button" class="btn btn-primary btn-sm" data-rec-log-now="${r.recurring_id}" title="${r.is_variable_amount ? "Podaj kwotę i zaksięguj opłatę" : "Zaksięguj / oznacz jako opłaconą"}">💸</button>
+              ${(!isOnce && !r.is_variable_amount) ? `<button type="button" class="btn btn-secondary btn-sm" data-rec-backfill="${r.recurring_id}" title="Zaksięguj tę stałą opłatę wstecz za wybrany okres">📅</button>` : ""}
               <button type="button" class="btn btn-secondary btn-sm" data-rec-edit="${r.recurring_id}" title="Edytuj wszystkie pola opłaty">✏️</button>
               <button type="button" class="btn btn-secondary btn-sm" data-rec-toggle="${r.recurring_id}" data-next-active="${r.active ? "0" : "1"}" title="${r.active ? "Wstrzymaj" : "Aktywuj"}">${r.active ? "⏸️" : "▶️"}</button>
               <button type="button" class="btn btn-danger btn-sm" data-rec-del="${r.recurring_id}" title="Usuń">🗑️</button>
@@ -4417,9 +4419,149 @@
         closeExpModal();
         closeRecModal();
         closeLogModal();
+        closeBackfillModal();
         closeVehModal();
       }
     });
+
+    // Fixed Recurring Bills Backfill Modal
+    function closeBackfillModal() {
+      $("#recurring-backfill-modal")?.classList.add("hidden");
+    }
+
+    function applyRecBackfillPreset(preset) {
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      const toIso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      let fromD = new Date(now.getFullYear(), 0, 1);
+      let toD = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      if (preset === "3m") fromD = new Date(now.getFullYear(), now.getMonth() - 3, 1);
+      else if (preset === "6m") fromD = new Date(now.getFullYear(), now.getMonth() - 6, 1);
+      else if (preset === "12m") fromD = new Date(now.getFullYear(), now.getMonth() - 12, 1);
+      else if (preset === "ytd") fromD = new Date(now.getFullYear(), 0, 1);
+      else if (preset === "prev_year") {
+        fromD = new Date(now.getFullYear() - 1, 0, 1);
+        toD = new Date(now.getFullYear() - 1, 11, 31);
+      }
+      if ($("#rec-bf-from")) $("#rec-bf-from").value = toIso(fromD);
+      if ($("#rec-bf-to")) $("#rec-bf-to").value = toIso(toD);
+    }
+
+    function renderRecBackfillChecklist(preselectIds = null) {
+      const box = $("#rec-bf-rules-list");
+      const note = $("#rec-bf-var-note");
+      if (!box) return;
+      const includeInact = !!$("#rec-bf-include-inactive")?.checked;
+      const allRecs = Array.isArray(expensesCache?.recurring) ? expensesCache.recurring : [];
+      const fixed = allRecs.filter((r) => r.cadence !== "once" && !r.is_one_time && !r.is_variable_amount && r.amount != null && (includeInact || r.active !== false));
+      const varCnt = allRecs.filter((r) => r.is_variable_amount && r.active !== false).length;
+      if (note) {
+        note.textContent = varCnt > 0
+          ? `ℹ️ Pominięto ${varCnt} opłat zmiennych (np. gaz/prąd — wymagają rzeczywistych kwot z faktur, np. przez integrację eBOK myORLEN).`
+          : "";
+      }
+      if (!fixed.length) {
+        box.innerHTML = '<div class="muted-note">Brak stałych opłat cyklicznych do zaksięgowania wstecz.</div>';
+        return;
+      }
+      const prevChecked = new Set(Array.from(box.querySelectorAll(".rec-bf-chk:checked")).map((c) => Number(c.value)));
+      const useSet = preselectIds ? new Set(preselectIds.map(Number)) : (prevChecked.size ? prevChecked : new Set(fixed.map((r) => Number(r.recurring_id))));
+      box.innerHTML = fixed
+        .map((r) => {
+          const rid = Number(r.recurring_id);
+          const chk = useSet.has(rid) ? "checked" : "";
+          const cadLbl = CADENCE_LABELS[r.cadence] || r.cadence;
+          const dom = r.day_of_month ? `, dzień ${r.day_of_month}.` : "";
+          return `<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px">
+            <input type="checkbox" class="rec-bf-chk" value="${rid}" ${chk} />
+            <span style="flex:1"><strong>${esc(r.title)}</strong>${r.active === false ? ' <span class="pill pill-muted" style="font-size:10px">wstrzymana</span>' : ""}</span>
+            <span class="pill pill-blue" style="font-size:11px">${fmtPln(r.amount, r.currency)}</span>
+            <span class="muted-note" style="font-size:11px">${esc(cadLbl)}${esc(dom)}</span>
+          </label>`;
+        })
+        .join("");
+    }
+
+    function openBackfillModal(singleRecurringId = null) {
+      if (!$("#rec-bf-from")?.value || !$("#rec-bf-to")?.value) {
+        applyRecBackfillPreset("ytd");
+      }
+      if ($("#rec-bf-preview")) $("#rec-bf-preview").innerHTML = "";
+      renderRecBackfillChecklist(singleRecurringId ? [Number(singleRecurringId)] : null);
+      $("#recurring-backfill-modal")?.classList.remove("hidden");
+    }
+
+    async function runRecBackfill(dryRun) {
+      const box = $("#rec-bf-preview");
+      const df = ($("#rec-bf-from")?.value || "").trim();
+      const dtEnd = ($("#rec-bf-to")?.value || "").trim();
+      const ids = Array.from(document.querySelectorAll("#rec-bf-rules-list .rec-bf-chk:checked")).map((c) => Number(c.value));
+      if (!df || !dtEnd) {
+        if (box) box.innerHTML = '<div class="alert alert-err">❌ Wybierz zakres dat (Od i Do).</div>';
+        return;
+      }
+      if (!ids.length) {
+        if (box) box.innerHTML = '<div class="alert alert-err">❌ Zaznacz co najmniej jedną stałą opłatę.</div>';
+        return;
+      }
+      const btnP = $("#btn-rec-bf-preview");
+      const btnR = $("#btn-rec-bf-run");
+      if (btnP) btnP.disabled = true;
+      if (btnR) btnR.disabled = true;
+      if (box) box.innerHTML = `<div class="muted-note">⏳ ${dryRun ? "Obliczam podgląd…" : "Księguję stałe opłaty wstecz…"}</div>`;
+      try {
+        const res = await apiJson("/api/expenses/recurring/backfill", {
+          method: "POST",
+          body: JSON.stringify({
+            date_from: df,
+            date_to: dtEnd,
+            recurring_ids: ids,
+            respect_start_date: !!$("#rec-bf-respect-start")?.checked,
+            include_inactive: !!$("#rec-bf-include-inactive")?.checked,
+            dry_run: !!dryRun,
+          }),
+        });
+        const rowsHtml = (res.per_rule || [])
+          .map((x) => {
+            const datesTxt = (x.dates || []).length ? ` (${x.dates.slice(0, 4).map(fmtDateOnly).join(", ")}${x.dates.length > 4 ? ` +${x.dates.length - 4}` : ""})` : "";
+            return `<div>• <strong>${esc(x.title)}</strong>: ${dryRun ? "do dodania" : "dodano"} <strong>${x.created}</strong> (${fmtPln(x.total_pln)})${x.skipped_existing ? `, już zaksięgowane: ${x.skipped_existing}` : ""}${esc(datesTxt)}</div>`;
+          })
+          .join("");
+        const head = dryRun
+          ? `👁️ <strong>Podgląd (${esc(fmtDateOnly(res.date_from))} – ${esc(fmtDateOnly(res.date_to))})</strong>: do zaksięgowania <strong>${res.created_count}</strong> wpisów na łączną kwotę <strong>${fmtPln(res.total_amount_pln)}</strong> (pominięte istniejące: ${res.skipped_existing_count}).`
+          : `✅ <strong>Zaksięgowano ${res.created_count} stałych opłat wstecz</strong> na łączną kwotę <strong>${fmtPln(res.total_amount_pln)}</strong> (pominięte duplikaty: ${res.skipped_existing_count}).`;
+        if (box) {
+          box.innerHTML = `<div class="alert ${dryRun ? "alert-info" : "alert-ok"}">${head}<div class="mt-4" style="font-size:11.5px;max-height:140px;overflow-y:auto">${rowsHtml}</div></div>`;
+        }
+        if (!dryRun) {
+          showToast(`✅ Zaksięgowano ${res.created_count} stałych opłat wstecz (${fmtPln(res.total_amount_pln)})`);
+          await loadExpensesTab();
+        }
+      } catch (err) {
+        if (box) box.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      } finally {
+        if (btnP) btnP.disabled = false;
+        if (btnR) btnR.disabled = false;
+      }
+    }
+
+    $("#btn-rec-backfill-open")?.addEventListener("click", () => openBackfillModal(null));
+    $("#btn-rec-bf-close")?.addEventListener("click", closeBackfillModal);
+    $("#btn-rec-bf-cancel")?.addEventListener("click", closeBackfillModal);
+    $("#recurring-backfill-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("#recurring-backfill-modal")) closeBackfillModal();
+      const pr = e.target.closest?.("[data-rec-bf-preset]");
+      if (pr) applyRecBackfillPreset(pr.getAttribute("data-rec-bf-preset"));
+    });
+    $("#btn-rec-bf-sel-all")?.addEventListener("click", () => {
+      document.querySelectorAll("#rec-bf-rules-list .rec-bf-chk").forEach((c) => { c.checked = true; });
+    });
+    $("#btn-rec-bf-sel-none")?.addEventListener("click", () => {
+      document.querySelectorAll("#rec-bf-rules-list .rec-bf-chk").forEach((c) => { c.checked = false; });
+    });
+    $("#rec-bf-include-inactive")?.addEventListener("change", () => renderRecBackfillChecklist(null));
+    $("#btn-rec-bf-preview")?.addEventListener("click", () => runRecBackfill(true));
+    $("#btn-rec-bf-run")?.addEventListener("click", () => runRecBackfill(false));
 
     $("#btn-rec-materialize")?.addEventListener("click", async () => {
       try {
@@ -4677,6 +4819,12 @@
         return;
       }
 
+      const rBf = t.closest("[data-rec-backfill]");
+      if (rBf) {
+        openBackfillModal(Number(rBf.dataset.recBackfill));
+        return;
+      }
+
       const rTog = t.closest("[data-rec-toggle]");
       if (rTog) {
         try {
@@ -4768,10 +4916,14 @@
       const prov = $("#er-provider")?.value || "lidl";
       const modeSel = $("#er-auth-mode");
       if (modeSel && !$("#er-acc-id")?.value) {
-        if (prov === "rossmann" && modeSel.value === "oauth_token") {
+        if ((prov === "rossmann" || prov === "myorlen") && modeSel.value === "oauth_token") {
           modeSel.value = "credentials";
-        } else if (prov !== "rossmann" && modeSel.value === "credentials") {
+        } else if (prov !== "rossmann" && prov !== "myorlen" && modeSel.value === "credentials") {
           modeSel.value = "oauth_token";
+        }
+        if (prov === "myorlen") {
+          if ($("#er-beneficiary")) $("#er-beneficiary").value = "dom";
+          if ($("#er-interval")) $("#er-interval").value = "360";
         }
       }
       syncEReceiptModeVisibility();
@@ -4819,25 +4971,32 @@
       }
       const modeLbl = {
         oauth_token: "🔐 OAuth2 / Token",
-        credentials: "💄 Rossmann PL (JWT)",
-        session_token: "🔑 Sesja API",
+        credentials: "🔑 Sesja logowania",
+        session_token: "🪙 Token sesyjny",
         imap_email: "📧 IMAP E-mail",
       };
       listBox.innerHTML = filtered
         .map((a) => {
           const aid = Number(a.account_id);
           const isChecked = eReceiptSelectedIds.has(aid);
-          const ico = a.provider === "lidl" ? "🟡" : (a.provider === "rossmann" ? "💄" : "🐞");
+          const ico = a.provider === "lidl" ? "🟡" : (a.provider === "rossmann" ? "💄" : (a.provider === "myorlen" ? "🔥" : "🐞"));
           const stCls = a.status === "connected" ? "pill-ok" : (a.status === "needs_reauth" ? "pill-warn" : (a.status === "error" ? "pill-err" : "pill-muted"));
           const stTxt = a.status === "connected" ? "🟢 Połączono" : (a.status === "needs_reauth" ? "🟡 Wymaga odnowienia" : (a.status === "error" ? "🔴 Błąd" : "⏳ Oczekuje"));
           const cm = a.credentials_meta || {};
           const authDetail = a.auth_mode === "imap_email"
             ? `${cm.imap_user || "?"} @ ${cm.imap_host || "?"} (${cm.imap_folder || "INBOX"})`
-            : (cm.has_refresh_token
-                ? "refresh_token zapisany"
-                : (cm.has_access_token
-                    ? (cm.username ? `JWT zapisany (${cm.username})` : "access_token zapisany")
-                    : "brak tokenu"));
+            : (a.provider === "myorlen"
+                ? (cm.has_access_token || cm.has_automatic_login_token || cm.has_cookies
+                    ? `sesja eBOK${cm.auth_method ? ` (${cm.auth_method})` : ""}${cm.username ? ` • ${cm.username}` : ""}`
+                    : "brak sesji")
+                : (cm.has_refresh_token
+                    ? "refresh_token zapisany"
+                    : (cm.has_access_token
+                        ? (cm.username ? `JWT zapisany (${cm.username})` : "access_token zapisany")
+                        : "brak tokenu")));
+          const linkedBillPill = a.provider === "myorlen"
+            ? `<span class="pill pill-warn" title="Powiązanie faktur za gaz z Opłatami zmiennymi">🔗 ${cm.linked_recurring_id ? `Opłata #${cm.linked_recurring_id}` : "Auto-link: Gaz"}</span>`
+            : "";
           return `<div class="subcard er-acc-card uni-card-item" style="display:flex;flex-direction:column;gap:6px;${isChecked ? "border-color:rgba(56,189,248,0.65)" : ""}">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
               <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;flex:1;min-width:0">
@@ -4855,6 +5014,7 @@
               ${scopePillHtml(a.default_scope)}
               <span class="pill pill-muted">⏱ co ${a.auto_sync_interval_minutes || 60} min${a.enabled ? "" : " (WYŁ.)"}</span>
               <span class="pill pill-muted">🧾 ${a.receipts_synced_count || 0} pobranych</span>
+              ${linkedBillPill}
             </div>
             ${a.last_sync_at ? `<div class="muted-note" style="font-size:11px">Ostatni sync: ${esc(fmtTime(a.last_sync_at))}</div>` : ""}
             ${a.last_error ? `<div class="alert alert-warn" style="padding:5px 8px;font-size:11.5px;margin:0">⚠️ ${esc(a.last_error)}</div>` : ""}
@@ -4934,6 +5094,7 @@
         else if (preset === "lidl" && a.provider === "lidl") eReceiptSelectedIds.add(aid);
         else if (preset === "biedronka" && a.provider === "biedronka") eReceiptSelectedIds.add(aid);
         else if (preset === "rossmann" && a.provider === "rossmann") eReceiptSelectedIds.add(aid);
+        else if (preset === "myorlen" && a.provider === "myorlen") eReceiptSelectedIds.add(aid);
       }
       syncEReceiptSelectionUi();
     });
@@ -5125,6 +5286,73 @@
       }
     });
 
+    async function submitMyOrlenLogin({ isMfa = false } = {}) {
+      const st = $("#er-form-status");
+      const btn = isMfa ? $("#btn-er-myorlen-mfa-confirm") : $("#btn-er-myorlen-login");
+      const payload = {
+        account_id: $("#er-acc-id")?.value ? Number($("#er-acc-id").value) : null,
+        label: ($("#er-label")?.value || "").trim(),
+        owner_id: $("#er-owner")?.value || "przemek",
+        default_scope: $("#er-scope")?.value || "HOUSEHOLD",
+        default_beneficiary: $("#er-beneficiary")?.value || "dom",
+        auto_sync_interval_minutes: Number($("#er-interval")?.value || 360),
+        enabled: !!$("#er-enabled")?.checked,
+        linked_recurring_id: $("#er-myorlen-linked-rec")?.value ? Number($("#er-myorlen-linked-rec").value) : null,
+        agreement_number: ($("#er-myorlen-agreement")?.value || "").trim(),
+        include_forecasts: !!$("#er-myorlen-forecasts")?.checked,
+        api_base_url: ($("#er-myorlen-base")?.value || "").trim(),
+        sync_now: true,
+      };
+      if (isMfa) {
+        payload.mfa_state_id = ($("#er-myorlen-mfa-state")?.value || "").trim();
+        payload.mfa_code = ($("#er-myorlen-mfa-code")?.value || "").trim();
+        if (!payload.mfa_code) {
+          if (st) st.innerHTML = '<div class="alert alert-err">❌ Wpisz kod weryfikacyjny SMS/OTP z OrlenID.</div>';
+          return;
+        }
+      } else {
+        payload.username = ($("#er-myorlen-user")?.value || "").trim();
+        payload.password = $("#er-myorlen-pass")?.value || "";
+        payload.login_mode = $("#er-myorlen-login-mode")?.value || "auto";
+        if (!payload.username || !payload.password) {
+          if (st) st.innerHTML = '<div class="alert alert-err">❌ Podaj login (e-mail / nr klienta) oraz hasło do eBOK myORLEN.</div>';
+          return;
+        }
+      }
+      if (btn) btn.disabled = true;
+      if (st) st.innerHTML = `<div class="muted-note">⏳ ${isMfa ? "Weryfikuję kod SMS OrlenID i synchronizuję faktury…" : "Loguję do eBOK myORLEN i pobieram faktury za gaz…"}</div>`;
+      try {
+        const r = await apiJson("/api/expenses/ereceipts/myorlen/login", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        if (r.mfa_required) {
+          if ($("#er-myorlen-mfa-state")) $("#er-myorlen-mfa-state").value = r.mfa_state_id || "";
+          if ($("#er-myorlen-mfa-msg")) $("#er-myorlen-mfa-msg").textContent = r.message || "Wpisz kod SMS wysłany przez OrlenID.";
+          $("#er-myorlen-mfa-box")?.classList.remove("hidden");
+          $("#er-myorlen-mfa-code")?.focus();
+          if (st) st.innerHTML = `<div class="alert alert-warn">📲 ${esc(r.message || "Wymagany kod SMS z OrlenID")}</div>`;
+          return;
+        }
+        $("#er-myorlen-mfa-box")?.classList.add("hidden");
+        const lnkNote = r.sync?.linked_recurring_title ? ` Powiązano z opłatą „${r.sync.linked_recurring_title}”.` : "";
+        const syncNote = r.sync?.ok
+          ? ` Pobrano ${r.sync.saved_new || 0} nowych faktur (duplikatów: ${r.sync.skipped_duplicate || 0}).${lnkNote}`
+          : (r.sync?.error ? ` Uwaga przy pierwszym syncu: ${r.sync.error}` : "");
+        if (st) st.innerHTML = `<div class="alert alert-ok">✅ Połączono konto eBOK myORLEN <strong>${esc(r.account?.label || "")}</strong>!${esc(syncNote)}</div>`;
+        showToast("🔥 Konto eBOK myORLEN połączone!");
+        resetEReceiptForm();
+        await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
+      } catch (err) {
+        if (st) st.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    $("#btn-er-myorlen-login")?.addEventListener("click", () => submitMyOrlenLogin({ isMfa: false }));
+    $("#btn-er-myorlen-mfa-confirm")?.addEventListener("click", () => submitMyOrlenLogin({ isMfa: true }));
+
     $("#er-account-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const st = $("#er-form-status");
@@ -5137,12 +5365,25 @@
         label: ($("#er-label")?.value || "").trim(),
         owner_id: $("#er-owner")?.value || "przemek",
         default_scope: $("#er-scope")?.value || "HOUSEHOLD",
-        default_beneficiary: $("#er-beneficiary")?.value || "wspolne",
-        auto_sync_interval_minutes: Number($("#er-interval")?.value || 60),
+        default_beneficiary: $("#er-beneficiary")?.value || (prov === "myorlen" ? "dom" : "wspolne"),
+        auto_sync_interval_minutes: Number($("#er-interval")?.value || (prov === "myorlen" ? 360 : 60)),
         enabled: !!$("#er-enabled")?.checked,
-        auto_mark_shopping: !!$("#er-auto-shop")?.checked,
+        auto_mark_shopping: prov === "myorlen" ? false : !!$("#er-auto-shop")?.checked,
       };
-      if (mode === "credentials") {
+      if (mode === "credentials" && prov === "myorlen") {
+        const mu = ($("#er-myorlen-user")?.value || "").trim();
+        const mp = $("#er-myorlen-pass")?.value || "";
+        const mb = ($("#er-myorlen-base")?.value || "").trim();
+        const mlr = $("#er-myorlen-linked-rec")?.value || "";
+        const mag = ($("#er-myorlen-agreement")?.value || "").trim();
+        if (mu) payload.username = mu;
+        if (mp) payload.password = mp;
+        if (mb) payload.api_base_url = mb;
+        if (mlr) payload.linked_recurring_id = Number(mlr);
+        if (mag) payload.agreement_number = mag;
+        payload.login_mode = $("#er-myorlen-login-mode")?.value || "auto";
+        payload.include_forecasts = !!$("#er-myorlen-forecasts")?.checked;
+      } else if (mode === "credentials") {
         const ru = ($("#er-rossmann-user")?.value || "").trim();
         const rp = $("#er-rossmann-pass")?.value || "";
         const rb = ($("#er-rossmann-base")?.value || "").trim();
@@ -5279,7 +5520,8 @@
     const mode = $("#er-auth-mode")?.value || "oauth_token";
     const prov = $("#er-provider")?.value || "lidl";
     $("#er-mode-oauth")?.classList.toggle("hidden", mode !== "oauth_token");
-    $("#er-mode-rossmann")?.classList.toggle("hidden", mode !== "credentials");
+    $("#er-mode-rossmann")?.classList.toggle("hidden", !(mode === "credentials" && prov !== "myorlen"));
+    $("#er-mode-myorlen")?.classList.toggle("hidden", !(mode === "credentials" && prov === "myorlen"));
     $("#er-mode-session")?.classList.toggle("hidden", mode !== "session_token");
     $("#er-mode-imap")?.classList.toggle("hidden", mode !== "imap_email");
     const help = $("#er-oauth-help");
@@ -5287,7 +5529,9 @@
       if (prov === "lidl") {
         help.innerHTML = "Wygeneruj link logowania <strong>Lidl Plus</strong>, zaloguj się w swojej przeglądarce (przejdź ew. SMS) i wklej końcowy adres <code>com.lidlplus.app://callback?code=…</code> albo gotowy <code>refresh_token</code> (np. z <code>lidl-plus auth</code>).";
       } else if (prov === "rossmann") {
-        help.innerHTML = "Dla <strong>Rossmann PL</strong> wybierz tryb <strong>💄 Logowanie Rossmann PL (e-mail + hasło → sesja JWT)</strong> powyżej (nie wymaga PKCE) albo wklej sam token Bearer w trybie <em>Token sesyjny</em>.";
+        help.innerHTML = "Dla <strong>Rossmann PL</strong> wybierz tryb <strong>🔑 Logowanie e-mail + hasło → sesja</strong> powyżej (nie wymaga PKCE) albo wklej sam token Bearer w trybie <em>Token sesyjny</em>.";
+      } else if (prov === "myorlen") {
+        help.innerHTML = "Dla <strong>eBOK myORLEN (Gaz)</strong> wybierz tryb <strong>🔑 Logowanie e-mail + hasło → sesja</strong> powyżej (obsługuje klasyczne eBOK oraz OrlenID + SMS) albo wklej <code>AuthToken</code> w trybie <em>Token sesyjny</em>.";
       } else {
         help.innerHTML = "Wygeneruj link logowania <strong>Moja Biedronka (API v8)</strong>, otwórz go w przeglądarce, wpisz numer telefonu i rozwiąż captchę. <strong>Przed wpisaniem kodu SMS</strong> otwórz Narzędzia deweloperskie (<code>F12</code> → Konsola lub Sieć). Po kodzie SMS skopiuj adres <code>app://cma20.biedronka.pl?code=…</code> (lub cały komunikat <code>Failed to launch…</code> / nagłówek <code>Location:</code>) i wklej poniżej w ciągu ~60 s. Alternatywnie użyj trybu <strong>IMAP</strong> lub importu plików JSON.";
       }
@@ -5297,20 +5541,30 @@
       const ownName = payerLbl($("#er-owner")?.value || "przemek");
       lblInp.placeholder = prov === "lidl"
         ? `np. Lidl Plus — ${ownName}`
-        : (prov === "rossmann" ? `np. Rossmann PL — ${ownName}` : `np. Moja Biedronka — ${ownName}`);
+        : (prov === "rossmann"
+            ? `np. Rossmann PL — ${ownName}`
+            : (prov === "myorlen" ? `np. eBOK myORLEN (Gaz) — ${ownName}` : `np. Moja Biedronka — ${ownName}`));
     }
   }
 
   function resetEReceiptForm() {
     if ($("#er-acc-id")) $("#er-acc-id").value = "";
     if ($("#er-oauth-state")) $("#er-oauth-state").value = "";
-    if ($("#er-form-heading")) $("#er-form-heading").textContent = "➕ Podłącz lub edytuj konto Lidl Plus / Moja Biedronka / Rossmann PL";
+    if ($("#er-myorlen-mfa-state")) $("#er-myorlen-mfa-state").value = "";
+    if ($("#er-form-heading")) $("#er-form-heading").textContent = "➕ Podłącz lub edytuj konto Lidl / Biedronka / Rossmann / myORLEN";
     $("#btn-er-form-reset")?.classList.add("hidden");
     $("#er-oauth-link")?.classList.add("hidden");
     $("#btn-er-oauth-copy")?.classList.add("hidden");
-    ["#er-label", "#er-oauth-code", "#er-refresh-token", "#er-access-token", "#er-sess-refresh-token", "#er-cookie", "#er-imap-pass", "#er-rossmann-user", "#er-rossmann-pass", "#er-rossmann-base"].forEach((s) => {
+    $("#er-myorlen-mfa-box")?.classList.add("hidden");
+    [
+      "#er-label", "#er-oauth-code", "#er-refresh-token", "#er-access-token", "#er-sess-refresh-token",
+      "#er-cookie", "#er-imap-pass", "#er-rossmann-user", "#er-rossmann-pass", "#er-rossmann-base",
+      "#er-myorlen-user", "#er-myorlen-pass", "#er-myorlen-agreement", "#er-myorlen-base", "#er-myorlen-mfa-code",
+    ].forEach((s) => {
       if ($(s)) $(s).value = "";
     });
+    if ($("#er-myorlen-linked-rec")) $("#er-myorlen-linked-rec").value = "";
+    if ($("#er-myorlen-forecasts")) $("#er-myorlen-forecasts").checked = true;
     syncEReceiptModeVisibility();
   }
 
@@ -5319,10 +5573,10 @@
     if (!acc) return;
     if ($("#er-acc-id")) $("#er-acc-id").value = String(acc.account_id);
     if ($("#er-provider")) $("#er-provider").value = acc.provider || "lidl";
-    if ($("#er-auth-mode")) $("#er-auth-mode").value = acc.auth_mode || (acc.provider === "rossmann" ? "credentials" : "oauth_token");
+    if ($("#er-auth-mode")) $("#er-auth-mode").value = acc.auth_mode || ((acc.provider === "rossmann" || acc.provider === "myorlen") ? "credentials" : "oauth_token");
     if ($("#er-label")) $("#er-label").value = acc.label || "";
     if ($("#er-owner")) $("#er-owner").value = acc.owner_id || "przemek";
-    if ($("#er-beneficiary")) $("#er-beneficiary").value = acc.default_beneficiary || "wspolne";
+    if ($("#er-beneficiary")) $("#er-beneficiary").value = acc.default_beneficiary || (acc.provider === "myorlen" ? "dom" : "wspolne");
     if ($("#er-scope")) $("#er-scope").value = acc.default_scope || "HOUSEHOLD";
     if ($("#er-interval")) $("#er-interval").value = String(acc.auto_sync_interval_minutes || 60);
     if ($("#er-enabled")) $("#er-enabled").checked = acc.enabled !== false;
@@ -5331,6 +5585,13 @@
     if ($("#er-rossmann-user")) $("#er-rossmann-user").value = cm.username || "";
     if ($("#er-rossmann-pass")) $("#er-rossmann-pass").value = "";
     if ($("#er-rossmann-base")) $("#er-rossmann-base").value = cm.api_base_url || "";
+    if ($("#er-myorlen-user")) $("#er-myorlen-user").value = cm.username || "";
+    if ($("#er-myorlen-pass")) $("#er-myorlen-pass").value = "";
+    if ($("#er-myorlen-base")) $("#er-myorlen-base").value = cm.api_base_url || "";
+    if ($("#er-myorlen-agreement")) $("#er-myorlen-agreement").value = cm.agreement_number || "";
+    if ($("#er-myorlen-linked-rec")) $("#er-myorlen-linked-rec").value = cm.linked_recurring_id ? String(cm.linked_recurring_id) : "";
+    if ($("#er-myorlen-forecasts")) $("#er-myorlen-forecasts").checked = cm.include_forecasts !== false;
+    $("#er-myorlen-mfa-box")?.classList.add("hidden");
     if ($("#er-api-base")) $("#er-api-base").value = cm.api_base_url || "";
     if ($("#er-receipts-ep")) $("#er-receipts-ep").value = cm.receipts_endpoint || "";
     if ($("#er-app-version")) $("#er-app-version").value = cm.app_version || "";
@@ -5350,6 +5611,18 @@
     try {
       const data = await apiJson("/api/expenses/ereceipts/accounts");
       eReceiptAccountsCache = data.accounts || [];
+      const recSel = $("#er-myorlen-linked-rec");
+      if (recSel && Array.isArray(data.recurring_bills)) {
+        const prevVal = recSel.value;
+        const opts = ['<option value="">🔍 Auto-dopasuj opłatę „Gaz / PGNiG / myORLEN” (także dodaną później)</option>'];
+        for (const r of data.recurring_bills) {
+          const tag = r.is_variable_amount ? "〰️ zmienna" : "💵 stała";
+          const star = r.is_gas_candidate ? "🔥 " : "";
+          opts.push(`<option value="${Number(r.recurring_id)}">${star}${esc(r.title)} (${tag})${r.active === false ? " [wstrzymana]" : ""}</option>`);
+        }
+        recSel.innerHTML = opts.join("");
+        if (prevVal) recSel.value = prevVal;
+      }
       document.querySelectorAll(".ledger-vault-opt").forEach((el) => {
         el.hidden = !data.debug_mode;
       });

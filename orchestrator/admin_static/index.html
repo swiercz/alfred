@@ -1497,6 +1497,7 @@
                 <option value="eparagon_lidl">🟡 Lidl Plus (e-paragon)</option>
                 <option value="eparagon_biedronka">🐞 Biedronka (e-paragon)</option>
                 <option value="eparagon_rossmann">💄 Rossmann PL (e-paragon)</option>
+                <option value="eparagon_myorlen">🔥 myORLEN (gaz)</option>
                 <option value="receipt">🧾 Paragon (OCR)</option>
                 <option value="invoice">📄 Faktura</option>
                 <option value="payment_confirmation">🏦 Potwierdzenie płatności</option>
@@ -1546,6 +1547,7 @@
               <div class="btn-row" style="gap:6px;flex-wrap:wrap">
                 <button type="button" class="btn btn-primary btn-sm" data-goto-exp-add="bill_recurring">➕ Dodaj opłatę cykliczną</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-goto-exp-add="bill_onetime">➕ Jednorazowa opłata / Skan</button>
+                <button type="button" id="btn-rec-backfill-open" class="btn btn-secondary btn-sm" title="Zaksięguj wybrane stałe opłaty wstecz za wybrany zakres dat (bez duplikatów)">📅 Zaksięguj stałe wstecz</button>
                 <button type="button" id="btn-rec-materialize" class="btn btn-secondary btn-sm">⚡ Nalicz należne stałe teraz</button>
               </div>
             </div>
@@ -1726,8 +1728,8 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>🏪 Automatyczne E-Paragony — Lidl Plus, Moja Biedronka &amp; Rossmann PL</h2>
-                <div class="muted-note mt-4">Podłącz konta <strong>Lidl Plus (PL)</strong>, <strong>Moja Biedronka</strong> oraz <strong>Rossmann PL</strong> dla domowników (każdy domownik może mieć własne konto). Alfred automatycznie pobiera e-paragony i historię zakupów (stacjonarnych i online), zapisuje dokładne pozycje z wagą/sztukami i rabatami, deduplikuje względem paragonów OCR, archiwizuje oryginał w <code>/data/assets/receipts/</code> i aktualizuje pamięć L3 (<code>finance</code>).</div>
+                <h2>🏪 Automatyczne E-Paragony i Rachunki — Lidl, Biedronka, Rossmann &amp; myORLEN</h2>
+                <div class="muted-note mt-4">Podłącz konta <strong>Lidl Plus (PL)</strong>, <strong>Moja Biedronka</strong>, <strong>Rossmann PL</strong> oraz <strong>eBOK myORLEN (Gaz)</strong> dla domowników. Alfred automatycznie pobiera paragony i faktury za gaz, wiąże rachunki za gaz z istniejącymi lub dodanymi później <strong>Opłatami zmiennymi</strong>, deduplikuje względem OCR i wpisów ręcznych oraz archiwizuje oryginały (JSON/PDF) w <code>/data/assets/receipts/</code>.</div>
               </div>
               <div class="btn-row">
                 <select id="er-sync-days" class="select-sm" title="Zakres czasowy historii (backfill) dla zaznaczonych kont e-paragonów">
@@ -1749,6 +1751,7 @@
                 <option value="lidl">🟡 Lidl Plus</option>
                 <option value="biedronka">🐞 Moja Biedronka</option>
                 <option value="rossmann">💄 Rossmann PL</option>
+                <option value="myorlen">🔥 eBOK myORLEN (Gaz)</option>
               </select>
               <select id="er-filter-status" class="select-sm" title="Filtruj po statusie konta">
                 <option value="">Wszystkie statusy</option>
@@ -1767,6 +1770,7 @@
                 <button type="button" class="chip" data-er-sel-preset="lidl">🟡 Tylko Lidl</button>
                 <button type="button" class="chip" data-er-sel-preset="biedronka">🐞 Tylko Biedronka</button>
                 <button type="button" class="chip" data-er-sel-preset="rossmann">💄 Tylko Rossmann</button>
+                <button type="button" class="chip" data-er-sel-preset="myorlen">🔥 Tylko myORLEN</button>
                 <button type="button" class="chip" data-er-sel-preset="none">☐ Odznacz</button>
                 <span id="er-selected-count-pill" class="pill pill-blue">Zaznaczono: 0</span>
               </div>
@@ -1785,8 +1789,8 @@
           <div class="card mt-12">
             <div class="card-header">
               <div>
-                <h2 id="er-form-heading">➕ Podłącz lub edytuj konto Lidl Plus / Moja Biedronka / Rossmann PL</h2>
-                <div class="muted-note mt-4">Obsługiwane są 4 tryby: <strong>Logowanie Rossmann PL</strong> (e-mail + hasło → zapisywana jest wyłącznie odświeżana sesja JWT, nigdy hasło), <strong>OAuth2 PKCE</strong> (Lidl Plus / Biedronka — logowanie w Twojej przeglądarce), <strong>Token sesyjny / API</strong> (Bearer) oraz <strong>Automatyczna skrzynka IMAP</strong>.</div>
+                <h2 id="er-form-heading">➕ Podłącz lub edytuj konto Lidl / Biedronka / Rossmann / myORLEN</h2>
+                <div class="muted-note mt-4">Obsługiwane są 4 tryby: <strong>Logowanie bezpośrednie</strong> (Rossmann PL oraz eBOK myORLEN / OrlenID + ew. kod SMS — zapisywana jest wyłącznie sesja/token, nigdy hasło), <strong>OAuth2 PKCE</strong> (Lidl Plus / Biedronka), <strong>Token sesyjny / API</strong> oraz <strong>Automatyczna skrzynka IMAP</strong>.</div>
               </div>
               <button type="button" id="btn-er-form-reset" class="btn btn-secondary btn-sm hidden">✖ Anuluj edycję</button>
             </div>
@@ -1796,20 +1800,21 @@
               <input type="hidden" id="er-oauth-state" value="" />
               <div class="controls-grid">
                 <label>
-                  Sieć sklepów
+                  Sieć / Dostawca
                   <select id="er-provider">
                     <option value="lidl">🟡 Lidl Plus (PL)</option>
                     <option value="biedronka">🐞 Moja Biedronka</option>
                     <option value="rossmann">💄 Rossmann PL (Klub Rossmann)</option>
+                    <option value="myorlen">🔥 eBOK myORLEN (Gaz / PGNiG)</option>
                   </select>
                 </label>
                 <label>
                   Tryb połączenia
                   <select id="er-auth-mode">
                     <option value="oauth_token">🔐 OAuth2 PKCE / Refresh Token (Lidl Plus / Biedronka)</option>
-                    <option value="credentials">💄 Logowanie Rossmann PL (e-mail + hasło → sesja JWT)</option>
-                    <option value="imap_email">📧 Automatyczna skrzynka IMAP (Biedronka / Lidl / Rossmann)</option>
-                    <option value="session_token">🔑 Token sesyjny Bearer / własny endpoint API</option>
+                    <option value="credentials">🔑 Logowanie e-mail + hasło → sesja (Rossmann PL / eBOK myORLEN)</option>
+                    <option value="imap_email">📧 Automatyczna skrzynka IMAP (wszystkie sieci)</option>
+                    <option value="session_token">🪙 Token sesyjny Bearer / AuthToken / własny endpoint API</option>
                   </select>
                 </label>
                 <label>
@@ -1938,6 +1943,59 @@
                 </div>
               </div>
 
+              <!-- Mode E: eBOK myORLEN (PGNiG Gaz) Direct Login / OrlenID SSO + Optional SMS MFA -->
+              <div id="er-mode-myorlen" class="subcard mt-12 hidden">
+                <div class="dbg-sec-title">🔥 Logowanie do eBOK myORLEN (Gaz / dawne PGNiG eBOK)</div>
+                <div class="muted-note mt-4">Podaj e-mail (lub numer klienta) oraz hasło z <code>ebok.myorlen.pl</code>. Alfred obsługuje zarówno klasyczne konto eBOK, jak i <strong>OrlenID (z opcjonalnym kodem SMS)</strong>. Hasło <strong>nie jest zapisywane</strong> — zapamiętywana jest wyłącznie odświeżana sesja (token / cookies). Pobrane faktury trafiają bezpośrednio do sekcji <strong>Opłaty</strong> i automatycznie łączą się z istniejącą (lub dodaną później) opłatą zmienną za gaz!</div>
+                <input type="hidden" id="er-myorlen-mfa-state" value="" />
+                <div class="controls-grid mt-8">
+                  <label>
+                    Login / e-mail lub nr klienta eBOK
+                    <input type="text" id="er-myorlen-user" placeholder="twoj.email@domena.pl" autocomplete="username" />
+                  </label>
+                  <label>
+                    Hasło eBOK / OrlenID (jednorazowe — nie zapisujemy)
+                    <input type="password" id="er-myorlen-pass" placeholder="••••••••" autocomplete="current-password" />
+                  </label>
+                  <label>
+                    Metoda logowania
+                    <select id="er-myorlen-login-mode">
+                      <option value="auto">🔄 Auto (klasyczne eBOK → OrlenID)</option>
+                      <option value="classic">🔑 Klasyczne logowanie eBOK</option>
+                      <option value="orlenid">🛡️ OrlenID SSO (Keycloak / SMS)</option>
+                    </select>
+                  </label>
+                  <label>
+                    Powiąż z opłatą (Opłaty zmienne)
+                    <select id="er-myorlen-linked-rec">
+                      <option value="">🔍 Auto-dopasuj opłatę „Gaz / PGNiG / myORLEN” (także dodaną później)</option>
+                    </select>
+                  </label>
+                  <label>
+                    Nr umowy (opcjonalnie — gdy masz kilka umów)
+                    <input type="text" id="er-myorlen-agreement" placeholder="zostaw puste = wszystkie umowy" />
+                  </label>
+                  <label>
+                    Bazowy URL eBOK (opcjonalnie)
+                    <input type="text" id="er-myorlen-base" placeholder="https://ebok.myorlen.pl" />
+                  </label>
+                </div>
+                <div class="controls-toggles mt-8">
+                  <label class="chk"><input type="checkbox" id="er-myorlen-forecasts" checked /> 📊 Pobieraj również faktury prognozowe (oprócz rozliczeniowych)</label>
+                </div>
+                <div class="btn-row mt-8">
+                  <button type="button" id="btn-er-myorlen-login" class="btn btn-primary btn-sm">🔥 Zaloguj do eBOK myORLEN i połącz konto</button>
+                </div>
+                <div id="er-myorlen-mfa-box" class="subcard mt-8 hidden" style="border-color:rgba(245,158,11,0.5)">
+                  <div class="dbg-sec-title">📲 Kod weryfikacyjny SMS / OTP (OrlenID)</div>
+                  <div class="muted-note mt-4" id="er-myorlen-mfa-msg">Wpisz kod SMS wysłany przez OrlenID, aby dokończyć połączenie konta.</div>
+                  <div class="btn-row mt-8" style="align-items:center">
+                    <input type="text" id="er-myorlen-mfa-code" placeholder="np. 123456" autocomplete="one-time-code" style="max-width:180px" />
+                    <button type="button" id="btn-er-myorlen-mfa-confirm" class="btn btn-primary btn-sm">✅ Potwierdź kod SMS i połącz</button>
+                  </div>
+                </div>
+              </div>
+
               <!-- Mode C: Automatic IMAP Email Inbox -->
               <div id="er-mode-imap" class="subcard mt-12 hidden">
                 <div class="dbg-sec-title">📧 Automatyczne pobieranie e-paragonów ze skrzynki IMAP (SSL/TLS)</div>
@@ -1986,6 +2044,7 @@
                 <option value="biedronka">🐞 Moja Biedronka</option>
                 <option value="lidl">🟡 Lidl Plus</option>
                 <option value="rossmann">💄 Rossmann PL</option>
+                <option value="myorlen">🔥 eBOK myORLEN (Gaz)</option>
               </select>
               <select id="er-imp-payer" style="width:130px">
                 <option value="przemek">Płatnik: Przemek</option>
@@ -6365,6 +6424,60 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <button type="submit" class="btn btn-primary">💸 Zaksięguj i przesuń termin</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Backfill Fixed Recurring Bills Across a Historical Date Range -->
+  <div id="recurring-backfill-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" style="max-width:680px">
+      <div class="card-header">
+        <div>
+          <h2>📅 Zaksięguj stałe opłaty wstecz (Backfill)</h2>
+          <div class="muted-note mt-4">Automatycznie generuje brakujące wpisy historyczne dla zaznaczonych <strong>stałych opłat cyklicznych</strong> w wybranym okresie. Wpisy już zaksięgowane w danym miesiącu są bezpiecznie pomijane (zero duplikatów).</div>
+        </div>
+        <button type="button" id="btn-rec-bf-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+      <div class="mt-8">
+        <div class="quick-prompts" style="gap:6px;flex-wrap:wrap;align-items:center">
+          <span class="muted-note" style="font-size:12px">Szybki zakres:</span>
+          <button type="button" class="chip" data-rec-bf-preset="3m">Ostatnie 3 mies.</button>
+          <button type="button" class="chip" data-rec-bf-preset="6m">Ostatnie 6 mies.</button>
+          <button type="button" class="chip" data-rec-bf-preset="12m">Ostatnie 12 mies.</button>
+          <button type="button" class="chip" data-rec-bf-preset="ytd">Bieżący rok (YTD)</button>
+          <button type="button" class="chip" data-rec-bf-preset="prev_year">Poprzedni rok</button>
+        </div>
+        <div class="grid-2 mt-8" style="gap:10px">
+          <div class="edit-field-row">
+            <label>Od daty *</label>
+            <input type="date" id="rec-bf-from" required />
+          </div>
+          <div class="edit-field-row">
+            <label>Do daty *</label>
+            <input type="date" id="rec-bf-to" required />
+          </div>
+        </div>
+        <div class="mt-12">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong style="font-size:13px">Wybierz stałe opłaty cykliczne:</strong>
+            <div class="quick-prompts" style="gap:6px">
+              <button type="button" class="chip" id="btn-rec-bf-sel-all">☑️ Zaznacz wszystkie</button>
+              <button type="button" class="chip" id="btn-rec-bf-sel-none">☐ Odznacz</button>
+            </div>
+          </div>
+          <div id="rec-bf-rules-list" class="subcard mt-6" style="max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:8px 10px"></div>
+          <div id="rec-bf-var-note" class="muted-note mt-4" style="font-size:11.5px"></div>
+        </div>
+        <div class="controls-toggles mt-8">
+          <label class="chk" title="Gdy odznaczone, możesz zaksięgować nowo dodaną stałą opłatę również za miesiące przed jej domyślną datą startu"><input type="checkbox" id="rec-bf-respect-start" /> Ogranicz do dat od „Data startu” każdej opłaty</label>
+          <label class="chk"><input type="checkbox" id="rec-bf-include-inactive" /> Pokaż też wstrzymane opłaty stałe</label>
+        </div>
+        <div id="rec-bf-preview" class="mt-10"></div>
+        <div class="btn-row mt-12" style="justify-content:flex-end;gap:8px;flex-wrap:wrap">
+          <button type="button" id="btn-rec-bf-cancel" class="btn btn-secondary">Anuluj</button>
+          <button type="button" id="btn-rec-bf-preview" class="btn btn-secondary">👁️ Podgląd (bez zapisu)</button>
+          <button type="button" id="btn-rec-bf-run" class="btn btn-primary">✅ Zaksięguj stałe wstecz</button>
+        </div>
+      </div>
     </div>
   </div>
 

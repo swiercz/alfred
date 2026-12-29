@@ -5780,6 +5780,24 @@ class AdminExtensions:
         mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
         return {"ok": True, **mgr.materialize_due_recurring()}
 
+    def backfill_recurring_expenses(self, body: dict[str, Any]) -> dict[str, Any]:
+        mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        date_from = str(body.get("date_from") or "").strip()
+        if not date_from:
+            raise ValueError("Podaj datę początkową (date_from) dla backfillu opłat stałych.")
+        date_to = str(body.get("date_to") or "").strip() or None
+        raw_ids = body.get("recurring_ids")
+        rids = [int(x) for x in raw_ids if str(x).strip().isdigit()] if isinstance(raw_ids, list) else None
+        return mgr.backfill_recurring_expenses(
+            date_from=date_from,
+            date_to=date_to,
+            recurring_ids=rids if rids else None,
+            respect_start_date=bool(body.get("respect_start_date", False)),
+            include_inactive=bool(body.get("include_inactive", False)),
+            dry_run=bool(body.get("dry_run", False)),
+            include_vaults=bool(self.ctx.debug_mode),
+        )
+
     def sync_expenses_signal_board(self, *, month: str = "", force_new: bool = False) -> dict[str, Any]:
         board, hh = self._signal_board()
         if hh is None or board.signal is None or getattr(board.signal, "dry_run", True):
@@ -7058,10 +7076,28 @@ class AdminExtensions:
             if hasattr(self.ctx.pg, "list_receipt_provider_accounts")
             else []
         )
+        recurring_bills: list[dict[str, Any]] = []
+        try:
+            mgr = ExpenseManager(self.ctx.pg)
+            for r in mgr.list_recurring(include_vaults=bool(self.ctx.debug_mode)):
+                recurring_bills.append(
+                    {
+                        "recurring_id": int(r["recurring_id"]),
+                        "title": str(r.get("title") or ""),
+                        "merchant": str(r.get("merchant") or ""),
+                        "is_variable_amount": bool(r.get("is_variable_amount", False)),
+                        "cadence": str(r.get("cadence") or "monthly"),
+                        "active": bool(r.get("active", True)),
+                        "is_gas_candidate": bool(mgr.is_gas_utility_recurring(r)),
+                    }
+                )
+        except Exception:
+            recurring_bills = []
         return {
             "ok": True,
             "debug_mode": bool(self.ctx.debug_mode),
             "accounts": accounts,
+            "recurring_bills": recurring_bills,
             "providers": [
                 {
                     "id": "lidl",
@@ -7087,6 +7123,17 @@ class AdminExtensions:
                     "icon": "💄",
                     "supports_oauth_pkce": False,
                     "supports_credentials_login": True,
+                    "supports_imap": True,
+                    "supports_file_import": True,
+                    "redirect_uri": "",
+                },
+                {
+                    "id": "myorlen",
+                    "name": "eBOK myORLEN (Gaz)",
+                    "icon": "🔥",
+                    "supports_oauth_pkce": False,
+                    "supports_credentials_login": True,
+                    "supports_mfa": True,
                     "supports_imap": True,
                     "supports_file_import": True,
                     "redirect_uri": "",
@@ -7215,13 +7262,110 @@ class AdminExtensions:
                 sync_res = {"ok": False, "error": str(exc)[:220]}
         return {"ok": True, "account": self.ctx.pg.get_receipt_provider_account(int(acc["account_id"])), "sync": sync_res}
 
+    def login_myorlen_ereceipt_account(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Log in to eBOK myORLEN (classic or OrlenID SSO + optional SMS/OTP), save ONLY session tokens, and optionally sync."""
+        import secrets as _secrets  # noqa: PLC0415
+        from orchestrator.ereceipts import (  # noqa: PLC0415
+            MYORLEN_DEFAULT_BASE_URL,
+            complete_myorlen_mfa,
+            login_myorlen_account,
+        )
+
+        if not hasattr(self, "_myorlen_mfa_states"):
+            self._myorlen_mfa_states: dict[str, dict[str, Any]] = {}
+        now_ts = time.time()
+        self._myorlen_mfa_states = {
+            k: v for k, v in self._myorlen_mfa_states.items() if (now_ts - float(v.get("created_ts") or 0)) < 1800
+        }
+
+        mfa_state_id = str(body.get("mfa_state_id") or "").strip()
+        mfa_code = str(body.get("mfa_code") or "").strip()
+        extra_meta: dict[str, Any] = {}
+        if body.get("linked_recurring_id") not in (None, "", 0, "0"):
+            extra_meta["linked_recurring_id"] = int(body["linked_recurring_id"])
+        if str(body.get("agreement_number") or "").strip():
+            extra_meta["agreement_number"] = str(body["agreement_number"]).strip()
+        if "include_forecasts" in body:
+            extra_meta["include_forecasts"] = bool(body.get("include_forecasts", True))
+
+        if mfa_state_id:
+            st_rec = self._myorlen_mfa_states.get(mfa_state_id)
+            if not st_rec:
+                raise ValueError("Sesja weryfikacji SMS OrlenID wygasła — rozpocznij logowanie ponownie.")
+            if not mfa_code:
+                raise ValueError("Wpisz kod weryfikacyjny SMS/OTP z OrlenID.")
+            creds = complete_myorlen_mfa(mfa_code, mfa_state=st_rec["mfa_state"])
+            self._myorlen_mfa_states.pop(mfa_state_id, None)
+            merged_meta = {**dict(st_rec.get("meta") or {}), **extra_meta}
+            creds.update(merged_meta)
+            aid_raw = body.get("account_id") if body.get("account_id") not in (None, "", 0, "0") else st_rec.get("account_id")
+            form_ctx = st_rec
+        else:
+            username = str(body.get("username") or "").strip()
+            password = str(body.get("password") or "")
+            login_mode = str(body.get("login_mode") or "auto").strip().lower()
+            api_base = str(body.get("api_base_url") or MYORLEN_DEFAULT_BASE_URL).strip() or MYORLEN_DEFAULT_BASE_URL
+            if not username or not password:
+                raise ValueError("Podaj login (e-mail / nr klienta) i hasło do eBOK myORLEN.")
+            res = login_myorlen_account(username, password, login_mode=login_mode, base_url=api_base)
+            if res.get("mfa_required"):
+                sid = _secrets.token_urlsafe(18)
+                self._myorlen_mfa_states[sid] = {
+                    "mfa_state": res["mfa_state"],
+                    "account_id": body.get("account_id"),
+                    "label": str(body.get("label") or "").strip(),
+                    "owner_id": str(body.get("owner_id") or "przemek").strip().lower(),
+                    "default_scope": str(body.get("default_scope") or "HOUSEHOLD").strip(),
+                    "default_beneficiary": str(body.get("default_beneficiary") or "dom").strip().lower(),
+                    "auto_sync_interval_minutes": int(body.get("auto_sync_interval_minutes") or 360),
+                    "enabled": bool(body.get("enabled", True)),
+                    "meta": extra_meta,
+                    "created_ts": now_ts,
+                }
+                return {
+                    "ok": True,
+                    "mfa_required": True,
+                    "mfa_state_id": sid,
+                    "message": str(res.get("message") or "Wpisz kod SMS/OTP z OrlenID."),
+                }
+            creds = {**dict(res["credentials"]), **extra_meta}
+            aid_raw = body.get("account_id")
+            form_ctx = body
+
+        aid = int(aid_raw) if aid_raw not in (None, "", 0, "0") else None
+        acc = self.ctx.pg.upsert_receipt_provider_account(
+            account_id=aid,
+            provider="myorlen",
+            label=str(body.get("label") or form_ctx.get("label") or ""),
+            owner_id=str(body.get("owner_id") or form_ctx.get("owner_id") or "przemek"),
+            default_scope=str(body.get("default_scope") or form_ctx.get("default_scope") or "HOUSEHOLD"),
+            default_beneficiary=str(body.get("default_beneficiary") or form_ctx.get("default_beneficiary") or "dom"),
+            country="PL",
+            language="pl",
+            auth_mode="credentials",
+            credentials=creds,
+            enabled=bool(body.get("enabled", form_ctx.get("enabled", True))),
+            auto_sync_interval_minutes=int(body.get("auto_sync_interval_minutes") or form_ctx.get("auto_sync_interval_minutes") or 360),
+            auto_mark_shopping=False,
+            status="connected",
+            last_error="",
+        )
+        sync_res = None
+        if bool(body.get("sync_now", True)):
+            try:
+                sync_res = self.sync_ereceipt_account(int(acc["account_id"]), max_pages=6, days=180)
+            except Exception as exc:
+                sync_res = {"ok": False, "error": str(exc)[:220]}
+        return {"ok": True, "mfa_required": False, "account": self.ctx.pg.get_receipt_provider_account(int(acc["account_id"])), "sync": sync_res}
+
     def save_ereceipt_account(self, body: dict[str, Any]) -> dict[str, Any]:
         prov = str(body.get("provider") or "lidl").strip().lower()
-        mode = str(body.get("auth_mode") or ("credentials" if prov == "rossmann" else "oauth_token")).strip().lower()
-        # If Rossmann credentials (username + password) were submitted through the generic save form,
-        # exchange them immediately for a JWT session instead of persisting the raw password.
+        mode = str(body.get("auth_mode") or ("credentials" if prov in ("rossmann", "myorlen") else "oauth_token")).strip().lower()
+        # Exchange plaintext password immediately for session tokens (never persist raw passwords!)
         if prov == "rossmann" and mode == "credentials" and str(body.get("password") or ""):
             return self.login_rossmann_ereceipt_account({**body, "sync_now": bool(body.get("sync_now", False))})
+        if prov == "myorlen" and mode == "credentials" and (str(body.get("password") or "") or str(body.get("mfa_state_id") or "")):
+            return self.login_myorlen_ereceipt_account({**body, "sync_now": bool(body.get("sync_now", False))})
         aid_raw = body.get("account_id")
         aid = int(aid_raw) if aid_raw not in (None, "", 0, "0") else None
         creds: dict[str, Any] = {}
@@ -7234,6 +7378,8 @@ class AdminExtensions:
             "api_base_url",
             "receipts_endpoint",
             "client_id",
+            "linked_recurring_id",
+            "agreement_number",
             "imap_host",
             "imap_port",
             "imap_user",
@@ -7242,21 +7388,33 @@ class AdminExtensions:
         ):
             if k in body and body[k] is not None and str(body[k]).strip() != "":
                 creds[k] = body[k]
+        if "include_forecasts" in body:
+            creds["include_forecasts"] = bool(body.get("include_forecasts", True))
         acc = self.ctx.pg.upsert_receipt_provider_account(
             account_id=aid,
             provider=prov,
             label=str(body.get("label") or ""),
             owner_id=str(body.get("owner_id") or "przemek"),
             default_scope=str(body.get("default_scope") or "HOUSEHOLD"),
-            default_beneficiary=str(body.get("default_beneficiary") or "wspolne"),
+            default_beneficiary=str(body.get("default_beneficiary") or ("dom" if prov == "myorlen" else "wspolne")),
             country=str(body.get("country") or "PL"),
             language=str(body.get("language") or "pl"),
             auth_mode=mode,
             credentials=creds or None,
             enabled=bool(body.get("enabled", True)),
-            auto_sync_interval_minutes=int(body.get("auto_sync_interval_minutes") or 60),
-            auto_mark_shopping=bool(body.get("auto_mark_shopping", False)),
+            auto_sync_interval_minutes=int(body.get("auto_sync_interval_minutes") or (360 if prov == "myorlen" else 60)),
+            auto_mark_shopping=bool(body.get("auto_mark_shopping", False)) if prov != "myorlen" else False,
         )
+        # If user explicitly linked a recurring bill on an existing myORLEN account, retroactively link existing invoices!
+        if prov == "myorlen" and creds.get("linked_recurring_id") and str(creds["linked_recurring_id"]).isdigit():
+            try:
+                ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches).link_provider_expenses_to_recurring(
+                    int(creds["linked_recurring_id"]),
+                    provider_source="eparagon_myorlen",
+                    include_vaults=bool(self.ctx.debug_mode),
+                )
+            except Exception:
+                pass
         return {"ok": True, "account": acc}
 
     def delete_ereceipt_account(self, account_id: int) -> dict[str, Any]:

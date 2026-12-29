@@ -13380,6 +13380,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.bulk_recurring_action(body))
                 elif path == "/api/expenses/recurring/materialize":
                     self._send_json(ctx.ext.materialize_recurring_now())
+                elif path == "/api/expenses/recurring/backfill":
+                    self._send_json(ctx.ext.backfill_recurring_expenses(body))
                 elif path == "/api/expenses/vehicles/add":
                     self._send_json(ctx.ext.add_vehicle_entry(body))
                 elif path == "/api/expenses/vehicles/update":
@@ -13399,6 +13401,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.complete_ereceipt_oauth(body))
                 elif path == "/api/expenses/ereceipts/rossmann/login":
                     self._send_json(ctx.ext.login_rossmann_ereceipt_account(body))
+                elif path == "/api/expenses/ereceipts/myorlen/login":
+                    self._send_json(ctx.ext.login_myorlen_ereceipt_account(body))
                 elif path == "/api/expenses/ereceipts/accounts/save":
                     self._send_json(ctx.ext.save_ereceipt_account(body))
                 elif path == "/api/expenses/ereceipts/accounts/delete":
