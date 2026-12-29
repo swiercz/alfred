@@ -2930,7 +2930,14 @@
         } else if (isOnce) {
           amtCell = `<strong>${fmtPln(r.amount, r.currency)}</strong><div class="muted-note" style="font-size:11px">opłata jednorazowa</div>`;
         } else {
-          amtCell = `<strong>${fmtPln(r.amount, r.currency)}</strong><div class="muted-note" style="font-size:11px">~${fmtPln(r.monthly_equivalent, r.currency)}/mies.</div>`;
+          const hist = Array.isArray(r.amount_history) ? r.amount_history : [];
+          const nextChg = r.next_rate_change && r.next_rate_change.effective_from
+            ? `<div class="rec-next-rate-pill" title="Zaplanowana zmiana stawki (nie zmieni już zaksięgowanych wpisów)">↗ od ${esc(fmtDateOnly(r.next_rate_change.effective_from))}: ${fmtPln(r.next_rate_change.amount, r.currency)}</div>`
+            : "";
+          const histBadge = hist.length > 1
+            ? `<div class="rec-rate-hist-badge" title="${esc("Historia stawek:\n" + hist.map((h) => `• od ${fmtDateOnly(h.effective_from)}: ${fmtPln(h.amount, r.currency)}${h.note ? ` (${h.note})` : ""}`).join("\n"))}">📈 ${hist.length} ${hist.length <= 4 ? "stawki" : "stawek"}</div>`
+            : "";
+          amtCell = `<strong>${fmtPln(r.amount, r.currency)}</strong><div class="muted-note" style="font-size:11px">~${fmtPln(r.monthly_equivalent, r.currency)}/mies.</div>${nextChg}${histBadge}`;
         }
         const vehTag = r.vehicle_name ? ` <span class="pill pill-warn" style="font-size:10px;padding:1px 5px">🚗 ${esc(r.vehicle_name)}</span>` : "";
         const statePill = r.active
@@ -4201,10 +4208,193 @@
     if (prefix === "rec-edit") payerSplitControllers.recEdit?.syncExternal?.();
   }
 
+  let recEditRateCtx = { origAmount: null, nextDue: "", loggedCount: 0, currency: "PLN", historyDraft: [], historyDirty: false };
+  let recLogRateCtx = { rule: null, amountTouched: false };
+
+  function _parseRateNum(v) {
+    const s = String(v ?? "").trim().replace(/\s+/g, "").replace(",", ".");
+    if (!s) return null;
+    const n = Number(s);
+    return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
+  }
+
+  function _resolveRecAmountForDate(rec, isoDate) {
+    if (!rec || rec.is_variable_amount || (rec.amount == null && rec.base_amount == null)) return null;
+    const hist = Array.isArray(rec.amount_history) ? rec.amount_history : [];
+    const target = String(isoDate || todayIso()).slice(0, 10);
+    if (hist.length) {
+      let chosen = null;
+      for (const h of hist) {
+        if (String(h.effective_from || "") <= target) chosen = h;
+        else break;
+      }
+      if (chosen && chosen.amount != null) return Number(chosen.amount);
+      if (hist[0]?.amount != null) return Number(hist[0].amount);
+    }
+    return rec.amount != null ? Number(rec.amount) : (rec.base_amount != null ? Number(rec.base_amount) : null);
+  }
+
+  function renderRecEditHistoryRows() {
+    const listEl = $("#rec-edit-history-rows");
+    const cntEl = $("#rec-edit-history-count");
+    const rows = recEditRateCtx.historyDraft || [];
+    if (cntEl) cntEl.textContent = String(rows.length);
+    if (!listEl) return;
+    if (!rows.length) {
+      listEl.innerHTML = `<div class="muted-note" style="font-size:11.5px">Brak zapisanych zmian stawek — pierwsza zmiana kwoty automatycznie utworzy historię (z zachowaniem poprzedniej stawki).</div>`;
+      return;
+    }
+    listEl.innerHTML = rows
+      .map(
+        (h, idx) => `<div class="rec-rate-hist-row" data-hist-idx="${idx}">
+          <input type="date" class="rec-hist-date" value="${esc(h.effective_from || "")}" title="Obowiązuje od daty" />
+          <input type="text" class="rec-hist-amt" value="${esc(h.amount != null ? String(h.amount) : "")}" placeholder="np. 524,00" title="Kwota (${esc(recEditRateCtx.currency)})" />
+          <input type="text" class="rec-hist-note" value="${esc(h.note || "")}" placeholder="Opis (opcjonalnie)" maxlength="140" />
+          <button type="button" class="btn btn-ghost btn-xs rec-hist-del" data-hist-del="${idx}" title="Usuń wpis z harmonogramu">✕</button>
+        </div>`
+      )
+      .join("");
+  }
+
+  function collectRecEditHistoryDraft() {
+    const listEl = $("#rec-edit-history-rows");
+    if (!listEl) return recEditRateCtx.historyDraft || [];
+    const out = [];
+    listEl.querySelectorAll(".rec-rate-hist-row").forEach((row) => {
+      const d = (row.querySelector(".rec-hist-date")?.value || "").trim();
+      const amt = _parseRateNum(row.querySelector(".rec-hist-amt")?.value);
+      const note = (row.querySelector(".rec-hist-note")?.value || "").trim();
+      if (d && amt != null) {
+        out.push({ effective_from: d, amount: amt, note });
+      }
+    });
+    return out;
+  }
+
+  function syncRecEditAmountChangeUI() {
+    const isVar = !!$("#rec-edit-variable")?.checked;
+    const cad = $("#rec-edit-cadence")?.value || "monthly";
+    const isOnce = cad === "once";
+    const typedAmt = _parseRateNum($("#rec-edit-amount")?.value);
+    const immNote = $("#rec-edit-immutable-note");
+    const chgBox = $("#rec-edit-amount-change-box");
+    const histDet = $("#rec-edit-history-details");
+
+    if (immNote) {
+      if (!isVar && !isOnce && recEditRateCtx.loggedCount > 0) {
+        immNote.innerHTML = `🛡️ Zmiana kwoty opłaty stałej dotyczy <strong>wyłącznie przyszłych płatności</strong> — już zaksięgowane instancje (<strong>${recEditRateCtx.loggedCount}</strong> szt.) pozostaną bez zmian.`;
+        immNote.classList.remove("hidden");
+      } else {
+        immNote.classList.add("hidden");
+      }
+    }
+    if (histDet) {
+      histDet.classList.toggle("hidden", isVar || isOnce);
+    }
+    const amtChanged =
+      !isVar &&
+      !isOnce &&
+      typedAmt != null &&
+      recEditRateCtx.origAmount != null &&
+      Math.abs(typedAmt - recEditRateCtx.origAmount) >= 0.005;
+    if (chgBox) {
+      chgBox.classList.toggle("hidden", !amtChanged);
+    }
+    const nextBtn = $("#btn-rec-edit-eff-next");
+    if (nextBtn) {
+      const nd = ($("#rec-edit-next-due")?.value || recEditRateCtx.nextDue || "").trim();
+      nextBtn.textContent = nd ? `Od nast. terminu (${fmtDateOnly(nd)})` : "Od nast. terminu";
+      nextBtn.classList.toggle("hidden", !nd);
+    }
+  }
+
+  function syncRecLogUpdateRuleBox() {
+    const wrap = $("#rec-log-update-rule-wrap");
+    const chk = $("#rec-log-update-rule");
+    const lbl = $("#rec-log-update-rule-lbl");
+    const r = recLogRateCtx.rule;
+    if (!wrap || !chk || !r || r.is_variable_amount || r.cadence === "once" || r.is_one_time) {
+      if (wrap) wrap.classList.add("hidden");
+      if (chk) chk.checked = false;
+      return;
+    }
+    const dVal = ($("#rec-log-date")?.value || todayIso()).trim();
+    const expected = _resolveRecAmountForDate(r, dVal);
+    const typed = _parseRateNum($("#rec-log-amount")?.value);
+    const differs = typed != null && expected != null && Math.abs(typed - expected) >= 0.005;
+    wrap.classList.toggle("hidden", !differs);
+    if (!differs) {
+      chk.checked = false;
+    } else if (lbl) {
+      lbl.innerHTML = `Zaktualizuj też stałą kwotę reguły na <strong>${fmtPln(typed, r.currency)}</strong> od <strong>${esc(fmtDateOnly(dVal))}</strong> <span class="muted-note">(nie zmieni już zaksięgowanych wpisów)</span>`;
+    }
+  }
+
+  function bindRecRateHistoryEventsOnce() {
+    const editModal = $("#recurring-edit-modal");
+    if (editModal && !editModal.dataset.rateHistBound) {
+      editModal.dataset.rateHistBound = "1";
+      $("#rec-edit-amount")?.addEventListener("input", syncRecEditAmountChangeUI);
+      $("#rec-edit-variable")?.addEventListener("change", syncRecEditAmountChangeUI);
+      $("#rec-edit-cadence")?.addEventListener("change", syncRecEditAmountChangeUI);
+      $("#rec-edit-next-due")?.addEventListener("change", syncRecEditAmountChangeUI);
+      $("#btn-rec-edit-eff-next")?.addEventListener("click", () => {
+        const nd = ($("#rec-edit-next-due")?.value || recEditRateCtx.nextDue || "").trim();
+        if (nd && $("#rec-edit-amount-eff-from")) $("#rec-edit-amount-eff-from").value = nd;
+      });
+      $("#btn-rec-edit-history-add")?.addEventListener("click", () => {
+        recEditRateCtx.historyDraft = collectRecEditHistoryDraft();
+        recEditRateCtx.historyDraft.push({
+          effective_from: ($("#rec-edit-next-due")?.value || todayIso()).trim(),
+          amount: _parseRateNum($("#rec-edit-amount")?.value) ?? recEditRateCtx.origAmount ?? "",
+          note: "",
+        });
+        recEditRateCtx.historyDirty = true;
+        renderRecEditHistoryRows();
+      });
+      $("#rec-edit-history-rows")?.addEventListener("click", (ev) => {
+        const delBtn = ev.target?.closest?.("[data-hist-del]");
+        if (!delBtn) return;
+        const idx = Number(delBtn.getAttribute("data-hist-del"));
+        recEditRateCtx.historyDraft = collectRecEditHistoryDraft();
+        if (Number.isInteger(idx) && idx >= 0 && idx < recEditRateCtx.historyDraft.length) {
+          recEditRateCtx.historyDraft.splice(idx, 1);
+          recEditRateCtx.historyDirty = true;
+          renderRecEditHistoryRows();
+        }
+      });
+      $("#rec-edit-history-rows")?.addEventListener("input", () => {
+        recEditRateCtx.historyDirty = true;
+      });
+      $("#rec-edit-history-rows")?.addEventListener("change", () => {
+        recEditRateCtx.historyDirty = true;
+      });
+    }
+    const logModal = $("#recurring-log-modal");
+    if (logModal && !logModal.dataset.rateLogBound) {
+      logModal.dataset.rateLogBound = "1";
+      $("#rec-log-amount")?.addEventListener("input", () => {
+        recLogRateCtx.amountTouched = true;
+        syncRecLogUpdateRuleBox();
+      });
+      $("#rec-log-date")?.addEventListener("change", () => {
+        const r = recLogRateCtx.rule;
+        if (r && !recLogRateCtx.amountTouched && !r.is_variable_amount) {
+          const resolved = _resolveRecAmountForDate(r, $("#rec-log-date")?.value);
+          if (resolved != null && $("#rec-log-amount")) {
+            $("#rec-log-amount").value = String(resolved);
+          }
+        }
+        syncRecLogUpdateRuleBox();
+      });
+    }
+  }
+
   function openRecurringEditModal(recurringId) {
     const r = (expensesCache?.recurring || []).find((x) => x.recurring_id === Number(recurringId)) ||
       (vehiclesCache?.recurring || []).find((x) => x.recurring_id === Number(recurringId));
     if (!r) return;
+    bindRecRateHistoryEventsOnce();
     $("#rec-edit-id").value = String(r.recurring_id);
     $("#rec-edit-title").value = r.title || "";
     $("#rec-edit-variable").checked = !!r.is_variable_amount;
@@ -4227,7 +4417,21 @@
     $("#rec-edit-autolog").checked = !!r.auto_log;
     $("#rec-edit-active").checked = !!r.active;
     $("#rec-edit-notes").value = r.notes || "";
+    recEditRateCtx = {
+      origAmount: r.amount != null ? Number(r.amount) : null,
+      nextDue: r.next_due_date || "",
+      loggedCount: Number(r.logged_count || 0),
+      currency: r.currency || "PLN",
+      historyDraft: Array.isArray(r.amount_history) ? r.amount_history.map((h) => ({ ...h })) : [],
+      historyDirty: false,
+    };
+    if ($("#rec-edit-amount-eff-from")) $("#rec-edit-amount-eff-from").value = todayIso();
+    if ($("#rec-edit-amount-note")) $("#rec-edit-amount-note").value = "";
+    const histDet = $("#rec-edit-history-details");
+    if (histDet) histDet.open = recEditRateCtx.historyDraft.length > 1 || !!r.next_rate_change;
+    renderRecEditHistoryRows();
     syncRecVariableInputs("rec-edit");
+    syncRecEditAmountChangeUI();
     initAllPayerSplitControllers();
     payerSplitControllers.recEdit?.loadFromItem(r);
     $("#rec-edit-modal-title").textContent = `✏️ Edycja opłaty #${r.recurring_id}`;
@@ -4239,14 +4443,19 @@
       (vehiclesCache?.recurring || []).find((x) => x.recurring_id === Number(recurringId)) ||
       (expensesCache?.analytics?.upcoming_14d || []).find((x) => x.recurring_id === Number(recurringId));
     if (!r) return;
+    bindRecRateHistoryEventsOnce();
+    recLogRateCtx = { rule: r, amountTouched: false };
     $("#rec-log-id").value = String(r.recurring_id);
-    $("#rec-log-title-sub").textContent = `${r.title} • termin: ${fmtDateOnly(r.next_due_date || todayIso())}`;
-    const defAmt = r.amount != null ? r.amount : (r.last_actual_amount != null ? r.last_actual_amount : "");
+    const dueIso = r.next_due_date || todayIso();
+    $("#rec-log-title-sub").textContent = `${r.title} • termin: ${fmtDateOnly(dueIso)}`;
+    const resolvedAmt = _resolveRecAmountForDate(r, dueIso);
+    const defAmt = resolvedAmt != null ? resolvedAmt : (r.next_due_amount != null ? r.next_due_amount : (r.amount != null ? r.amount : (r.last_actual_amount != null ? r.last_actual_amount : "")));
     $("#rec-log-amount").value = defAmt !== "" ? String(defAmt) : "";
-    $("#rec-log-date").value = r.next_due_date || todayIso();
+    $("#rec-log-date").value = dueIso;
     $("#rec-log-payer").value = r.paid_by || "przemek";
     $("#rec-log-ben").value = r.beneficiary || "dom";
     $("#rec-log-notes").value = r.notes || "";
+    if ($("#rec-log-update-rule")) $("#rec-log-update-rule").checked = false;
     const hint = $("#rec-log-hint");
     if (hint) {
       if (r.cadence === "once" || r.is_one_time) {
@@ -4256,9 +4465,10 @@
           ? `〰️ <strong>Rachunek o zmiennej kwocie.</strong> Podpowiedź z poprzedniego okresu: <strong>${fmtPln(r.last_actual_amount, r.currency)}</strong>${r.avg_actual_amount != null ? ` (średnia: ${fmtPln(r.avg_actual_amount, r.currency)})` : ""}. Wpisz rzeczywistą kwotę z faktury.`
           : `〰️ <strong>Rachunek o zmiennej kwocie.</strong> Wpisz rzeczywistą kwotę z bieżącej faktury — po zapisie termin przesunie się na kolejny okres.`;
       } else {
-        hint.innerHTML = `Stała kwota reguły: <strong>${fmtPln(r.amount, r.currency)}</strong> (możesz ją skorygować dla tej jednej płatności).`;
+        hint.innerHTML = `Stała stawka na ${esc(fmtDateOnly(dueIso))}: <strong>${fmtPln(defAmt || r.amount, r.currency)}</strong> (możesz ją skorygować dla tej jednej płatności lub opcjonalnie zaktualizować na przyszłość — bez wpływu na wcześniejsze wpisy).`;
       }
     }
+    syncRecLogUpdateRuleBox();
     initAllPayerSplitControllers();
     payerSplitControllers.recLog?.loadFromItem(r);
     $("#recurring-log-modal")?.classList.remove("hidden");
@@ -4967,36 +5177,53 @@
           return;
         }
         const isVar = !!$("#rec-edit-variable").checked || !($("#rec-edit-amount").value || "").trim();
-        await apiJson("/api/expenses/recurring/update", {
+        const typedAmt = _parseRateNum($("#rec-edit-amount").value);
+        const amtChanged = !isVar && cad !== "once" && typedAmt != null && recEditRateCtx.origAmount != null && Math.abs(typedAmt - recEditRateCtx.origAmount) >= 0.005;
+        const payload = {
+          recurring_id: Number($("#rec-edit-id").value),
+          title: ($("#rec-edit-title").value || "").trim(),
+          is_variable_amount: isVar,
+          amount: isVar ? null : ($("#rec-edit-amount").value || "").trim(),
+          currency: $("#rec-edit-currency").value || "PLN",
+          category: $("#rec-edit-cat").value || "dom i rachunki",
+          merchant: ($("#rec-edit-merchant").value || "").trim(),
+          paid_by: splitRes.paid_by,
+          payer_splits: splitRes.payer_splits,
+          beneficiary: $("#rec-edit-ben").value || "dom",
+          cadence: cad,
+          interval_count: Number($("#rec-edit-interval").value || 1),
+          day_of_month: ($("#rec-edit-dom").value || "").trim() || null,
+          start_date: $("#rec-edit-start-date").value || null,
+          next_due_date: $("#rec-edit-next-due").value || null,
+          end_date: ($("#rec-edit-end-date").value || "").trim() || null,
+          vehicle_id: ($("#rec-edit-vehicle-id")?.value || "").trim() || null,
+          vehicle_expense_type: ($("#rec-edit-vehicle-type")?.value || "").trim(),
+          scope: $("#rec-edit-scope").value || "HOUSEHOLD",
+          remind_days_before: Number($("#rec-edit-remind").value || 0),
+          auto_log: (isVar || cad === "once") ? false : !!$("#rec-edit-autolog").checked,
+          active: !!$("#rec-edit-active").checked,
+          notes: ($("#rec-edit-notes").value || "").trim(),
+        };
+        if (amtChanged) {
+          const effFrom = ($("#rec-edit-amount-eff-from")?.value || "").trim();
+          if (effFrom) payload.amount_effective_from = effFrom;
+          const chgNote = ($("#rec-edit-amount-note")?.value || "").trim();
+          if (chgNote) payload.amount_change_note = chgNote;
+        }
+        if (recEditRateCtx.historyDirty && !isVar && cad !== "once") {
+          payload.amount_history = collectRecEditHistoryDraft();
+        }
+        const res = await apiJson("/api/expenses/recurring/update", {
           method: "POST",
-          body: JSON.stringify({
-            recurring_id: Number($("#rec-edit-id").value),
-            title: ($("#rec-edit-title").value || "").trim(),
-            is_variable_amount: isVar,
-            amount: isVar ? null : ($("#rec-edit-amount").value || "").trim(),
-            currency: $("#rec-edit-currency").value || "PLN",
-            category: $("#rec-edit-cat").value || "dom i rachunki",
-            merchant: ($("#rec-edit-merchant").value || "").trim(),
-            paid_by: splitRes.paid_by,
-            payer_splits: splitRes.payer_splits,
-            beneficiary: $("#rec-edit-ben").value || "dom",
-            cadence: cad,
-            interval_count: Number($("#rec-edit-interval").value || 1),
-            day_of_month: ($("#rec-edit-dom").value || "").trim() || null,
-            start_date: $("#rec-edit-start-date").value || null,
-            next_due_date: $("#rec-edit-next-due").value || null,
-            end_date: ($("#rec-edit-end-date").value || "").trim() || null,
-            vehicle_id: ($("#rec-edit-vehicle-id")?.value || "").trim() || null,
-            vehicle_expense_type: ($("#rec-edit-vehicle-type")?.value || "").trim(),
-            scope: $("#rec-edit-scope").value || "HOUSEHOLD",
-            remind_days_before: Number($("#rec-edit-remind").value || 0),
-            auto_log: (isVar || cad === "once") ? false : !!$("#rec-edit-autolog").checked,
-            active: !!$("#rec-edit-active").checked,
-            notes: ($("#rec-edit-notes").value || "").trim(),
-          }),
+          body: JSON.stringify(payload),
         });
         closeRecModal();
-        showToast("💾 Zapisano zmiany w opłacie");
+        const preservedCnt = Number(res?.recurring?.preserved_booked_count || 0);
+        showToast(
+          (amtChanged || recEditRateCtx.historyDirty) && preservedCnt > 0
+            ? `💾 Zapisano opłatę (już zaksięgowane wpisy: ${preservedCnt} szt. — bez zmian)`
+            : "💾 Zapisano zmiany w opłacie"
+        );
         await loadExpensesTab();
       } catch (err) {
         showToast(err.message, true);
@@ -5061,6 +5288,7 @@
           showToast(splitRes.error || "Sprawdź podział płatników", true);
           return;
         }
+        const updRule = !!$("#rec-log-update-rule")?.checked;
         const res = await apiJson("/api/expenses/recurring/log-now", {
           method: "POST",
           body: JSON.stringify({
@@ -5071,10 +5299,15 @@
             payer_splits: splitRes.payer_splits,
             beneficiary: $("#rec-log-ben").value || "dom",
             notes: ($("#rec-log-notes").value || "").trim(),
+            update_rule_amount: updRule,
           }),
         });
         closeLogModal();
-        showToast(res.active ? `💸 Zaksięgowano opłatę (kolejny termin: ${fmtDateOnly(res.next_due_date)})` : "✅ Zaksięgowano i zakończono jednorazową opłatę");
+        showToast(
+          res.active
+            ? `💸 Zaksięgowano opłatę${res.rule_amount_updated ? " i zaktualizowano stawkę na przyszłość" : ""} (kolejny termin: ${fmtDateOnly(res.next_due_date)})`
+            : "✅ Zaksięgowano i zakończono jednorazową opłatę"
+        );
         await loadExpensesTab();
       } catch (err) {
         showToast(err.message, true);
@@ -5139,12 +5372,15 @@
           const chk = useSet.has(rid) ? "checked" : "";
           const cadLbl = CADENCE_LABELS[r.cadence] || r.cadence;
           const dom = r.day_of_month ? `, dzień ${r.day_of_month}.` : "";
-          return `<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px">
-            <input type="checkbox" class="rec-bf-chk" value="${rid}" ${chk} />
-            <span style="flex:1"><strong>${esc(r.title)}</strong>${r.active === false ? ' <span class="pill pill-muted" style="font-size:10px">wstrzymana</span>' : ""}</span>
-            <span class="pill pill-blue" style="font-size:11px">${fmtPln(r.amount, r.currency)}</span>
-            <span class="muted-note" style="font-size:11px">${esc(cadLbl)}${esc(dom)}</span>
-          </label>`;
+          const hasHist = Array.isArray(r.amount_history) && r.amount_history.length > 1;
+          return `<div style="display:flex;align-items:center;gap:8px;font-size:12.5px">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;min-width:0">
+              <input type="checkbox" class="rec-bf-chk" value="${rid}" ${chk} />
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><strong>${esc(r.title)}</strong>${r.active === false ? ' <span class="pill pill-muted" style="font-size:10px">wstrzymana</span>' : ""}${hasHist ? ' <span class="pill pill-blue" style="font-size:10px" title="Używa historii stawek wg daty każdego miesiąca">📈 historia</span>' : ""}</span>
+            </label>
+            <input type="text" class="rec-bf-amt-override" data-rid="${rid}" placeholder="${esc(r.amount != null ? String(r.amount) : "")}" title="Opcjonalna inna kwota tylko dla brakujących miesięcy w tym backfillu (puste = wg historii stawek / bieżącej kwoty; nie zmienia reguły ani już zaksięgowanych wpisów)" />
+            <span class="muted-note" style="font-size:11px;white-space:nowrap">${esc(cadLbl)}${esc(dom)}</span>
+          </div>`;
         })
         .join("");
     }
@@ -5176,6 +5412,12 @@
       if (btnP) btnP.disabled = true;
       if (btnR) btnR.disabled = true;
       if (box) box.innerHTML = `<div class="muted-note">⏳ ${dryRun ? "Obliczam podgląd…" : "Księguję stałe opłaty wstecz…"}</div>`;
+      const amountOverrides = {};
+      document.querySelectorAll("#rec-bf-rules-list .rec-bf-amt-override").forEach((inp) => {
+        const rid = Number(inp.dataset.rid || 0);
+        const val = (inp.value || "").trim();
+        if (rid && val && ids.includes(rid)) amountOverrides[String(rid)] = val;
+      });
       try {
         const res = await apiJson("/api/expenses/recurring/backfill", {
           method: "POST",
@@ -5183,6 +5425,7 @@
             date_from: df,
             date_to: dtEnd,
             recurring_ids: ids,
+            amount_overrides: Object.keys(amountOverrides).length ? amountOverrides : undefined,
             respect_start_date: !!$("#rec-bf-respect-start")?.checked,
             include_inactive: !!$("#rec-bf-include-inactive")?.checked,
             dry_run: !!dryRun,
@@ -5191,7 +5434,10 @@
         const rowsHtml = (res.per_rule || [])
           .map((x) => {
             const datesTxt = (x.dates || []).length ? ` (${x.dates.slice(0, 4).map(fmtDateOnly).join(", ")}${x.dates.length > 4 ? ` +${x.dates.length - 4}` : ""})` : "";
-            return `<div>• <strong>${esc(x.title)}</strong>: ${dryRun ? "do dodania" : "dodano"} <strong>${x.created}</strong> (${fmtPln(x.total_pln)})${x.skipped_existing ? `, już zaksięgowane: ${x.skipped_existing}` : ""}${esc(datesTxt)}</div>`;
+            const multiRateTxt = Array.isArray(x.amounts_used) && x.amounts_used.length > 1
+              ? ` • stawki: ${fmtPln(x.amounts_used[0])}–${fmtPln(x.amounts_used[x.amounts_used.length - 1])}`
+              : "";
+            return `<div>• <strong>${esc(x.title)}</strong>: ${dryRun ? "do dodania" : "dodano"} <strong>${x.created}</strong> (${fmtPln(x.total_pln)}${multiRateTxt})${x.skipped_existing ? `, już zaksięgowane: ${x.skipped_existing}` : ""}${esc(datesTxt)}</div>`;
           })
           .join("");
         const head = dryRun

@@ -618,6 +618,37 @@ class TestAdminStaticJs(unittest.TestCase):
         for sel in (".exp-trend-toggle", ".exp-trend-toggle-purchases", ".exp-trend-toggle-bills", ".exp-trend-visible-sum", ".exp-trend-empty"):
             self.assertIn(sel, css_src, f"Missing trend checkbox CSS selector {sel!r}")
 
+    def test_recurring_rate_history_and_immutability_ui_contracts(self) -> None:
+        html_src = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        led_src = (STATIC_DIR / "ledger.js").read_text(encoding="utf-8")
+        css_src = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+        for dom_id in (
+            "rec-edit-immutable-note",
+            "rec-edit-amount-change-box",
+            "rec-edit-amount-eff-from",
+            "rec-edit-amount-note",
+            "rec-edit-history-details",
+            "rec-edit-history-rows",
+            "btn-rec-edit-history-add",
+            "rec-log-update-rule-wrap",
+            "rec-log-update-rule",
+        ):
+            self.assertIn(f'id="{dom_id}"', html_src, f"Missing recurring rate-history DOM element #{dom_id}")
+        for sym in (
+            "function _resolveRecAmountForDate(",
+            "function renderRecEditHistoryRows(",
+            "function syncRecEditAmountChangeUI(",
+            "function syncRecLogUpdateRuleBox(",
+            "amount_effective_from",
+            "amount_history",
+            "update_rule_amount",
+            "amount_overrides",
+            "rec-bf-amt-override",
+        ):
+            self.assertIn(sym, led_src, f"Missing recurring rate-history symbol {sym!r} in ledger.js")
+        for sel in (".rec-immutable-note", ".rec-amount-change-box", ".rec-rate-history-box", ".rec-next-rate-pill", ".rec-bf-amt-override"):
+            self.assertIn(sel, css_src, f"Missing recurring rate-history CSS selector {sel!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6317,6 +6317,39 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <option value="CHF">CHF</option>
             </select>
           </div>
+          <div id="rec-edit-immutable-note" class="rec-immutable-note hidden" style="grid-column:1/-1"></div>
+          <div id="rec-edit-amount-change-box" class="rec-amount-change-box hidden" style="grid-column:1/-1">
+            <div class="rec-amount-change-head">
+              <strong>📈 Zmiana stałej kwoty</strong>
+              <span class="muted-note" style="font-size:11.5px">Nie wpływa na już zaksięgowane instancje tej opłaty</span>
+            </div>
+            <div class="grid-2 mt-6" style="gap:8px">
+              <div class="edit-field-row">
+                <label>Nowa kwota obowiązuje od</label>
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                  <input type="date" id="rec-edit-amount-eff-from" style="flex:1;min-width:130px" />
+                  <button type="button" id="btn-rec-edit-eff-next" class="chip" style="font-size:11px;padding:3px 8px">Od nast. terminu</button>
+                </div>
+              </div>
+              <div class="edit-field-row">
+                <label>Powód / opis zmiany (opcjonalnie)</label>
+                <input type="text" id="rec-edit-amount-note" placeholder="np. Podwyżka czynszu 2027" maxlength="140" />
+              </div>
+            </div>
+          </div>
+          <details id="rec-edit-history-details" class="rec-rate-history-box" style="grid-column:1/-1">
+            <summary>
+              <span>📈 Historia i harmonogram stawek (<strong id="rec-edit-history-count">0</strong>)</span>
+              <span class="muted-note" style="font-size:11px;font-weight:400">stawki wg daty • nie zmienia zaksięgowanych wpisów</span>
+            </summary>
+            <div class="rec-rate-history-body">
+              <div class="muted-note" style="font-size:11.5px">Możesz dodać stawki historyczne (dla backfillu) lub zaplanować przyszłą podwyżkę. Już zaksięgowane płatności w historii wydatków pozostają nienaruszone.</div>
+              <div id="rec-edit-history-rows" class="rec-rate-hist-list mt-6"></div>
+              <div class="mt-6">
+                <button type="button" id="btn-rec-edit-history-add" class="btn btn-secondary btn-xs">➕ Dodaj stawkę z datą obowiązywania</button>
+              </div>
+            </div>
+          </details>
           <div class="edit-field-row">
             <label>Kategoria</label>
             <select id="rec-edit-cat">
@@ -6553,6 +6586,12 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <label>Data płatności</label>
             <input type="date" id="rec-log-date" />
           </div>
+          <div id="rec-log-update-rule-wrap" class="rec-log-update-rule-box hidden" style="grid-column:1/-1">
+            <label style="display:inline-flex;align-items:flex-start;gap:8px;cursor:pointer;font-size:12px">
+              <input type="checkbox" id="rec-log-update-rule" style="margin-top:2px" />
+              <span id="rec-log-update-rule-lbl">Zaktualizuj też stałą kwotę reguły na przyszłość (bez wpływu na już zaksięgowane wpisy)</span>
+            </label>
+          </div>
           <div class="edit-field-row">
             <label>Płatnik (domownik)</label>
             <div class="payer-field-inline">
@@ -6593,7 +6632,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       <div class="card-header">
         <div>
           <h2>📅 Zaksięguj stałe opłaty wstecz (Backfill)</h2>
-          <div class="muted-note mt-4">Automatycznie generuje brakujące wpisy historyczne dla zaznaczonych <strong>stałych opłat cyklicznych</strong> w wybranym okresie. Wpisy już zaksięgowane w danym miesiącu są bezpiecznie pomijane (zero duplikatów).</div>
+          <div class="muted-note mt-4">Automatycznie generuje brakujące wpisy historyczne dla zaznaczonych <strong>stałych opłat cyklicznych</strong> w wybranym okresie. Już zaksięgowane miesiące są bezpiecznie pomijane (nigdy nie są nadpisywane). Jeśli stawka zmieniała się w czasie, Alfred dobierze kwotę z <strong>historii stawek</strong> lub możesz wpisać tymczasową kwotę obok opłaty.</div>
         </div>
         <button type="button" id="btn-rec-bf-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
       </div>

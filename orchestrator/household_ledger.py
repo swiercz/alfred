@@ -731,6 +731,127 @@ def monthly_equivalent(amount: float | None, cadence: str, interval_count: int =
     return amount / n
 
 
+def normalize_amount_history(raw_history: Any) -> list[dict[str, Any]]:
+    """Normalize recurring fixed-fee rate history entries `[{effective_from, amount, note}]`, sorted ascending by date."""
+    if isinstance(raw_history, str):
+        try:
+            raw_history = json.loads(raw_history)
+        except Exception:
+            return []
+    if not isinstance(raw_history, (list, tuple)):
+        return []
+    by_date: dict[str, dict[str, Any]] = {}
+    for item in raw_history:
+        if not isinstance(item, Mapping):
+            continue
+        raw_d = item.get("effective_from") or item.get("from") or item.get("date")
+        if not raw_d:
+            continue
+        try:
+            d_iso = parse_date_safe(raw_d).isoformat()
+        except Exception:
+            continue
+        try:
+            dec = parse_optional_decimal_amount(item.get("amount"))
+        except ValueError:
+            continue
+        if dec is None:
+            continue
+        note = str(item.get("note") or "").strip()[:140]
+        by_date[d_iso] = {
+            "effective_from": d_iso,
+            "amount": round(float(dec), 2),
+            "note": note,
+        }
+    return [by_date[k] for k in sorted(by_date.keys())]
+
+
+def resolve_recurring_amount_for_date(
+    raw_amount: Any,
+    amount_history: Any,
+    target_date: Any,
+) -> Decimal | None:
+    """Resolve the fixed recurring bill amount effective on `target_date`.
+
+    Variable-amount rules (`raw_amount is None`) always return `None`.
+    Never affects already-booked `expenses` rows — used solely when logging/materializing/backfilling new entries.
+    """
+    base_dec = parse_optional_decimal_amount(raw_amount) if not isinstance(raw_amount, Decimal) else raw_amount
+    if base_dec is None:
+        return None
+    hist = normalize_amount_history(amount_history)
+    if not hist:
+        return base_dec.quantize(Decimal("0.01"))
+    td_iso = parse_date_safe(target_date).isoformat()
+    chosen: dict[str, Any] | None = None
+    for entry in hist:
+        if entry["effective_from"] <= td_iso:
+            chosen = entry
+        else:
+            break
+    if chosen is not None:
+        return Decimal(str(chosen["amount"])).quantize(Decimal("0.01"))
+    return Decimal(str(hist[0]["amount"])).quantize(Decimal("0.01"))
+
+
+def effective_current_and_next_rate(
+    raw_amount: Any,
+    amount_history: Any,
+    *,
+    today: dt.date | None = None,
+) -> tuple[Decimal | None, dict[str, Any] | None]:
+    """Return `(current_effective_amount_today, next_scheduled_rate_change_or_None)`."""
+    base_dec = parse_optional_decimal_amount(raw_amount) if not isinstance(raw_amount, Decimal) else raw_amount
+    if base_dec is None:
+        return None, None
+    hist = normalize_amount_history(amount_history)
+    if not hist:
+        return base_dec.quantize(Decimal("0.01")), None
+    ref_iso = (today or dt.date.today()).isoformat()
+    past_or_cur = [e for e in hist if e["effective_from"] <= ref_iso]
+    future = [e for e in hist if e["effective_from"] > ref_iso]
+    cur_amt = Decimal(str(past_or_cur[-1]["amount"])).quantize(Decimal("0.01")) if past_or_cur else base_dec.quantize(Decimal("0.01"))
+    next_chg: dict[str, Any] | None = None
+    for f_entry in future:
+        f_dec = Decimal(str(f_entry["amount"])).quantize(Decimal("0.01"))
+        if f_dec != cur_amt:
+            next_chg = dict(f_entry)
+            break
+    return cur_amt, next_chg
+
+
+def record_recurring_amount_change(
+    existing_history: Any,
+    *,
+    old_amount: Decimal | None,
+    new_amount: Decimal,
+    effective_from: Any,
+    baseline_date: Any,
+    note: str = "",
+) -> list[dict[str, Any]]:
+    """Append/upsert a fixed-amount change into `amount_history_json`, seeding the prior baseline rate if empty."""
+    hist = normalize_amount_history(existing_history)
+    eff_d = parse_date_safe(effective_from, default=dt.date.today())
+    base_d = parse_date_safe(baseline_date, default=eff_d)
+    if not hist and old_amount is not None and old_amount != new_amount:
+        seed_d = base_d if base_d < eff_d else (eff_d - dt.timedelta(days=1))
+        hist.append(
+            {
+                "effective_from": seed_d.isoformat(),
+                "amount": round(float(old_amount), 2),
+                "note": "Poprzednia stawka",
+            }
+        )
+    hist.append(
+        {
+            "effective_from": eff_d.isoformat(),
+            "amount": round(float(new_amount), 2),
+            "note": str(note or "").strip()[:140],
+        }
+    )
+    return normalize_amount_history(hist)
+
+
 def normalize_expense_section(
     raw: Any = "",
     *,
@@ -2105,7 +2226,7 @@ _RECURRING_SELECT_COLS = """
     r.cadence, r.interval_count, r.day_of_month, r.start_date, r.end_date, r.next_due_date,
     r.auto_log, r.remind_days_before, r.active, r.notes, r.last_generated_at, r.created_at,
     r.updated_at, r.beneficiary, r.vehicle_id, r.vehicle_expense_type, v.name AS vehicle_name,
-    r.payer_splits_json
+    r.payer_splits_json, r.amount_history_json
 """
 
 
@@ -2314,7 +2435,18 @@ class ExpenseManager:
 
     @staticmethod
     def _recurring_row(r: tuple[Any, ...], *, stats: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        amt = float(r[2]) if r[2] is not None else None
+        raw_amt_dec = Decimal(str(r[2])).quantize(Decimal("0.01")) if r[2] is not None else None
+        raw_hist = r[26] if len(r) > 26 else []
+        amount_history = normalize_amount_history(raw_hist)
+        cur_amt_dec, next_rate_change = effective_current_and_next_rate(raw_amt_dec, amount_history)
+        amt = float(cur_amt_dec) if cur_amt_dec is not None else None
+        next_due_iso = r[13].isoformat() if r[13] else None
+        next_due_amt_dec = (
+            resolve_recurring_amount_for_date(raw_amt_dec, amount_history, next_due_iso)
+            if (raw_amt_dec is not None and next_due_iso)
+            else cur_amt_dec
+        )
+        next_due_amt = float(next_due_amt_dec) if next_due_amt_dec is not None else None
         cad = str(r[8] or "monthly")
         ic = int(r[9] or 1)
         ben = str(r[21] or "dom") if len(r) > 21 else "dom"
@@ -2344,6 +2476,10 @@ class ExpenseManager:
             "recurring_id": int(r[0]),
             "title": str(r[1]),
             "amount": amt,
+            "base_amount": float(raw_amt_dec) if raw_amt_dec is not None else None,
+            "next_due_amount": next_due_amt,
+            "amount_history": amount_history,
+            "next_rate_change": next_rate_change,
             "is_variable_amount": amt is None,
             "is_one_time": cad == "once",
             "monthly_equivalent": round(meq, 2) if meq is not None else None,
@@ -2368,7 +2504,7 @@ class ExpenseManager:
             "day_of_month": int(r[10]) if r[10] is not None else None,
             "start_date": r[11].isoformat() if r[11] else None,
             "end_date": r[12].isoformat() if r[12] else None,
-            "next_due_date": r[13].isoformat() if r[13] else None,
+            "next_due_date": next_due_iso,
             "auto_log": bool(r[14]) if (amt is not None and cad != "once") else False,
             "remind_days_before": int(r[15] or 0),
             "active": bool(r[16]),
@@ -2995,6 +3131,7 @@ class ExpenseManager:
         vehicle_id: Any = None,
         vehicle_expense_type: str = "",
         notes: str = "",
+        amount_history: Any = None,
     ) -> dict[str, Any]:
         clean_title = re.sub(r"\s+", " ", str(title or "").strip())
         if not clean_title:
@@ -3040,6 +3177,13 @@ class ExpenseManager:
         rem_days = max(0, min(30, int(remind_days_before if remind_days_before is not None else 3)))
         # Variable-amount or one-time bills cannot auto-log blindly without explicit confirmation
         eff_auto_log = bool(auto_log) if (dec_amt is not None and cad != "once") else False
+        eff_hist = normalize_amount_history(amount_history)
+        if not eff_hist and dec_amt is not None and cad != "once":
+            eff_hist = [{"effective_from": sd.isoformat(), "amount": round(float(dec_amt), 2), "note": "Stawka początkowa"}]
+        if dec_amt is not None and eff_hist:
+            cur_eff, _ = effective_current_and_next_rate(dec_amt, eff_hist)
+            if cur_eff is not None:
+                dec_amt = cur_eff
 
         with self.pg._tx() as cur:
             cur.execute(
@@ -3048,9 +3192,9 @@ class ExpenseManager:
                     title, amount, currency, category, merchant, scope, paid_by, payer_splits_json, beneficiary,
                     cadence, interval_count, day_of_month, start_date, end_date,
                     next_due_date, auto_log, remind_days_before, active, notes,
-                    vehicle_id, vehicle_expense_type
+                    vehicle_id, vehicle_expense_type, amount_history_json
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s, %s, %s, %s::jsonb)
                 RETURNING recurring_id
                 """,
                 (
@@ -3058,6 +3202,7 @@ class ExpenseManager:
                     eff_scope, eff_payer, json.dumps(eff_splits, ensure_ascii=False), eff_ben,
                     cad, ic, dom, sd, ed, nd, eff_auto_log, rem_days,
                     str(notes or "").strip()[:500], eff_vid, eff_vet,
+                    json.dumps(eff_hist, ensure_ascii=False),
                 ),
             )
             new_rid = int(cur.fetchone()[0])
@@ -3102,8 +3247,17 @@ class ExpenseManager:
         vehicle_id: Any = _UNSET,
         vehicle_expense_type: Any = _UNSET,
         notes: str | None = None,
+        amount_effective_from: Any = None,
+        amount_change_note: str = "",
+        amount_history: Any = _UNSET,
         include_vaults: bool = True,
     ) -> dict[str, Any]:
+        """Update a recurring bill rule WITHOUT ever altering already-booked `expenses` instances.
+
+        When a fixed recurring rule's amount changes, the prior and new amounts are recorded in
+        `amount_history_json` with their `effective_from` dates so future bookings & historical
+        backfills resolve the right rate per date while every existing booked instance stays intact.
+        """
         with self.pg._tx() as cur:
             cur_r = self._fetch_recurring_by_id(cur, int(recurring_id))
             if cur_r is None:
@@ -3112,31 +3266,15 @@ class ExpenseManager:
                 raise PermissionError("Brak dostępu do wydatku w sejfie (wymagany tryb DEBUG)")
 
             n_title = re.sub(r"\s+", " ", title.strip()) if title is not None and title.strip() else cur_r["title"]
+            old_amt_dec = Decimal(str(cur_r["amount"])).quantize(Decimal("0.01")) if cur_r["amount"] is not None else None
             if amount is _UNSET:
-                n_amt = Decimal(str(cur_r["amount"])).quantize(Decimal("0.01")) if cur_r["amount"] is not None else None
+                n_amt = old_amt_dec
             else:
                 n_amt = parse_optional_decimal_amount(amount)
             n_cur = currency.strip().upper()[:8] if currency else cur_r["currency"]
             n_merch = merchant.strip()[:120] if merchant is not None else cur_r["merchant"]
             n_cat = guess_expense_category(n_title, n_merch, category) if category is not None else cur_r["category"]
             n_scope = normalize_scope(scope) if (scope and (scope in VALID_SCOPES or is_valid_scope_syntax(scope))) else cur_r["scope"]
-            base_payer = normalize_payer(paid_by, fallback=cur_r["paid_by"]) if paid_by else cur_r["paid_by"]
-            if payer_splits is _UNSET:
-                if cur_r.get("payer_splits"):
-                    n_payer, n_splits = recompute_payer_splits_for_amount(
-                        cur_r["payer_splits"], new_amount=n_amt, currency=n_cur, fallback_payer=base_payer
-                    )
-                else:
-                    n_payer, n_splits = base_payer, []
-            else:
-                n_payer, n_splits = normalize_payer_splits(
-                    payer_splits, total_amount=n_amt, currency=n_cur, fallback_payer=base_payer
-                )
-            n_ben = (
-                normalize_beneficiary(beneficiary, scope=n_scope, category=n_cat, title=n_title, merchant=n_merch)
-                if beneficiary is not None
-                else cur_r["beneficiary"]
-            )
             n_cad = cadence.strip().lower() if (cadence and cadence.strip().lower() in RECURRING_CADENCES) else cur_r["cadence"]
             n_ic = 1 if n_cad == "once" else (max(1, min(24, int(interval_count))) if interval_count is not None else cur_r["interval_count"])
             if day_of_month is _UNSET or day_of_month is ...:
@@ -3156,6 +3294,76 @@ class ExpenseManager:
             else:
                 n_end = parse_date_safe(end_date)
             n_due = parse_date_safe(next_due_date, default=parse_date_safe(cur_r["next_due_date"]))
+
+            # Preserve exact count & earliest date of already-booked instances (never mutated!)
+            earliest_booked: dt.date | None = None
+            booked_count = 0
+            try:
+                cur.execute(
+                    "SELECT COUNT(*), MIN(expense_date) FROM expenses WHERE recurring_id = %s",
+                    (int(recurring_id),),
+                )
+                b_row = cur.fetchone()
+                if b_row is not None:
+                    booked_count = int(b_row[0] or 0)
+                    if b_row[1] is not None:
+                        earliest_booked = parse_date_safe(b_row[1])
+            except Exception:
+                pass
+            baseline_d = min(d for d in (n_start, earliest_booked) if d is not None) if earliest_booked else n_start
+
+            # Track fixed-fee amount changes in `amount_history_json`
+            cur_hist = normalize_amount_history(cur_r.get("amount_history"))
+            if amount_history is not _UNSET:
+                n_hist = normalize_amount_history(amount_history)
+                if n_amt is not None:
+                    if amount is not _UNSET and old_amt_dec != n_amt and (amount_effective_from or not n_hist):
+                        eff_d = parse_date_safe(amount_effective_from, default=dt.date.today()) if amount_effective_from else dt.date.today()
+                        n_hist = record_recurring_amount_change(
+                            n_hist,
+                            old_amount=old_amt_dec,
+                            new_amount=n_amt,
+                            effective_from=eff_d,
+                            baseline_date=baseline_d,
+                            note=amount_change_note,
+                        )
+                    if n_hist:
+                        cur_eff, _ = effective_current_and_next_rate(n_hist[-1]["amount"], n_hist)
+                        if cur_eff is not None:
+                            n_amt = cur_eff
+            else:
+                n_hist = cur_hist
+                if n_amt is not None and n_cad != "once" and (old_amt_dec != n_amt or bool(amount_effective_from)):
+                    eff_d = parse_date_safe(amount_effective_from, default=dt.date.today()) if amount_effective_from else dt.date.today()
+                    n_hist = record_recurring_amount_change(
+                        n_hist,
+                        old_amount=old_amt_dec,
+                        new_amount=n_amt,
+                        effective_from=eff_d,
+                        baseline_date=baseline_d,
+                        note=amount_change_note,
+                    )
+                    cur_eff, _ = effective_current_and_next_rate(n_amt, n_hist)
+                    if cur_eff is not None:
+                        n_amt = cur_eff
+
+            base_payer = normalize_payer(paid_by, fallback=cur_r["paid_by"]) if paid_by else cur_r["paid_by"]
+            if payer_splits is _UNSET:
+                if cur_r.get("payer_splits"):
+                    n_payer, n_splits = recompute_payer_splits_for_amount(
+                        cur_r["payer_splits"], new_amount=n_amt, currency=n_cur, fallback_payer=base_payer
+                    )
+                else:
+                    n_payer, n_splits = base_payer, []
+            else:
+                n_payer, n_splits = normalize_payer_splits(
+                    payer_splits, total_amount=n_amt, currency=n_cur, fallback_payer=base_payer
+                )
+            n_ben = (
+                normalize_beneficiary(beneficiary, scope=n_scope, category=n_cat, title=n_title, merchant=n_merch)
+                if beneficiary is not None
+                else cur_r["beneficiary"]
+            )
             n_auto = (bool(auto_log) if auto_log is not None else cur_r["auto_log"]) if (n_amt is not None and n_cad != "once") else False
             n_rem = max(0, min(30, int(remind_days_before))) if remind_days_before is not None else cur_r["remind_days_before"]
             n_act = bool(active) if active is not None else cur_r["active"]
@@ -3180,7 +3388,7 @@ class ExpenseManager:
                     scope = %s, paid_by = %s, payer_splits_json = %s::jsonb, beneficiary = %s, cadence = %s, interval_count = %s,
                     day_of_month = %s, start_date = %s, end_date = %s, next_due_date = %s,
                     auto_log = %s, remind_days_before = %s, active = %s, notes = %s,
-                    vehicle_id = %s, vehicle_expense_type = %s,
+                    vehicle_id = %s, vehicle_expense_type = %s, amount_history_json = %s::jsonb,
                     updated_at = NOW()
                 WHERE recurring_id = %s
                 """,
@@ -3188,11 +3396,12 @@ class ExpenseManager:
                     n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer,
                     json.dumps(n_splits, ensure_ascii=False), n_ben, n_cad, n_ic,
                     n_dom, n_start, n_end, n_due, n_auto, n_rem, n_act, n_notes,
-                    n_vid, n_vet, int(recurring_id),
+                    n_vid, n_vet, json.dumps(n_hist, ensure_ascii=False), int(recurring_id),
                 ),
             )
             out = self._fetch_recurring_by_id(cur, int(recurring_id))
             assert out is not None
+            out["preserved_booked_count"] = booked_count
         if self.is_gas_utility_recurring(out):
             try:
                 self.link_provider_expenses_to_recurring(int(recurring_id), provider_source="eparagon_myorlen", include_vaults=include_vaults)
@@ -3312,24 +3521,31 @@ class ExpenseManager:
         payer_splits: Any = _UNSET,
         beneficiary: str | None = None,
         notes: str | None = None,
+        update_rule_amount: bool = False,
+        update_rule_effective_from: Any = None,
+        update_rule_note: str = "",
         include_vaults: bool = True,
     ) -> dict[str, Any]:
         """Materialize one occurrence of a bill/recurring rule immediately and advance `next_due_date` (or close if 'once').
 
         For variable-amount rules (`amount is None`), caller MUST pass an explicit `amount`.
+        For fixed-amount rules, resolves the rate effective on `as_of` / `next_due_date` from `amount_history`.
+        When `update_rule_amount=True`, also updates the recurring rule for future occurrences WITHOUT
+        altering any previously booked `expenses` instances.
         """
         recs = self.list_recurring(include_vaults=include_vaults)
         rec = next((r for r in recs if r["recurring_id"] == int(recurring_id)), None)
         if rec is None:
             raise FileNotFoundError(f"Nie znaleziono opłaty #{recurring_id}")
-        eff_amt = parse_optional_decimal_amount(amount) if amount not in (None, "") else (
-            Decimal(str(rec["amount"])).quantize(Decimal("0.01")) if rec["amount"] is not None else None
+        due_d = parse_date_safe(as_of, default=parse_date_safe(rec["next_due_date"])) if as_of is not None else parse_date_safe(rec["next_due_date"])
+        raw_base = rec.get("base_amount") if rec.get("base_amount") is not None else rec.get("amount")
+        eff_amt = parse_optional_decimal_amount(amount) if amount not in (None, "") else resolve_recurring_amount_for_date(
+            raw_base, rec.get("amount_history"), due_d
         )
         if eff_amt is None:
             raise ValueError(
                 f"Opłata „{rec['title']}” ma zmienną kwotę — podaj rzeczywistą kwotę do zaksięgowania"
             )
-        due_d = parse_date_safe(as_of, default=parse_date_safe(rec["next_due_date"])) if as_of is not None else parse_date_safe(rec["next_due_date"])
         is_once = rec["cadence"] == "once"
         pkey = f"rec:{rec['recurring_id']}:{due_d.isoformat()}"
         if payer_splits is _UNSET:
@@ -3391,8 +3607,18 @@ class ExpenseManager:
                 """,
                 (next_d, still_active, rec["recurring_id"]),
             )
+        rule_updated = False
+        if update_rule_amount and not is_once and raw_base is not None:
+            self.update_recurring(
+                int(rec["recurring_id"]),
+                amount=eff_amt,
+                amount_effective_from=(update_rule_effective_from or due_d),
+                amount_change_note=(update_rule_note or "Aktualizacja stawki przy księgowaniu"),
+                include_vaults=include_vaults,
+            )
+            rule_updated = True
         self._notify_changed()
-        return {"expense": created, "next_due_date": next_d.isoformat(), "active": still_active}
+        return {"expense": created, "next_due_date": next_d.isoformat(), "active": still_active, "rule_amount_updated": rule_updated}
 
     def materialize_due_recurring(self, *, today: dt.date | None = None) -> dict[str, Any]:
         """Idempotently materialize all due fixed-amount `auto_log=True` recurring expenses and return upcoming bills."""
@@ -3419,11 +3645,13 @@ class ExpenseManager:
             # Notify on: (a) overdue unpaid/variable bills up to 14d past due, (b) due today, (c) within remind window
             should_remind = (-14 <= days_until < 0) or (days_until == 0) or (rem_days > 0 and 0 < days_until <= rem_days)
             if should_remind:
+                raw_b = rec.get("base_amount") if rec.get("base_amount") is not None else rec.get("amount")
+                due_amt_dec = resolve_recurring_amount_for_date(raw_b, rec.get("amount_history"), due) if raw_b is not None else None
                 upcoming_reminders.append(
                     {
                         "recurring_id": rec["recurring_id"],
                         "title": rec["title"],
-                        "amount": rec["amount"],
+                        "amount": float(due_amt_dec) if due_amt_dec is not None else rec["amount"],
                         "is_variable_amount": rec["is_variable_amount"],
                         "is_one_time": rec.get("is_one_time", False),
                         "last_actual_amount": rec.get("last_actual_amount"),
@@ -3530,6 +3758,7 @@ class ExpenseManager:
         date_from: Any,
         date_to: Any = None,
         recurring_ids: Sequence[int] | None = None,
+        amount_overrides: Mapping[Any, Any] | None = None,
         respect_start_date: bool = False,
         include_inactive: bool = False,
         dry_run: bool = False,
@@ -3537,8 +3766,10 @@ class ExpenseManager:
     ) -> dict[str, Any]:
         """Idempotently log historical occurrences of fixed-amount recurring bills across `[date_from, date_to]`.
 
-        Safe against duplicates: checks BOTH exact `recurring_period_key` (`rec:{id}:{date}`) AND
-        whether an expense for that `recurring_id` was already booked in the same billing month/date.
+        Safe against duplicates and existing instances: checks BOTH exact `recurring_period_key` (`rec:{id}:{date}`)
+        AND whether an expense for that `recurring_id` was already booked in the same billing month/date — already
+        booked instances are NEVER modified or overwritten. For missing historical occurrences, resolves the rate
+        effective on each occurrence date from `amount_history` (or an explicit per-rule `amount_overrides`).
         """
         df = parse_date_safe(date_from)
         dt_end = parse_date_safe(date_to, default=dt.date.today()) if date_to else dt.date.today()
@@ -3546,6 +3777,14 @@ class ExpenseManager:
             raise ValueError("Data początkowa backfillu nie może być późniejsza niż data końcowa.")
         if (dt_end - df).days > 3660:
             raise ValueError("Maksymalny zakres jednorazowego backfillu opłat stałych to 10 lat.")
+
+        ov_map: dict[int, Decimal] = {}
+        if isinstance(amount_overrides, Mapping):
+            for k, v in amount_overrides.items():
+                if str(k).strip().isdigit() and v not in (None, ""):
+                    ov_dec = parse_optional_decimal_amount(v)
+                    if ov_dec is not None:
+                        ov_map[int(str(k).strip())] = ov_dec
 
         recs = self.list_recurring(active_only=not include_inactive, include_vaults=include_vaults)
         sel_ids = {int(x) for x in (recurring_ids or []) if str(x).strip().isdigit()}
@@ -3565,12 +3804,14 @@ class ExpenseManager:
                 skipped_once_count += 1
                 per_rule.append({"recurring_id": rid, "title": rec["title"], "status": "skipped_once", "created": 0, "skipped_existing": 0, "total_pln": 0.0, "dates": []})
                 continue
-            if rec.get("amount") is None:
+            raw_base = rec.get("base_amount") if rec.get("base_amount") is not None else rec.get("amount")
+            if raw_base is None and rid not in ov_map:
                 skipped_variable_count += 1
                 per_rule.append({"recurring_id": rid, "title": rec["title"], "status": "skipped_variable", "created": 0, "skipped_existing": 0, "total_pln": 0.0, "dates": []})
                 continue
 
-            eff_amt = Decimal(str(rec["amount"])).quantize(Decimal("0.01"))
+            fallback_amt = ov_map[rid] if rid in ov_map else Decimal(str(raw_base)).quantize(Decimal("0.01"))
+            rule_hist = rec.get("amount_history") or []
             rule_from = df
             if respect_start_date and rec.get("start_date"):
                 rule_from = max(df, parse_date_safe(rec["start_date"]))
@@ -3614,17 +3855,10 @@ class ExpenseManager:
             rule_created = 0
             rule_skipped = 0
             rule_dates: list[str] = []
+            rule_total = Decimal("0.00")
+            rule_amts_used: set[Decimal] = set()
             last_created_date: dt.date | None = None
             eff_section = "vehicles" if rec.get("vehicle_id") else "bills"
-            if rec.get("payer_splits"):
-                eff_payer, eff_splits = recompute_payer_splits_for_amount(
-                    rec["payer_splits"],
-                    new_amount=eff_amt,
-                    currency=rec["currency"],
-                    fallback_payer=rec["paid_by"],
-                )
-            else:
-                eff_payer, eff_splits = rec["paid_by"], []
 
             for occ_d in occ_dates:
                 pkey = f"rec:{rid}:{occ_d.isoformat()}"
@@ -3638,11 +3872,26 @@ class ExpenseManager:
                     skipped_existing_count += 1
                     continue
 
+                occ_amt = (
+                    ov_map[rid]
+                    if rid in ov_map
+                    else (resolve_recurring_amount_for_date(raw_base, rule_hist, occ_d) or fallback_amt)
+                )
+                if rec.get("payer_splits"):
+                    eff_payer, eff_splits = recompute_payer_splits_for_amount(
+                        rec["payer_splits"],
+                        new_amount=occ_amt,
+                        currency=rec["currency"],
+                        fallback_payer=rec["paid_by"],
+                    )
+                else:
+                    eff_payer, eff_splits = rec["paid_by"], []
+
                 rule_dates.append(occ_d.isoformat())
                 if not dry_run:
                     created = self.add_expense(
                         title=rec["title"],
-                        amount=eff_amt,
+                        amount=occ_amt,
                         currency=rec["currency"],
                         category=rec["category"],
                         merchant=rec["merchant"],
@@ -3670,7 +3919,9 @@ class ExpenseManager:
                 existing_ym.add((occ_d.year, occ_d.month))
                 rule_created += 1
                 created_count += 1
-                total_amount += eff_amt
+                rule_total += occ_amt
+                total_amount += occ_amt
+                rule_amts_used.add(occ_amt)
 
             # Never pull `next_due_date` backwards; only advance if backfill caught up past current `next_due_date`
             if not dry_run and last_created_date is not None and anchor <= last_created_date and hasattr(self.pg, "_tx"):
@@ -3683,6 +3934,7 @@ class ExpenseManager:
                         (next_d, still_active, rid),
                     )
 
+            sorted_amts = sorted(float(a) for a in rule_amts_used)
             per_rule.append(
                 {
                     "recurring_id": rid,
@@ -3690,8 +3942,9 @@ class ExpenseManager:
                     "status": "ok" if rule_created else "up_to_date",
                     "created": rule_created,
                     "skipped_existing": rule_skipped,
-                    "amount_per_entry": float(eff_amt),
-                    "total_pln": float((eff_amt * rule_created).quantize(Decimal("0.01"))),
+                    "amount_per_entry": sorted_amts[-1] if len(sorted_amts) == 1 else float(fallback_amt),
+                    "amounts_used": sorted_amts,
+                    "total_pln": float(rule_total.quantize(Decimal("0.01"))),
                     "dates": rule_dates,
                 }
             )
@@ -4556,7 +4809,11 @@ class ExpenseManager:
         monthly_commitment = round(sum(float(r["monthly_equivalent"] or 0.0) for r in fixed_recs), 2)
         estimated_variable_monthly = round(sum(float(r["estimated_monthly_equivalent"] or 0.0) for r in var_recs), 2)
         upcoming_14d = [
-            {**r, "days_until": (parse_date_safe(r["next_due_date"]) - today).days}
+            {
+                **r,
+                "amount": r["next_due_amount"] if r.get("next_due_amount") is not None else r["amount"],
+                "days_until": (parse_date_safe(r["next_due_date"]) - today).days,
+            }
             for r in recs
             if -7 <= (parse_date_safe(r["next_due_date"]) - today).days <= 14
         ]

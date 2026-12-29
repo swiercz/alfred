@@ -5581,6 +5581,7 @@ class AdminExtensions:
             vehicle_id=body.get("vehicle_id"),
             vehicle_expense_type=str(body.get("vehicle_expense_type") or ""),
             notes=str(body.get("notes") or ""),
+            amount_history=body.get("amount_history"),
         )
         return {"ok": True, "recurring": rec}
 
@@ -5615,6 +5616,12 @@ class AdminExtensions:
             kw["amount"] = body.get("amount")
         if "payer_splits" in body:
             kw["payer_splits"] = body.get("payer_splits")
+        if "amount_history" in body:
+            kw["amount_history"] = body.get("amount_history")
+        if body.get("amount_effective_from"):
+            kw["amount_effective_from"] = body.get("amount_effective_from")
+        if body.get("amount_change_note"):
+            kw["amount_change_note"] = str(body.get("amount_change_note") or "")
         for opt_k in ("day_of_month", "start_date", "end_date", "vehicle_id", "vehicle_expense_type"):
             if opt_k in body:
                 kw[opt_k] = body.get(opt_k)
@@ -5632,6 +5639,9 @@ class AdminExtensions:
             "paid_by": body.get("paid_by") or None,
             "beneficiary": body.get("beneficiary") or None,
             "notes": body.get("notes"),
+            "update_rule_amount": bool(body.get("update_rule_amount", False)),
+            "update_rule_effective_from": body.get("update_rule_effective_from") or None,
+            "update_rule_note": str(body.get("update_rule_note") or ""),
             "include_vaults": bool(self.ctx.debug_mode),
         }
         if "payer_splits" in body:
@@ -5788,10 +5798,12 @@ class AdminExtensions:
         date_to = str(body.get("date_to") or "").strip() or None
         raw_ids = body.get("recurring_ids")
         rids = [int(x) for x in raw_ids if str(x).strip().isdigit()] if isinstance(raw_ids, list) else None
+        raw_ov = body.get("amount_overrides")
         return mgr.backfill_recurring_expenses(
             date_from=date_from,
             date_to=date_to,
             recurring_ids=rids if rids else None,
+            amount_overrides=raw_ov if isinstance(raw_ov, Mapping) else None,
             respect_start_date=bool(body.get("respect_start_date", False)),
             include_inactive=bool(body.get("include_inactive", False)),
             dry_run=bool(body.get("dry_run", False)),

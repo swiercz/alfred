@@ -4495,6 +4495,115 @@ tr.uni-sort-group-hidden {
   flex-shrink: 0;
 }
 
+/* Recurring Fixed-Fee Rate History & Immutable Booked Instances UI */
+.rec-immutable-note {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  color: var(--text);
+  font-size: 11.8px;
+  line-height: 1.4;
+}
+.rec-amount-change-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+}
+.rec-amount-change-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.rec-rate-history-box {
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.45);
+  padding: 8px 11px;
+}
+.rec-rate-history-box > summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  list-style: none;
+}
+.rec-rate-history-box > summary::-webkit-details-marker {
+  display: none;
+}
+.rec-rate-history-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+.rec-rate-hist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rec-rate-hist-row {
+  display: grid;
+  grid-template-columns: 142px 104px 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+.rec-rate-hist-row input {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.rec-rate-hist-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  color: #7dd3fc;
+  margin-top: 3px;
+}
+.rec-next-rate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.36);
+  color: #fcd34d;
+  margin-top: 3px;
+}
+.rec-log-update-rule-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  color: var(--text);
+}
+.rec-bf-amt-override {
+  width: 88px;
+  padding: 3px 6px !important;
+  font-size: 11.5px !important;
+  text-align: right;
+  border-radius: 6px;
+}
+@media (max-width: 640px) {
+  .rec-rate-hist-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
 /* Add Expense / Scan Mode Selector & Contextual Subboxes */
 .exp-add-mode-bar {
   display: flex;

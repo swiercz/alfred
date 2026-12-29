@@ -2062,6 +2062,230 @@ class TestExpensesOverviewFlexiblePeriodAndDecoupling(unittest.TestCase):
         for tok in (".util-bar-shadow", ".util-bar-cur", ".util-tooltip"):
             self.assertIn(tok, css)
 
+    def test_fixed_recurring_amount_changes_never_mutate_booked_instances_and_resolve_by_date(self) -> None:
+        from contextlib import contextmanager
+        from decimal import Decimal
+        from unittest.mock import patch
+        from orchestrator.household_ledger import (
+            ExpenseManager,
+            effective_current_and_next_rate,
+            normalize_amount_history,
+            record_recurring_amount_change,
+            resolve_recurring_amount_for_date,
+        )
+
+        # 1. Pure rate-history helpers
+        h0 = record_recurring_amount_change(
+            [],
+            old_amount=Decimal("524.00"),
+            new_amount=Decimal("580.00"),
+            effective_from="2027-01-01",
+            baseline_date="2025-01-04",
+            note="Podwyżka czynszu 2027",
+        )
+        self.assertEqual(len(h0), 2)
+        self.assertEqual(h0[0]["effective_from"], "2025-01-04")
+        self.assertAlmostEqual(h0[0]["amount"], 524.0, places=2)
+        self.assertEqual(h0[1]["effective_from"], "2027-01-01")
+        self.assertAlmostEqual(h0[1]["amount"], 580.0, places=2)
+        # Date resolution across historical & future boundaries
+        self.assertEqual(resolve_recurring_amount_for_date(Decimal("524.00"), h0, "2025-06-04"), Decimal("524.00"))
+        self.assertEqual(resolve_recurring_amount_for_date(Decimal("524.00"), h0, "2026-12-04"), Decimal("524.00"))
+        self.assertEqual(resolve_recurring_amount_for_date(Decimal("524.00"), h0, "2027-01-04"), Decimal("580.00"))
+        # Variable rule stays None even if history passed
+        self.assertIsNone(resolve_recurring_amount_for_date(None, h0, "2027-01-04"))
+        # Current vs scheduled future rate
+        cur_before, nxt_before = effective_current_and_next_rate(Decimal("524.00"), h0, today=dt.date(2026, 12, 29))
+        self.assertEqual(cur_before, Decimal("524.00"))
+        self.assertIsNotNone(nxt_before)
+        self.assertEqual(nxt_before["effective_from"], "2027-01-01")
+        self.assertAlmostEqual(nxt_before["amount"], 580.0, places=2)
+        cur_after, nxt_after = effective_current_and_next_rate(Decimal("524.00"), h0, today=dt.date(2027, 1, 2))
+        self.assertEqual(cur_after, Decimal("580.00"))
+        self.assertIsNone(nxt_after)
+        self.assertEqual(len(normalize_amount_history(h0)), 2)
+
+        # 2. In-memory DB stub verifying update_recurring NEVER executes UPDATE on `expenses`
+        #    and backfill + log_recurring_now use date-resolved rates while preserving booked instances!
+        booked_expenses: list[dict[str, object]] = [
+            {"expense_id": 101, "recurring_id": 5, "expense_date": dt.date(2025, 11, 4), "amount": Decimal("524.00"), "recurring_period_key": "rec:5:2025-11-04"},
+            {"expense_id": 102, "recurring_id": 5, "expense_date": dt.date(2025, 12, 4), "amount": Decimal("524.00"), "recurring_period_key": "rec:5:2025-12-04"},
+        ]
+        rec_state: dict[str, object] = {
+            "recurring_id": 5,
+            "title": "Czynsz i opłaty stałe",
+            "amount": Decimal("524.00"),
+            "currency": "PLN",
+            "category": "dom i rachunki",
+            "merchant": "Wspólnota",
+            "scope": "HOUSEHOLD",
+            "paid_by": "przemek",
+            "cadence": "monthly",
+            "interval_count": 1,
+            "day_of_month": 4,
+            "start_date": dt.date(2025, 11, 4),
+            "end_date": None,
+            "next_due_date": dt.date(2026, 1, 4),
+            "auto_log": True,
+            "remind_days_before": 3,
+            "active": True,
+            "notes": "",
+            "last_generated_at": None,
+            "created_at": None,
+            "updated_at": None,
+            "beneficiary": "dom",
+            "vehicle_id": None,
+            "vehicle_expense_type": "",
+            "vehicle_name": None,
+            "payer_splits_json": [],
+            "amount_history_json": [],
+        }
+        sql_log: list[str] = []
+
+        def _rec_tuple() -> tuple:
+            s = rec_state
+            return (
+                s["recurring_id"], s["title"], s["amount"], s["currency"], s["category"], s["merchant"],
+                s["scope"], s["paid_by"], s["cadence"], s["interval_count"], s["day_of_month"],
+                s["start_date"], s["end_date"], s["next_due_date"], s["auto_log"], s["remind_days_before"],
+                s["active"], s["notes"], s["last_generated_at"], s["created_at"], s["updated_at"],
+                s["beneficiary"], s["vehicle_id"], s["vehicle_expense_type"], s["vehicle_name"],
+                s["payer_splits_json"], s["amount_history_json"],
+            )
+
+        class _StubCur:
+            def __init__(self) -> None:
+                self._rows: list[tuple] = []
+
+            def execute(self, sql: str, params=None) -> None:
+                ql = " ".join(str(sql).lower().split())
+                sql_log.append(ql)
+                self._rows = []
+                # STRICT INVARIANT: update_recurring MUST NEVER touch booked `expenses` rows!
+                if ql.startswith("update expenses"):
+                    raise AssertionError(f"Unexpected mutation of already-booked expenses: {ql}")
+                if "from recurring_expenses r" in ql and "where r.recurring_id = %s" in ql:
+                    self._rows = [_rec_tuple()]
+                elif "from recurring_expenses r" in ql:
+                    self._rows = [_rec_tuple()]
+                elif "select count(*), min(expense_date) from expenses where recurring_id = %s" in ql:
+                    dates = [e["expense_date"] for e in booked_expenses if e["recurring_id"] == int(params[0])]
+                    self._rows = [(len(dates), min(dates) if dates else None)]
+                elif "select expense_date, recurring_period_key from expenses where recurring_id = %s" in ql:
+                    self._rows = [
+                        (e["expense_date"], e["recurring_period_key"])
+                        for e in booked_expenses
+                        if e["recurring_id"] == int(params[0])
+                    ]
+                elif "from expenses where recurring_id = any" in ql:
+                    amts = [float(e["amount"]) for e in booked_expenses]
+                    self._rows = [(5, len(amts), sum(amts) / len(amts), False, amts[-1])]
+                elif ql.startswith("update recurring_expenses set title = %s"):
+                    rec_state["title"] = params[0]
+                    rec_state["amount"] = params[1]
+                    rec_state["currency"] = params[2]
+                    rec_state["category"] = params[3]
+                    rec_state["merchant"] = params[4]
+                    rec_state["scope"] = params[5]
+                    rec_state["paid_by"] = params[6]
+                    rec_state["payer_splits_json"] = json.loads(params[7])
+                    rec_state["beneficiary"] = params[8]
+                    rec_state["cadence"] = params[9]
+                    rec_state["interval_count"] = params[10]
+                    rec_state["day_of_month"] = params[11]
+                    rec_state["start_date"] = params[12]
+                    rec_state["end_date"] = params[13]
+                    rec_state["next_due_date"] = params[14]
+                    rec_state["auto_log"] = params[15]
+                    rec_state["remind_days_before"] = params[16]
+                    rec_state["active"] = params[17]
+                    rec_state["notes"] = params[18]
+                    rec_state["vehicle_id"] = params[19]
+                    rec_state["vehicle_expense_type"] = params[20]
+                    rec_state["amount_history_json"] = json.loads(params[21])
+                elif ql.startswith("update recurring_expenses set next_due_date = %s"):
+                    rec_state["next_due_date"] = params[0]
+                    rec_state["active"] = params[1]
+
+            def fetchone(self):
+                return self._rows[0] if self._rows else None
+
+            def fetchall(self):
+                return list(self._rows)
+
+        class _StubPg:
+            @contextmanager
+            def _tx(self):
+                yield _StubCur()
+
+        mgr = ExpenseManager(_StubPg())
+
+        # A. Change fixed fee from 524 -> 580 effective 2026-01-01:
+        #    booked 2025-11 & 2025-12 rows MUST stay untouched at 524.00!
+        updated = mgr.update_recurring(
+            5,
+            amount="580.00",
+            amount_effective_from="2026-01-01",
+            amount_change_note="Waloryzacja 2026",
+            include_vaults=True,
+        )
+        self.assertEqual(updated["preserved_booked_count"], 2)
+        self.assertEqual([e["amount"] for e in booked_expenses], [Decimal("524.00"), Decimal("524.00")])
+        self.assertEqual(len(updated["amount_history"]), 2)
+        self.assertEqual(updated["amount_history"][0]["effective_from"], "2025-11-04")
+        self.assertAlmostEqual(updated["amount_history"][0]["amount"], 524.0, places=2)
+        self.assertEqual(updated["amount_history"][1]["effective_from"], "2026-01-01")
+        self.assertAlmostEqual(updated["amount_history"][1]["amount"], 580.0, places=2)
+
+        # B. Backfill across 2025-10..2026-02:
+        #    - 2025-10 (missing, before 2026-01-01) -> booked at 524.00!
+        #    - 2025-11 & 2025-12 (already booked at 524.00) -> SKIPPED, UNTOUCHED!
+        #    - 2026-01 & 2026-02 (missing, on/after 2026-01-01) -> booked at 580.00!
+        def _fake_add_expense(**kw):
+            row = {
+                "expense_id": 200 + len(booked_expenses),
+                "recurring_id": kw["recurring_id"],
+                "expense_date": kw["expense_date"],
+                "amount": Decimal(str(kw["amount"])).quantize(Decimal("0.01")),
+                "recurring_period_key": kw["recurring_period_key"],
+            }
+            booked_expenses.append(row)
+            return {**row, "duplicate": False}
+
+        with patch.object(mgr, "add_expense", side_effect=_fake_add_expense):
+            bf = mgr.backfill_recurring_expenses(
+                date_from="2025-10-01",
+                date_to="2026-02-28",
+                recurring_ids=[5],
+                dry_run=False,
+            )
+            self.assertEqual(bf["created_count"], 3)
+            self.assertEqual(bf["skipped_existing_count"], 2)
+            by_d = {e["expense_date"].isoformat(): e["amount"] for e in booked_expenses}
+            self.assertEqual(by_d["2025-10-04"], Decimal("524.00"))
+            self.assertEqual(by_d["2025-11-04"], Decimal("524.00"))  # untouched!
+            self.assertEqual(by_d["2025-12-04"], Decimal("524.00"))  # untouched!
+            self.assertEqual(by_d["2026-01-04"], Decimal("580.00"))
+            self.assertEqual(by_d["2026-02-04"], Decimal("580.00"))
+            self.assertEqual(bf["per_rule"][0]["amounts_used"], [524.0, 580.0])
+
+            # C. Manual log_recurring_now with new rate 610.00 + update_rule_amount=True:
+            #    books 2026-03-04 at 610.00, appends 610.00 to rule history, leaves all 5 prior booked rows intact!
+            lr = mgr.log_recurring_now(
+                5,
+                as_of=dt.date(2026, 3, 4),
+                amount="610.00",
+                update_rule_amount=True,
+                include_vaults=True,
+            )
+            self.assertTrue(lr["rule_amount_updated"])
+            self.assertEqual(lr["expense"]["amount"], Decimal("610.00"))
+            by_d2 = {e["expense_date"].isoformat(): e["amount"] for e in booked_expenses}
+            self.assertEqual(by_d2["2025-11-04"], Decimal("524.00"))
+            self.assertEqual(by_d2["2026-01-04"], Decimal("580.00"))
+            self.assertEqual(by_d2["2026-03-04"], Decimal("610.00"))
+            self.assertEqual(len(rec_state["amount_history_json"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
