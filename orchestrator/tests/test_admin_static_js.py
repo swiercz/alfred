@@ -438,10 +438,31 @@ class TestAdminStaticJs(unittest.TestCase):
         self.assertIn(".btn-is-loading", css_src)
         self.assertIn(".chip-is-loading", css_src)
 
-        # 8. Filtered aggregate stats bar for Single Expenses & Receipts
+        # 8. Filtered aggregate stats bar, stacked trend, Add/Scan AI, Bills & Vehicles subtabs
         self.assertIn('id="exp-single-filter-summary"', html_src)
         self.assertIn("function _renderSingleExpensesSummary(", led_src)
         self.assertIn(".exp-single-stats-bar", css_src)
+        for dom_id in (
+            "subpanel-expenses-add",
+            "subpanel-expenses-vehicles",
+            "exp-add-mode-bar",
+            "exp-receipt-autocat",
+            "exp-receipt-target-section",
+            "exp-filter-section",
+            "exp-filter-doc-type",
+            "expenses-bills-history-tbody",
+            "vehicles-garage-grid",
+            "expenses-vehicles-tbody",
+            "btn-veh-filter-search",
+            "vehicle-edit-modal",
+        ):
+            self.assertIn(f'id="{dom_id}"', html_src, f"Missing new expenses element #{dom_id}")
+        self.assertIn("exp-trend-legend", led_src)
+        self.assertIn("bills_pln", led_src)
+        self.assertIn("purchases_pln", led_src)
+        self.assertIn("loadVehiclesPanel", led_src)
+        self.assertIn("expenses-vehicles-tbody", lk_src)
+        self.assertIn("expenses-bills-history-tbody", lk_src)
 
 
 if __name__ == "__main__":

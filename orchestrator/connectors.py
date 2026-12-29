@@ -1040,6 +1040,18 @@ class SignalConnector:
             "payment_method": payment_method,
             "category": raw_cat,
             "suggested_beneficiary": raw_ben,
+            "document_type": str(data.get("document_type") or "").strip().lower() or None,
+            "expense_section": str(data.get("expense_section") or "").strip().lower() or None,
+            "document_number": str(data.get("document_number") or data.get("invoice_number") or "").strip()[:80] or None,
+            "due_date": str(data.get("due_date") or "").strip()[:10] or None,
+            "is_recurring_hint": bool(data.get("is_recurring_hint", False)),
+            "suggested_cadence": str(data.get("suggested_cadence") or "").strip().lower() or None,
+            "vehicle_expense_type": str(data.get("vehicle_expense_type") or "").strip().lower() or None,
+            "fuel_liters": _parse_num(data.get("fuel_liters")) if data.get("fuel_liters") not in (None, "") else None,
+            "odometer_km": int(_parse_num(data.get("odometer_km"))) if _parse_num(data.get("odometer_km")) else None,
+            "license_plate": str(data.get("license_plate") or "").strip().upper()[:24] or None,
+            "vehicle_hint": str(data.get("vehicle_hint") or "").strip()[:80] or None,
+            "valid_until": str(data.get("valid_until") or "").strip()[:10] or None,
             "items": norm_items,
             "items_sum": round(items_sum, 2) if has_item_prices else None,
             "needs_review": needs_review,
@@ -1073,28 +1085,46 @@ class SignalConnector:
         mime: str = "image/jpeg",
         model: str | None = None,
     ) -> dict[str, Any]:
-        """Process a receipt photo via Gemini Vision (fast, high-accuracy structured JSON)."""
+        """Process a receipt, invoice, payment confirmation, utility bill, or vehicle document via Gemini Vision (image or PDF)."""
         system_prompt = (
-            "Jesteś precyzyjnym systemem OCR do polskich paragonów i faktur dla asystenta domowego Alfred. "
+            "Jesteś precyzyjnym systemem OCR i automatycznej kategoryzacji polskich dokumentów finansowych dla asystenta domowego Alfred "
+            "(paragony, faktury VAT/imienne, potwierdzenia płatności/przelewu/BLIK, rachunki za media/czynsz/subskrypcje, "
+            "paragony za paliwo, faktury z warsztatu/ASO/wulkanizacji/SKP oraz polisy OC/AC dla samochodów i motocykli). "
             "Zwracasz wyłącznie poprawny obiekt JSON bez żadnego dodatkowego komentarza. "
-            "Jeśli na zdjęciu NIE ma paragonu, faktury ani rachunku (np. to zwykłe zdjęcie rodzinne lub krajobraz), "
+            "Jeśli plik NIE jest dokumentem finansowym (np. zwykłe zdjęcie rodzinne lub krajobraz), "
             "ustaw is_receipt=false, total=null, merchant=null i items=[]. "
-            "Kwoty i ilości zapisuj jako liczby dziesiętne z kropką (np. kwota 145.50, waga 0.664, sztuki 12). "
-            "ZAWSZE dokładnie odczytuj liczbę sztuk lub wagę/objętość z linii typu '12 * 3,99', '2 x 2,99', '0,664 kg x 4,49', '1,100 x 6,99' — "
-            "dla wagi zachowuj 3 miejsca po przecinku (np. quantity=0.664, unit='kg'), dla sztuk liczbę całkowitą (np. quantity=12, unit='szt'). "
+            "Kwoty i ilości zapisuj jako liczby dziesiętne z kropką (np. kwota 145.50, waga 0.664, sztuki 12, paliwo 42.35). "
+            "ZAWSZE dokładnie odczytuj liczbę sztuk lub wagę/objętość z linii typu '12 * 3,99', '2 x 2,99', '0,664 kg x 4,49', '43,25 l x 6,49' — "
+            "dla wagi/paliwa zachowuj do 3 miejsc po przecinku, dla sztuk liczbę całkowitą. "
             "Rabat pod pozycją (np. 'RABAT -24,00') zapisz jako dodatnią liczbę w 'discount' (24.0), a w 'amount' wpisz kwotę końcową po rabacie. "
+            "Rozpoznaj sekcję wydatku (`expense_section`): 'vehicles' dla paliwa/serwisu/części/opon/myjni/przeglądu/polisy OC/AC auta lub motocykla, "
+            "'bills' dla rachunków za media/czynszu/podatków/przedszkola/internetu/telefonu/subskrypcji/opłat stałych i jednorazowych, "
+            "'purchases' dla zakupów spożywczych, sklepów, restauracji, aptek, ubrań, elektroniki i pozostałych wydatków. "
             "Niczego nie zgaduj."
         )
         user_prompt = (
-            "Odczytaj paragon/fakturę ze zdjęcia i zwróć JSON z polami: "
-            '{"is_receipt": true/false, "merchant": nazwa sklepu/usługodawcy lub null, '
-            '"purchased_at": "YYYY-MM-DDTHH:MM" lub "YYYY-MM-DD" lub null, '
+            "Odczytaj dokument finansowy (paragon / faktura / potwierdzenie płatności / rachunek / polisa / serwis pojazdu) i zwróć JSON: "
+            '{"is_receipt": true/false, '
+            '"document_type": "receipt"|"invoice"|"payment_confirmation"|"bill"|"policy"|"vehicle_service"|"other", '
+            '"expense_section": "purchases"|"bills"|"vehicles", '
+            '"merchant": nazwa sklepu/sprzedawcy/odbiorcy/ubezpieczyciela lub null, '
+            '"purchased_at": "YYYY-MM-DDTHH:MM" lub "YYYY-MM-DD" (data zakupu/wystawienia/przelewu) lub null, '
+            '"due_date": "YYYY-MM-DD" (termin płatności z faktury/rachunku) lub null, '
+            '"document_number": numer faktury/polisy/dokumentu lub null, '
             '"total": końcowa kwota do zapłaty (liczba) lub null, '
-            '"currency": "PLN" (lub inna waluta z paragonu), '
-            '"payment_method": "card" | "cash" | "blik" | null, '
+            '"currency": "PLN" (lub inna waluta), '
+            '"payment_method": "card"|"cash"|"blik"|"transfer"|null, '
             '"category": jedna z ["spożywcze","dom i rachunki","przedszkole i dziecko","zdrowie","transport i auto","rozrywka i wyjścia","ubrania","subskrypcje","inne"], '
-            '"items": [{"raw_name": nazwa pozycji, "quantity": dokładna liczba sztuk lub waga/objętość (np. 2, 12, 0.664, 1.1), '
-            '"unit": jednostka miary ("szt"|"kg"|"g"|"l"|"ml"|"opak"|"m"|null), "unit_price": cena jednostkowa za 1 szt./kg lub null, '
+            '"is_recurring_hint": true jeśli to rachunek cykliczny/abonament/polisa roczna, inaczej false, '
+            '"suggested_cadence": "monthly"|"quarterly"|"yearly"|"once"|null, '
+            '"vehicle_expense_type": jeśli dotyczy auta/motocykla jedna z ["fuel","service","insurance","inspection","tires","parts","wash","tolls","tax_fees","other"], inaczej null, '
+            '"fuel_liters": ilość litrów paliwa (liczba) lub null, '
+            '"odometer_km": przebieg w km jeśli podany na fakturze/SKP (liczba całkowita) lub null, '
+            '"license_plate": numer rejestracyjny pojazdu jeśli widoczny na dokumencie lub null, '
+            '"vehicle_hint": marka/model pojazdu jeśli widoczne na dokumencie lub null, '
+            '"valid_until": "YYYY-MM-DD" data ważności polisy OC/AC lub badania technicznego jeśli widoczna, inaczej null, '
+            '"items": [{"raw_name": nazwa pozycji, "quantity": dokładna liczba sztuk lub waga/objętość, '
+            '"unit": "szt"|"kg"|"g"|"l"|"ml"|"opak"|"m"|null, "unit_price": cena jednostkowa lub null, '
             '"discount": rabat jako liczba dodatnia (0 gdy brak), "amount": kwota końcowa po rabacie, "vat_rate": litera VAT lub null}]}.'
         )
         parsed_raw, used_model = gemini_client.generate_json_with_image(
@@ -1153,6 +1183,8 @@ class SignalConnector:
             )
 
         def _run_local() -> dict[str, Any]:
+            if (mime or "").strip().lower() == "application/pdf":
+                raise RuntimeError("Lokalny Gemma obsługuje tylko obrazy (JPG/PNG/WebP); dla PDF wybierz Gemini Vision")
             if not local_ready:
                 raise RuntimeError("Lokalny model Gemma-4-12B nie jest skonfigurowany")
             assert local_llm is not None

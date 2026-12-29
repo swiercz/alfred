@@ -2660,7 +2660,30 @@ class PostgresStore:
                 CREATE INDEX IF NOT EXISTS idx_shopping_status_scope ON shopping_items (status, scope, updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_shopping_norm_name ON shopping_items (norm_name, status);
 
-                -- Recurring Household & Personal Expenses (subscriptions, bills, tuition; amount nullable for variable bills)
+                -- Household Vehicles (cars & motorcycles for fuel, service, insurance, inspection tracking)
+                CREATE TABLE IF NOT EXISTS vehicles (
+                    vehicle_id BIGSERIAL PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    vehicle_type TEXT NOT NULL DEFAULT 'car',
+                    make TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL DEFAULT '',
+                    year INTEGER,
+                    license_plate TEXT NOT NULL DEFAULT '',
+                    vin TEXT NOT NULL DEFAULT '',
+                    fuel_type TEXT NOT NULL DEFAULT 'PB95',
+                    current_odometer_km INTEGER,
+                    insurance_valid_until DATE,
+                    inspection_valid_until DATE,
+                    owner_id TEXT NOT NULL DEFAULT 'wspolne',
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+                    active BOOLEAN NOT NULL DEFAULT TRUE,
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_vehicles_active_scope ON vehicles (active, scope, name);
+
+                -- Bills & Recurring Household/Personal Expenses (cadence supports recurring + 'once' one-time bills)
                 CREATE TABLE IF NOT EXISTS recurring_expenses (
                     recurring_id BIGSERIAL PRIMARY KEY,
                     title TEXT NOT NULL,
@@ -2681,15 +2704,19 @@ class PostgresStore:
                     remind_days_before INTEGER NOT NULL DEFAULT 3,
                     active BOOLEAN NOT NULL DEFAULT TRUE,
                     notes TEXT NOT NULL DEFAULT '',
+                    vehicle_id BIGINT REFERENCES vehicles(vehicle_id) ON DELETE SET NULL,
+                    vehicle_expense_type TEXT NOT NULL DEFAULT '',
                     last_generated_at TIMESTAMPTZ,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 ALTER TABLE recurring_expenses ALTER COLUMN amount DROP NOT NULL;
                 ALTER TABLE recurring_expenses ADD COLUMN IF NOT EXISTS beneficiary TEXT NOT NULL DEFAULT 'dom';
+                ALTER TABLE recurring_expenses ADD COLUMN IF NOT EXISTS vehicle_id BIGINT REFERENCES vehicles(vehicle_id) ON DELETE SET NULL;
+                ALTER TABLE recurring_expenses ADD COLUMN IF NOT EXISTS vehicle_expense_type TEXT NOT NULL DEFAULT '';
                 CREATE INDEX IF NOT EXISTS idx_recurring_exp_due ON recurring_expenses (active, next_due_date ASC);
 
-                -- One-off & Materialized Recurring Expenses (linked to local receipts & memory_l3 category='finance')
+                -- Purchases, Bills & Vehicle Expenses (linked to local receipts/invoices/PDFs & memory_l3 category='finance')
                 CREATE TABLE IF NOT EXISTS expenses (
                     expense_id BIGSERIAL PRIMARY KEY,
                     title TEXT NOT NULL,
@@ -2702,9 +2729,17 @@ class PostgresStore:
                     beneficiary TEXT NOT NULL DEFAULT 'wspolne',
                     expense_date DATE NOT NULL DEFAULT CURRENT_DATE,
                     source TEXT NOT NULL DEFAULT 'manual',
+                    expense_section TEXT NOT NULL DEFAULT 'purchases',
+                    document_type TEXT NOT NULL DEFAULT 'other',
+                    document_number TEXT NOT NULL DEFAULT '',
                     receipt_asset_uri TEXT,
                     recurring_id BIGINT REFERENCES recurring_expenses(recurring_id) ON DELETE SET NULL,
                     recurring_period_key TEXT UNIQUE,
+                    vehicle_id BIGINT REFERENCES vehicles(vehicle_id) ON DELETE SET NULL,
+                    vehicle_expense_type TEXT NOT NULL DEFAULT '',
+                    odometer_km INTEGER,
+                    fuel_liters NUMERIC(10, 3),
+                    valid_until DATE,
                     items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
                     l3_fact_id BIGINT,
                     notes TEXT NOT NULL DEFAULT '',
@@ -2713,12 +2748,36 @@ class PostgresStore:
                 );
                 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS beneficiary TEXT NOT NULL DEFAULT 'wspolne';
                 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS external_receipt_key TEXT;
+                ALTER TABLE expenses ADD COLUMN IF NOT EXISTS expense_section TEXT NOT NULL DEFAULT 'purchases';
+                ALTER TABLE expenses ADD COLUMN IF NOT EXISTS document_type TEXT NOT NULL DEFAULT 'other';
+                ALTER TABLE expenses ADD COLUMN IF NOT EXISTS document_number TEXT NOT NULL DEFAULT '';
+                ALTER TABLE expenses ADD COLUMN IF NOT EXISTS vehicle_id BIGINT REFERENCES vehicles(vehicle_id) ON DELETE SET NULL;
+                ALTER TABLE expenses ADD COLUMN IF NOT EXISTS vehicle_expense_type TEXT NOT NULL DEFAULT '';
+                ALTER TABLE expenses ADD COLUMN IF NOT EXISTS odometer_km INTEGER;
+                ALTER TABLE expenses ADD COLUMN IF NOT EXISTS fuel_liters NUMERIC(10, 3);
+                ALTER TABLE expenses ADD COLUMN IF NOT EXISTS valid_until DATE;
                 CREATE INDEX IF NOT EXISTS idx_expenses_date_scope ON expenses (expense_date DESC, scope);
                 CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category, expense_date DESC);
                 CREATE INDEX IF NOT EXISTS idx_expenses_beneficiary ON expenses (beneficiary, expense_date DESC);
+                CREATE INDEX IF NOT EXISTS idx_expenses_section_date ON expenses (expense_section, expense_date DESC);
+                CREATE INDEX IF NOT EXISTS idx_expenses_vehicle_date ON expenses (vehicle_id, expense_date DESC) WHERE vehicle_id IS NOT NULL;
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_expenses_ext_receipt_key
                     ON expenses (external_receipt_key)
                     WHERE external_receipt_key IS NOT NULL;
+                UPDATE expenses
+                SET expense_section = 'bills'
+                WHERE expense_section = 'purchases'
+                  AND (recurring_id IS NOT NULL OR source IN ('recurring', 'bill', 'bill_onetime'));
+                UPDATE expenses
+                SET document_type = CASE
+                    WHEN source LIKE 'eparagon_%' THEN 'ereceipt'
+                    WHEN source = 'receipt' THEN 'receipt'
+                    WHEN source = 'invoice' THEN 'invoice'
+                    WHEN source = 'payment_confirmation' THEN 'payment_confirmation'
+                    WHEN source IN ('recurring', 'bill', 'bill_onetime') THEN 'bill'
+                    ELSE 'manual'
+                END
+                WHERE document_type = 'other';
 
                 CREATE TABLE IF NOT EXISTS product_category_examples (
                     norm_name TEXT PRIMARY KEY,

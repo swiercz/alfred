@@ -774,26 +774,46 @@ class SignalChatWorker:
             ocr_lbl = f"Gemini ({ocr_model})" if ocr_backend == "gemini" else f"lokalnie ({ocr_model})"
             parsed_cat = str(parsed.get("category") or "").strip().lower()
 
-            # Automatically log parsed receipt as a SINGLE expense (linked to persistent local receipt photo!)
+            # Automatically classify & log parsed document (receipt / invoice / bill / vehicle expense)
             saved_exp: dict[str, Any] | None = None
             if self.expense_mgr is not None and total is not None:
                 try:
-                    note_parts = [f"Automatyczny odczyt paragonu z Signala ({ocr_lbl})"]
+                    from .household_ledger import VehicleManager, classify_scanned_document  # noqa: PLC0415
+
+                    veh_list: list[dict[str, Any]] = []
+                    try:
+                        if getattr(self.expense_mgr, "pg", None) is not None and hasattr(self.expense_mgr.pg, "_tx"):
+                            veh_list = VehicleManager(self.expense_mgr.pg).list_vehicles(active_only=True, include_vaults=True)
+                    except Exception:
+                        veh_list = []
+                    clf = classify_scanned_document(parsed, vehicles=veh_list)
+                    doc_lbl = clf.get("document_type_label") or "Paragon"
+                    note_parts = [f"Automatyczny odczyt z Signala ({ocr_lbl})"]
                     if parsed.get("payment_method"):
                         note_parts.append(f"płatność: {parsed['payment_method']}")
+                    if clf.get("reason"):
+                        note_parts.append(f"auto: {clf['reason']}")
                     if parsed.get("needs_review"):
                         note_parts.append("⚠️ różnica sumy pozycji — sprawdź w panelu")
                     saved_exp = self.expense_mgr.add_expense(
-                        title=f"Paragon: {store}",
+                        title=f"{doc_lbl}: {store}",
                         amount=total,
                         currency=currency,
-                        category=parsed_cat,
+                        category=parsed_cat or clf.get("category") or "",
                         merchant=store,
                         scope=eff_scope,
                         paid_by=eff_payer,
                         beneficiary=eff_ben,
                         expense_date=date_str or None,
-                        source="receipt",
+                        source=clf.get("source") or "receipt",
+                        expense_section=clf.get("expense_section") or "purchases",
+                        document_type=clf.get("document_type") or "receipt",
+                        document_number=clf.get("document_number") or "",
+                        vehicle_id=clf.get("vehicle_id"),
+                        vehicle_expense_type=clf.get("vehicle_expense_type") or "",
+                        odometer_km=clf.get("odometer_km"),
+                        fuel_liters=clf.get("fuel_liters"),
+                        valid_until=clf.get("valid_until"),
                         receipt_asset_uri=stored.local_uri if stored is not None else None,
                         items=items if isinstance(items, list) else [],
                         notes=" • ".join(note_parts),

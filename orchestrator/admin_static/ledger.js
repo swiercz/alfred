@@ -25,6 +25,7 @@
     typeof window.scopePillHtml === "function" ? window.scopePillHtml(sc, fl) : `<span class="pill pill-ok">${esc(sc)}</span>`;
 
   const CADENCE_LABELS = {
+    once: "1× Jednorazowa",
     daily: "Codziennie",
     weekly: "Co tydzień",
     monthly: "Co miesiąc",
@@ -49,11 +50,52 @@
     eparagon_lidl: "🟡 Lidl Plus (e-paragon)",
     eparagon_biedronka: "🐞 Biedronka (e-paragon)",
     receipt: "🧾 Paragon",
+    invoice: "📄 Faktura",
+    payment_confirmation: "🏦 Potw. płatności",
+    bill: "💡 Opłata / rachunek",
+    bill_onetime: "1️⃣ Opłata jednorazowa",
+    vehicle: "🚗 Pojazd",
     manual: "✍️ Ręczny",
-    recurring: "🔁 Powtarzalny",
+    recurring: "🔁 Opłata cykliczna",
     voice: "🎤 Głos",
     signal: "💬 Signal",
     shopping: "🛒 Zakupy",
+  };
+
+  const DOC_TYPE_LABELS = {
+    receipt: "🧾 Paragon",
+    ereceipt: "🏪 E-paragon",
+    invoice: "📄 Faktura",
+    payment_confirmation: "🏦 Potw. płatności",
+    bill: "💡 Rachunek",
+    policy: "🛡️ Polisa",
+    manual: "✍️ Ręczny",
+    other: "📎 Dokument",
+  };
+
+  const SECTION_LABELS = {
+    purchases: "🛒 Zakupy i wydatki",
+    bills: "🧾 Opłaty",
+    vehicles: "🚗 Pojazdy",
+  };
+
+  const VEH_TYPE_ICONS = {
+    car: "🚗",
+    motorcycle: "🏍️",
+    other: "🚐",
+  };
+
+  const VEH_EXP_LABELS = {
+    fuel: "⛽ Paliwo / ładowanie",
+    service: "🔧 Serwis i naprawy",
+    insurance: "🛡️ Ubezpieczenie (OC/AC)",
+    inspection: "📋 Przegląd techniczny",
+    tires: "🛞 Opony i wulkanizacja",
+    parts: "⚙️ Części i akcesoria",
+    wash: "🧼 Myjnia i kosmetyka",
+    tolls: "🛣️ Autostrady i parking",
+    tax_fees: "🏛️ Podatki i rejestracja",
+    other: "🚗 Inne",
   };
 
   function fmtPln(val, cur = "PLN") {
@@ -102,6 +144,9 @@
 
   let shoppingCache = null;
   let expensesCache = null;
+  let vehiclesCache = null;
+  let lastScanSuggested = null;
+  let activeAddMode = "purchases";
   let pendingReceiptItems = [];
   let purchaseCategoriesCatalog = [];
   let shoppingAnalyticsState = {
@@ -383,13 +428,17 @@
   }
 
   function buildSingleExpensesParams(qs) {
+    const sec = $("#exp-filter-section")?.value || "purchases";
     const sScope = $("#exp-single-filter-scope")?.value || "";
     const cat = $("#exp-filter-cat")?.value || "all";
+    const docType = $("#exp-filter-doc-type")?.value || "all";
     const payer = $("#exp-filter-payer")?.value || "all";
     const ben = $("#exp-filter-ben")?.value || "all";
     const src = $("#exp-filter-source")?.value || "all";
+    if (sec) qs.set("section", sec);
     if (sScope) qs.set("single_scope", sScope);
     if (cat && cat !== "all") qs.set("category", cat);
+    if (docType && docType !== "all") qs.set("document_type", docType);
     if (payer && payer !== "all") qs.set("paid_by", payer);
     if (ben && ben !== "all") qs.set("beneficiary", ben);
     if (src && src !== "all") qs.set("source", src);
@@ -403,6 +452,103 @@
     return qs;
   }
 
+  function syncVehicleSelectOptions(vehicles) {
+    const list = Array.isArray(vehicles) ? vehicles : [];
+    const vehOptionHtml = list
+      .map((v) => {
+        const ico = VEH_TYPE_ICONS[v.vehicle_type] || "🚗";
+        const pl = v.license_plate ? ` (${v.license_plate})` : "";
+        return `<option value="${v.vehicle_id}">${ico} ${esc(v.name)}${esc(pl)}</option>`;
+      })
+      .join("");
+
+    [
+      { id: "#exp-add-vehicle-id", empty: "🚗 Bez przypisanego pojazdu" },
+      { id: "#rec-add-vehicle-id", empty: "🚗 Bez pojazdu (opcj.)" },
+      { id: "#exp-edit-vehicle-id", empty: "Bez pojazdu" },
+      { id: "#rec-edit-vehicle-id", empty: "Bez pojazdu" },
+    ].forEach(({ id, empty }) => {
+      const sel = $(id);
+      if (!sel) return;
+      const prev = sel.value;
+      sel.innerHTML = `<option value="">${esc(empty)}</option>${vehOptionHtml}`;
+      if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+    });
+
+    const fVeh = $("#veh-filter-vehicle");
+    if (fVeh) {
+      const prev = fVeh.value || "all";
+      fVeh.innerHTML = `<option value="all">🚗 Wszystkie pojazdy</option>${vehOptionHtml}<option value="unassigned">❓ Bez przypisanego pojazdu</option>`;
+      if (window.AlfredListKit?.restoreSelectValue) {
+        window.AlfredListKit.restoreSelectValue(fVeh, prev, "all");
+      } else if (Array.from(fVeh.options).some((o) => o.value === prev)) {
+        fVeh.value = prev;
+      }
+    }
+  }
+
+  function setAddExpenseMode(mode, opts = {}) {
+    const valid = ["purchases", "bill_onetime", "bill_recurring", "vehicles"];
+    const m = valid.includes(mode) ? mode : "purchases";
+    activeAddMode = m;
+
+    document.querySelectorAll("#exp-add-mode-bar [data-add-mode]").forEach((btn) => {
+      const act = btn.dataset.addMode === m;
+      btn.classList.toggle("active", act);
+      btn.classList.toggle("btn-primary", act);
+      btn.classList.toggle("btn-secondary", !act);
+    });
+
+    const isRec = m === "bill_recurring";
+    $("#exp-add-form")?.classList.toggle("hidden", isRec);
+    $("#rec-add-form")?.classList.toggle("hidden", !isRec);
+    $("#exp-add-vehicle-fields")?.classList.toggle("hidden", m !== "vehicles");
+    $("#exp-add-bill-onetime-opts")?.classList.toggle("hidden", m !== "bill_onetime");
+
+    const secInp = $("#exp-add-section");
+    if (secInp) secInp.value = m === "vehicles" ? "vehicles" : (m === "bill_onetime" ? "bills" : "purchases");
+
+    const submitBtn = $("#btn-exp-add-submit");
+    if (submitBtn) {
+      if (m === "vehicles") submitBtn.textContent = "🚗 Zapisz koszt pojazdu";
+      else if (m === "bill_onetime") {
+        const sched = !!$("#exp-add-bill-schedule")?.checked;
+        submitBtn.textContent = sched ? "📅 Zaplanuj jednorazową opłatę" : "🧾 Zapisz opłatę jednorazową";
+      } else {
+        submitBtn.textContent = "➕ Zapisz wydatek";
+      }
+    }
+
+    if (!opts.keepDefaults) {
+      if (m === "vehicles") {
+        if ($("#exp-add-cat") && !$("#exp-add-cat").value) $("#exp-add-cat").value = "transport i auto";
+        if (opts.vehicleId && $("#exp-add-vehicle-id")) $("#exp-add-vehicle-id").value = String(opts.vehicleId);
+      } else if (m === "bill_onetime") {
+        if ($("#exp-add-cat") && !$("#exp-add-cat").value) $("#exp-add-cat").value = "dom i rachunki";
+        if ($("#exp-add-ben") && $("#exp-add-ben").value === "wspolne") $("#exp-add-ben").value = "dom";
+        if ($("#exp-add-doc-type") && $("#exp-add-doc-type").value === "manual") $("#exp-add-doc-type").value = "bill";
+      }
+    }
+    const targetSel = $("#exp-receipt-target-section");
+    if (opts.syncDropzone && targetSel && targetSel.value !== "auto") {
+      targetSel.value = m === "vehicles" ? "vehicles" : (m === "bill_onetime" || m === "bill_recurring" ? "bills" : "purchases");
+    }
+  }
+
+  function findExpenseById(expenseId) {
+    const id = Number(expenseId);
+    const pools = [
+      expensesCache?.expenses || [],
+      expensesCache?.bills_history || [],
+      vehiclesCache?.expenses || [],
+    ];
+    for (const pool of pools) {
+      const hit = pool.find((x) => x.expense_id === id);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
   async function loadExpensesOverviewOnly() {
     const qs = buildExpensesFilterQuery();
     try {
@@ -410,6 +556,7 @@
       if (expensesCache) {
         expensesCache.analytics = data.analytics;
         expensesCache.debug_mode = data.debug_mode;
+        if (Array.isArray(data.vehicles)) expensesCache.vehicles = data.vehicles;
       } else {
         expensesCache = data;
       }
@@ -426,13 +573,14 @@
       const data = await apiJson(`/api/expenses/overview?${qs.toString()}`);
       if (expensesCache) {
         expensesCache.expenses = data.expenses;
+        if (Array.isArray(data.vehicles)) expensesCache.vehicles = data.vehicles;
       } else {
         expensesCache = data;
       }
       renderSingleExpensesTable(data);
     } catch (err) {
       const tbody = $("#expenses-single-tbody");
-      if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="alert alert-err">Błąd ładowania pojedynczych wydatków: ${esc(err.message)}</td></tr>`;
+      if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="alert alert-err">Błąd ładowania zakupów i wydatków: ${esc(err.message)}</td></tr>`;
     }
   }
 
@@ -440,10 +588,16 @@
     syncOverviewPeriodControls();
     const dateInp = $("#exp-add-date");
     if (dateInp && !dateInp.value) dateInp.value = todayIso();
+    const recDueInp = $("#rec-add-due-date");
+    if (recDueInp && !recDueInp.value) recDueInp.value = todayIso();
     const effSub = subtab || (typeof activeSubtabs === "object" ? activeSubtabs.expenses : null) || "overview";
 
     if (effSub === "ereceipts") {
       loadEReceiptsPanel().catch(() => {});
+      return;
+    }
+    if (effSub === "vehicles") {
+      await loadVehiclesPanel();
       return;
     }
     const qs = buildExpensesFilterQuery();
@@ -451,9 +605,22 @@
       const data = await apiJson(`/api/expenses/overview?${qs.toString()}`);
       expensesCache = data;
       if (data.household && window.AlfredHousehold) window.AlfredHousehold.set(data.household);
+      if (Array.isArray(data.vehicles)) syncVehicleSelectOptions(data.vehicles);
+      if (data.receipt_ocr_config) {
+        const engEl = $("#exp-receipt-ocr-engine");
+        if (engEl && data.receipt_ocr_config.engine) engEl.value = data.receipt_ocr_config.engine;
+        const vEl = $("#exp-receipt-vault-local");
+        if (vEl && typeof data.receipt_ocr_config.vault_local_only === "boolean") vEl.checked = data.receipt_ocr_config.vault_local_only;
+      }
+      document.querySelectorAll(".ledger-vault-opt").forEach((el) => {
+        el.hidden = !data.debug_mode;
+      });
       if (effSub === "overview" || !subtab) renderExpensesOverview(data);
       if (effSub === "single" || !subtab) renderSingleExpensesTable(data);
-      if (effSub === "recurring" || !subtab) renderRecurringExpensesTable(data);
+      if (effSub === "recurring" || !subtab) {
+        renderRecurringExpensesTable(data);
+        renderBillsHistoryTable(data);
+      }
     } catch (err) {
       const kpi = $("#exp-kpi-cards");
       if (kpi) kpi.innerHTML = `<div class="alert alert-err" style="grid-column:1/-1">Błąd ładowania wydatków: ${esc(err.message)}</div>`;
@@ -480,10 +647,14 @@
         ? `<span class="muted-note">Wpisów: ${an.expenses_count ?? 0}</span>`
         : `<span class="pill ${momPct > 10 ? "pill-warn" : momPct < 0 ? "pill-ok" : "pill-muted"}" style="font-size:11px;padding:1px 6px">${momPct > 0 ? "▲ +" : momPct < 0 ? "▼ " : ""}${momPct}% vs ${esc(prevLbl)}</span> • ${an.expenses_count ?? 0} poz.`;
 
+    const oneTimeCnt = Number(an.one_time_bills_active_count || 0);
     const varSub =
       (an.variable_recurring_count || 0) > 0
-        ? `Stałe: ${an.fixed_recurring_count ?? 0} • Zmienne: ${an.variable_recurring_count} (~${fmtPln(an.estimated_variable_monthly_pln || 0)}/mies.)`
-        : `Aktywnych reguł: ${an.recurring_active_count ?? 0} (znormalizowane / mies.)`;
+        ? `Stałe: ${an.fixed_recurring_count ?? 0} • Zmienne: ${an.variable_recurring_count} (~${fmtPln(an.estimated_variable_monthly_pln || 0)}/mies.)${oneTimeCnt ? ` • 1× zapl.: ${oneTimeCnt}` : ""}`
+        : `Aktywnych cyklicznych: ${an.recurring_active_count ?? 0}${oneTimeCnt ? ` • 1× zapl.: ${oneTimeCnt}` : ""}`;
+    const vehPln = Number(an.vehicles_pln || 0);
+    const purchPln = an.purchases_pln != null ? an.purchases_pln : an.one_off_pln;
+    const billsPln = an.bills_pln != null ? an.bills_pln : an.recurring_actual_pln;
 
     const kpi = $("#exp-kpi-cards");
     if (kpi) {
@@ -494,17 +665,17 @@
           <div class="kpi-sub">${momBadge}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-title">🧾 Wydatki pojedyncze</div>
-          <div class="kpi-value">${fmtPln(an.one_off_pln)}</div>
-          <div class="kpi-sub">W tym paragony / e-paragony: <strong>${an.receipts_count ?? 0}</strong></div>
+          <div class="kpi-title">🛒 Zakupy i wydatki</div>
+          <div class="kpi-value">${fmtPln(purchPln)}</div>
+          <div class="kpi-sub">Dokumentów / paragonów: <strong>${an.receipts_count ?? 0}</strong>${vehPln > 0 ? ` • 🚗 Pojazdy: <strong>${fmtPln(vehPln)}</strong>` : ""}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-title">🔁 Powtarzalne zaksięgowane</div>
-          <div class="kpi-value">${fmtPln(an.recurring_actual_pln)}</div>
-          <div class="kpi-sub">Stałe: ${an.fixed_recurring_count ?? 0} • Zmienne: ${an.variable_recurring_count ?? 0}</div>
+          <div class="kpi-title">🧾 Opłaty zaksięgowane</div>
+          <div class="kpi-value">${fmtPln(billsPln)}</div>
+          <div class="kpi-sub">Cykliczne i jednorazowe opłaty w wybranym okresie</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-title">📅 Stałe zobowiązania / mies.</div>
+          <div class="kpi-title">📅 Stałe opłaty / mies.</div>
           <div class="kpi-value">${fmtPln(an.recurring_monthly_commitment_pln)}</div>
           <div class="kpi-sub">${varSub}</div>
         </div>
@@ -609,7 +780,7 @@
 
     const trendTitleEl = $("#exp-trend-title");
     if (trendTitleEl) {
-      trendTitleEl.textContent = `📈 ${an.trend_title || "Trend miesięczny (ostatnie 6 miesięcy, PLN)"}`;
+      trendTitleEl.textContent = `📈 ${an.trend_title || "Trend miesięczny — Zakupy vs Opłaty (PLN)"}`;
     }
 
     const trendBox = $("#exp-trend-chart");
@@ -617,31 +788,85 @@
       const tr = an.trend || [];
       const maxV = Math.max(1, ...tr.map((x) => Number(x.total_pln || 0)));
       const w = 480;
-      const h = 144;
+      const h = 152;
+      const baseY = 114;
+      const maxH = 92;
       const bw = Math.floor((w - 20) / Math.max(1, tr.length));
       const pFromYm = an.period_from ? String(an.period_from).slice(0, 7) : "";
       const pToYm = an.period_to ? String(an.period_to).slice(0, 7) : "";
       const dense = tr.length > 8;
+      let sumPurch = 0;
+      let sumBills = 0;
       const bars = tr
         .map((pt, i) => {
           const val = Number(pt.total_pln || 0);
-          const bh = Math.max(3, Math.round((val / maxV) * 88));
+          const billsVal = Number(pt.bills_pln || 0);
+          const purchVal = pt.purchases_pln != null ? Number(pt.purchases_pln || 0) : Math.max(0, val - billsVal);
+          const vehVal = Number(pt.vehicles_pln || 0);
+          sumPurch += purchVal;
+          sumBills += billsVal;
+
+          const totalH = val > 0 ? Math.max(4, Math.round((val / maxV) * maxH)) : 2;
+          let purchH = purchVal > 0 ? Math.round((purchVal / maxV) * maxH) : 0;
+          let billsH = billsVal > 0 ? Math.round((billsVal / maxV) * maxH) : 0;
+          if (purchVal > 0 && purchH < 3) purchH = 3;
+          if (billsVal > 0 && billsH < 3) billsH = 3;
+          if (purchH + billsH > maxH) {
+            const sc = maxH / (purchH + billsH);
+            purchH = Math.max(purchVal > 0 ? 2 : 0, Math.round(purchH * sc));
+            billsH = Math.max(billsVal > 0 ? 2 : 0, Math.round(billsH * sc));
+          }
+          const stackH = Math.max(val > 0 ? purchH + billsH : 2, totalH);
+          const topY = baseY - stackH;
           const x = 10 + i * bw;
-          const y = 106 - bh;
           const inPeriod =
             an.period_mode === "all" ||
             (pFromYm && pToYm ? pt.month >= pFromYm && pt.month <= pToYm : pt.month === an.month);
-          const barW = Math.max(10, bw - (dense ? 8 : 16));
+          const barW = Math.max(11, bw - (dense ? 8 : 16));
           const barX = x + Math.floor((bw - barW) / 2);
           const lbl = an.period_mode === "year" ? pt.month.slice(5) : pt.month.slice(2);
+          const purchColor = inPeriod ? "#38bdf8" : "#475569";
+          const billsColor = inPeriod ? "#f59e0b" : "#92400e";
+          const tip = `${pt.month}: Łącznie ${fmtPln(val)} • Zakupy: ${fmtPln(purchVal)} • Opłaty: ${fmtPln(billsVal)}${vehVal > 0 ? ` (w tym Pojazdy: ${fmtPln(vehVal)})` : ""}`;
+
+          let rects = "";
+          if (val <= 0) {
+            rects = `<rect x="${barX}" y="${baseY - 2}" width="${barW}" height="2" rx="1" fill="#334155" opacity="0.6"/>`;
+          } else if (purchH > 0 && billsH > 0) {
+            const pY = baseY - purchH;
+            const bY = pY - billsH;
+            rects = `
+              <rect x="${barX}" y="${pY}" width="${barW}" height="${purchH}" rx="2" fill="${purchColor}" opacity="${inPeriod ? "1" : "0.68"}"/>
+              <rect x="${barX}" y="${bY}" width="${barW}" height="${billsH}" rx="3" fill="${billsColor}" opacity="${inPeriod ? "1" : "0.72"}"/>
+              <line x1="${barX}" y1="${pY}" x2="${barX + barW}" y2="${pY}" stroke="#0f172a" stroke-width="1"/>
+            `;
+          } else if (billsH > 0) {
+            rects = `<rect x="${barX}" y="${baseY - billsH}" width="${barW}" height="${billsH}" rx="4" fill="${billsColor}" opacity="${inPeriod ? "1" : "0.72"}"/>`;
+          } else {
+            rects = `<rect x="${barX}" y="${baseY - purchH}" width="${barW}" height="${purchH}" rx="4" fill="${purchColor}" opacity="${inPeriod ? "1" : "0.68"}"/>`;
+          }
+          const actualTopY = val > 0 ? baseY - (purchH + billsH) : baseY - 2;
           return `<g>
-            <rect x="${barX}" y="${y}" width="${barW}" height="${bh}" rx="4" fill="${inPeriod ? "#38bdf8" : "#64748b"}" opacity="${inPeriod ? "1" : "0.65"}"/>
-            <text x="${x + bw / 2}" y="${y - 5}" text-anchor="middle" fill="#cbd5e1" font-size="${dense ? "8.5" : "10"}">${val > 0 ? Math.round(val) : "0"}</text>
-            <text x="${x + bw / 2}" y="126" text-anchor="middle" fill="#94a3b8" font-size="${dense ? "9" : "10"}">${esc(lbl)}</text>
+            <title>${esc(tip)}</title>
+            ${rects}
+            <text x="${x + bw / 2}" y="${Math.max(11, actualTopY - 5)}" text-anchor="middle" fill="#cbd5e1" font-size="${dense ? "8.5" : "10"}">${val > 0 ? Math.round(val) : "0"}</text>
+            <text x="${x + bw / 2}" y="134" text-anchor="middle" fill="#94a3b8" font-size="${dense ? "9" : "10"}">${esc(lbl)}</text>
           </g>`;
         })
         .join("");
-      trendBox.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:520px;height:144px;display:block">${bars}</svg>`;
+
+      const legendHtml = `<div class="exp-trend-legend">
+        <span class="exp-trend-legend-item"><span class="exp-trend-swatch" style="background:#38bdf8"></span><strong>Zakupy</strong> (paragony, faktury): <strong>${fmtPln(sumPurch)}</strong></span>
+        <span class="exp-trend-legend-item"><span class="exp-trend-swatch" style="background:#f59e0b"></span><strong>Opłaty</strong> (cykliczne i jednorazowe): <strong>${fmtPln(sumBills)}</strong></span>
+      </div>`;
+      const zeroBillsHint =
+        sumBills <= 0 && Number(an.recurring_monthly_commitment_pln || 0) > 0
+          ? `<div class="muted-note mt-6" style="font-size:11.5px">ℹ️ Brak zaksięgowanych opłat w tym okresie (zdefiniowane stałe opłaty: <strong>${fmtPln(an.recurring_monthly_commitment_pln)}/mies.</strong> — zaksięguj w zakładce <button type="button" class="btn btn-ghost btn-xs" style="padding:0 4px" onclick="switchTab('expenses','recurring')">🧾 Opłaty</button>).</div>`
+          : "";
+      trendBox.innerHTML = `${legendHtml}<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:540px;height:152px;display:block">
+        <line x1="8" y1="${baseY}" x2="${w - 8}" y2="${baseY}" stroke="rgba(148,163,184,0.22)" stroke-width="1"/>
+        ${bars}
+      </svg>${zeroBillsHint}`;
     }
 
     const upBox = $("#exp-upcoming-list");
@@ -1445,21 +1670,37 @@
   let expensesSingleRenderLimit = EXP_SINGLE_CHUNK;
   let expensesSingleSort = { dataColIndex: -1, dir: "" };
 
-  function _expenseSingleRowHtml(ex) {
+  function _expenseSingleRowHtml(ex, opts = {}) {
     const hasItems = Array.isArray(ex.items) && ex.items.length > 0;
+    const isPdf = ex.receipt_asset_uri && /\.pdf(\?.*)?$/i.test(String(ex.receipt_asset_uri));
+    const docIco = isPdf ? "📄" : (ex.document_type === "invoice" ? "📄" : ex.document_type === "payment_confirmation" ? "🏦" : "🧾");
     const recBtn = ex.receipt_asset_uri || hasItems
-      ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${ex.expense_id}" title="Podgląd paragonu i pozycji (sztuki / waga / ceny)">🧾</button>`
+      ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${ex.expense_id}" data-preview-box="${esc(opts.previewBox || "#exp-receipt-preview")}" title="Podgląd dokumentu / paragonu i pozycji">${docIco}</button>`
       : "";
     const itemsTag = hasItems
-      ? ` <button type="button" class="pill pill-blue" data-exp-receipt-id="${ex.expense_id}" style="font-size:10.5px;padding:1px 6px;border:none;cursor:pointer" title="Kliknij, aby zobaczyć pozycje z ilościami i wagą">🧾 ${ex.items.length} poz.</button>`
+      ? ` <button type="button" class="pill pill-blue" data-exp-receipt-id="${ex.expense_id}" data-preview-box="${esc(opts.previewBox || "#exp-receipt-preview")}" style="font-size:10.5px;padding:1px 6px;border:none;cursor:pointer" title="Kliknij, aby zobaczyć pozycje z ilościami i wagą">🧾 ${ex.items.length} poz.</button>`
       : "";
-    const recTag = ex.recurring_id ? ' <span class="pill pill-purple" style="font-size:10px;padding:1px 5px">🔁 stały</span>' : "";
+    const docBadge =
+      ex.document_type && !["manual", "receipt", "ereceipt", "other"].includes(ex.document_type)
+        ? ` <span class="pill pill-blue" style="font-size:10px;padding:1px 5px">${esc(DOC_TYPE_LABELS[ex.document_type] || ex.document_type)}</span>`
+        : "";
+    const docNumTag = ex.document_number
+      ? ` <span class="pill pill-muted" style="font-size:10px;padding:1px 5px">${esc(ex.document_number)}</span>`
+      : "";
+    const vehTag = ex.vehicle_name
+      ? ` <span class="pill pill-warn" style="font-size:10px;padding:1px 5px">${VEH_TYPE_ICONS[ex.vehicle_type] || "🚗"} ${esc(ex.vehicle_name)}</span>`
+      : "";
+    const secTag =
+      opts.showSectionPill && ex.expense_section && ex.expense_section !== "purchases"
+        ? ` <span class="pill pill-purple" style="font-size:10px;padding:1px 5px">${esc(SECTION_LABELS[ex.expense_section] || ex.expense_section)}</span>`
+        : "";
+    const recTag = ex.recurring_id ? ' <span class="pill pill-purple" style="font-size:10px;padding:1px 5px">🔁 cykliczna</span>' : "";
     const l3Tag = ex.l3_fact_id ? ` <span class="pill pill-muted" style="font-size:10px;padding:1px 5px">🧠 L3 #${ex.l3_fact_id}</span>` : "";
-    const srcLbl = SOURCE_LABELS[ex.source] || ex.source || "manual";
+    const srcLbl = SOURCE_LABELS[ex.source] || DOC_TYPE_LABELS[ex.document_type] || ex.source || "manual";
     return `<tr data-exp-id="${ex.expense_id}">
       <td style="white-space:nowrap">${esc(ex.expense_date || "—")}</td>
       <td>
-        <div style="font-weight:600">${esc(ex.title)}${recTag}${itemsTag}</div>
+        <div style="font-weight:600">${esc(ex.title)}${secTag}${recTag}${docBadge}${docNumTag}${vehTag}${itemsTag}</div>
         ${ex.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(ex.merchant)}</div>` : ""}
         ${ex.notes ? `<div class="muted-note" style="font-size:11px">${esc(ex.notes)}</div>` : ""}
       </td>
@@ -1619,7 +1860,8 @@
     }
 
     const slice = matched.slice(0, expensesSingleRenderLimit);
-    tbody.innerHTML = slice.map(_expenseSingleRowHtml).join("");
+    const showSecPill = ($("#exp-filter-section")?.value || "purchases") === "all";
+    tbody.innerHTML = slice.map((ex) => _expenseSingleRowHtml(ex, { showSectionPill: showSecPill, previewBox: "#exp-receipt-preview" })).join("");
     if (uniHandle?.setExternalCount) uniHandle.setExternalCount(slice.length, matched.length, allRows.length);
 
     if (footer) {
@@ -1662,7 +1904,26 @@
   function renderRecurringExpensesTable(data) {
     const tbody = $("#expenses-recurring-tbody");
     if (!tbody) return;
-    let rows = Array.from(data.recurring || []);
+    const allRecs = Array.from(data.recurring || []);
+    const billsBar = $("#exp-bills-summary-bar");
+    if (billsBar) {
+      const actCyclic = allRecs.filter((r) => r.active && r.cadence !== "once");
+      const actFixed = actCyclic.filter((r) => !r.is_variable_amount);
+      const actVar = actCyclic.filter((r) => r.is_variable_amount);
+      const actOnce = allRecs.filter((r) => r.active && r.cadence === "once");
+      const monthlyFix = actFixed.reduce((acc, r) => acc + Number(r.monthly_equivalent || 0), 0);
+      const onceSum = actOnce.reduce((acc, r) => acc + Number(r.amount || 0), 0);
+      const histRows = Array.isArray(data.bills_history) ? data.bills_history : [];
+      const histSum = histRows.reduce((acc, x) => acc + Number(x.amount || 0), 0);
+      billsBar.innerHTML = `
+        <span class="exp-single-stat exp-single-stat-primary"><span class="exp-single-stat-lbl">🔁 Stałe / mies.:</span><strong>${fmtPln(monthlyFix)}</strong></span>
+        <span class="exp-single-stat"><span class="exp-single-stat-lbl">📋 Cyklicznych:</span><strong>${actCyclic.length}</strong> <span class="exp-single-stat-lbl">(stałe: ${actFixed.length} • zmienne: ${actVar.length})</span></span>
+        <span class="exp-single-stat"><span class="exp-single-stat-lbl">1️⃣ Zaplanowane jednorazowe:</span><strong>${actOnce.length}</strong>${onceSum > 0 ? ` <span class="exp-single-stat-lbl">(${fmtPln(onceSum)})</span>` : ""}</span>
+        <span class="exp-single-stat"><span class="exp-single-stat-lbl">📚 Zaksięgowane opłaty:</span><strong>${histRows.length}</strong> <span class="exp-single-stat-lbl">(${fmtPln(histSum)})</span></span>
+      `;
+    }
+
+    let rows = allRecs.slice();
     const fPayer = $("#rec-filter-payer")?.value || "all";
     const fBen = $("#rec-filter-ben")?.value || "all";
     const fType = $("#rec-filter-type")?.value || "all";
@@ -1672,6 +1933,8 @@
       rows = rows.filter((r) =>
         _mfMatch(r, fType, {
           test: (row, tok) => {
+            if (tok === "recurring") return row.cadence !== "once";
+            if (tok === "once") return row.cadence === "once";
             if (tok === "fixed") return !row.is_variable_amount;
             if (tok === "variable") return !!row.is_variable_amount;
             if (tok === "active") return !!row.active;
@@ -1683,17 +1946,20 @@
     }
 
     if (!rows.length) {
-      tbody.innerHTML = `<tr><td colspan="7" class="muted-note">Brak wydatków powtarzalnych spełniających filtry (np. czynsz, prąd o zmiennej kwocie, przedszkole, subskrypcje).</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="muted-note">Brak opłat spełniających filtry. Dodaj opłatę cykliczną lub jednorazową w „➕ Dodaj wydatek / Skan”.</td></tr>`;
       return;
     }
     const todayStr = todayIso();
     tbody.innerHTML = rows
       .map((r) => {
+        const isOnce = r.cadence === "once" || r.is_one_time;
         const cadBase = CADENCE_LABELS[r.cadence] || r.cadence;
-        const cadLbl = (r.interval_count || 1) > 1 ? `co ${r.interval_count}× ${cadBase.toLowerCase().replace(/^co\s+/, "")}` : cadBase;
-        const domLbl = r.day_of_month ? ` (dzień ${r.day_of_month}.)` : "";
+        const cadLbl = !isOnce && (r.interval_count || 1) > 1 ? `co ${r.interval_count}× ${cadBase.toLowerCase().replace(/^co\s+/, "")}` : cadBase;
+        const domLbl = !isOnce && r.day_of_month ? ` (dzień ${r.day_of_month}.)` : "";
         const isOverdue = r.active && r.next_due_date && r.next_due_date < todayStr;
-        const dueStatus = r.paid_this_month
+        const dueStatus = isOnce && !r.active && r.logged_count > 0
+          ? '<div class="mt-4"><span class="pill pill-ok" style="font-size:10px;padding:1px 5px">✅ Opłacona</span></div>'
+          : r.paid_this_month
           ? '<div class="mt-4"><span class="pill pill-ok" style="font-size:10px;padding:1px 5px">✅ Opłacone w tym mies.</span></div>'
           : isOverdue
           ? '<div class="mt-4"><span class="pill pill-warn" style="font-size:10px;padding:1px 5px">⚠️ Termin minął</span></div>'
@@ -1704,20 +1970,28 @@
           if (r.last_actual_amount != null) hist.push(`ost: ${fmtPln(r.last_actual_amount, r.currency)}`);
           if (r.avg_actual_amount != null) hist.push(`śr: ${fmtPln(r.avg_actual_amount, r.currency)}`);
           amtCell = `<span class="pill pill-warn">〰️ Kwota zmienna</span>` + (hist.length ? `<div class="muted-note" style="font-size:11px;margin-top:3px">${esc(hist.join(" • "))}</div>` : `<div class="muted-note" style="font-size:11px;margin-top:3px">Podaj przy księgowaniu</div>`);
+        } else if (isOnce) {
+          amtCell = `<strong>${fmtPln(r.amount, r.currency)}</strong><div class="muted-note" style="font-size:11px">opłata jednorazowa</div>`;
         } else {
           amtCell = `<strong>${fmtPln(r.amount, r.currency)}</strong><div class="muted-note" style="font-size:11px">~${fmtPln(r.monthly_equivalent, r.currency)}/mies.</div>`;
         }
-        return `<tr data-rec-id="${r.recurring_id}" style="${r.active ? "" : "opacity:.55"}">
+        const vehTag = r.vehicle_name ? ` <span class="pill pill-warn" style="font-size:10px;padding:1px 5px">🚗 ${esc(r.vehicle_name)}</span>` : "";
+        const statePill = r.active
+          ? '<span class="pill pill-ok">Aktywna</span>'
+          : isOnce && r.logged_count > 0
+          ? '<span class="pill pill-blue">Zrealizowana</span>'
+          : '<span class="pill pill-muted">Wstrzymana</span>';
+        return `<tr data-rec-id="${r.recurring_id}" style="${r.active ? "" : "opacity:.58"}">
           <td style="white-space:nowrap"><strong>${esc(r.next_due_date || "—")}</strong>${dueStatus}</td>
           <td>
-            <div style="font-weight:600">${esc(r.title)}</div>
+            <div style="font-weight:600">${esc(r.title)}${vehTag}</div>
             ${r.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(r.merchant)}</div>` : ""}
             ${r.end_date ? `<div class="muted-note" style="font-size:11px">🏁 Do: ${esc(r.end_date)}</div>` : ""}
             ${r.notes ? `<div class="muted-note" style="font-size:11px">${esc(r.notes)}</div>` : ""}
           </td>
           <td style="white-space:nowrap">${amtCell}</td>
           <td>
-            <span class="pill pill-purple">${esc(cadLbl)}${esc(domLbl)}</span>
+            <span class="pill ${isOnce ? "pill-blue" : "pill-purple"}">${esc(cadLbl)}${esc(domLbl)}</span>
             <div class="muted-note" style="font-size:11px">${r.auto_log ? "⚙️ Auto-księgowanie" : "🔔 Przypomnienie / ręczne"} • -${r.remind_days_before}d</div>
           </td>
           <td>
@@ -1728,11 +2002,11 @@
               <span class="pill pill-purple" title="Dotyczy">${esc(benLbl(r.beneficiary, r.beneficiary_label))}</span>
             </div>
           </td>
-          <td>${scopePillHtml(r.scope)} ${r.active ? '<span class="pill pill-ok">Aktywny</span>' : '<span class="pill pill-muted">Wstrzymany</span>'}</td>
+          <td>${scopePillHtml(r.scope)} ${statePill}</td>
           <td style="white-space:nowrap">
             <div class="btn-row" style="gap:4px">
-              <button type="button" class="btn btn-primary btn-sm" data-rec-log-now="${r.recurring_id}" title="${r.is_variable_amount ? "Podaj kwotę i zaksięguj bieżący rachunek" : "Zaksięguj bieżącą ratę teraz"}">💸</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-rec-edit="${r.recurring_id}" title="Edytuj wszystkie pola wydatku powtarzalnego">✏️</button>
+              <button type="button" class="btn btn-primary btn-sm" data-rec-log-now="${r.recurring_id}" title="${r.is_variable_amount ? "Podaj kwotę i zaksięguj opłatę" : "Zaksięguj / oznacz jako opłaconą"}">💸</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-rec-edit="${r.recurring_id}" title="Edytuj wszystkie pola opłaty">✏️</button>
               <button type="button" class="btn btn-secondary btn-sm" data-rec-toggle="${r.recurring_id}" data-next-active="${r.active ? "0" : "1"}" title="${r.active ? "Wstrzymaj" : "Aktywuj"}">${r.active ? "⏸️" : "▶️"}</button>
               <button type="button" class="btn btn-danger btn-sm" data-rec-del="${r.recurring_id}" title="Usuń">🗑️</button>
             </div>
@@ -1740,6 +2014,370 @@
         </tr>`;
       })
       .join("");
+  }
+
+  function renderBillsHistoryTable(data) {
+    const tbody = $("#expenses-bills-history-tbody");
+    const sumBox = $("#exp-bills-history-summary");
+    if (!tbody) return;
+    const rows = Array.isArray(data?.bills_history) ? data.bills_history : [];
+    if (sumBox) {
+      const totalAmt = rows.reduce((acc, x) => acc + Number(x.amount || 0), 0);
+      const cyclicCnt = rows.filter((x) => x.recurring_id || x.source === "recurring").length;
+      const oneTimeCnt = rows.length - cyclicCnt;
+      sumBox.innerHTML = `
+        <span class="exp-single-stat exp-single-stat-primary"><span class="exp-single-stat-lbl">💰 Suma opłat:</span><strong>${fmtPln(totalAmt)}</strong></span>
+        <span class="exp-single-stat"><span class="exp-single-stat-lbl">🧾 Zaksięgowanych:</span><strong>${rows.length}</strong> <span class="exp-single-stat-lbl">(🔁 cyklicznych: ${cyclicCnt} • 1️⃣ jednorazowych: ${oneTimeCnt})</span></span>
+      `;
+    }
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="muted-note">Brak jeszcze zaksięgowanych opłat. Zaksięguj opłatę przyciskiem 💸 powyżej albo dodaj jednorazową opłatę / skan faktury w „➕ Dodaj wydatek / Skan”.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = rows
+      .map((ex) => _expenseSingleRowHtml(ex, { showSectionPill: false, previewBox: "#exp-bills-receipt-preview" }))
+      .join("");
+  }
+
+  // =========================================================================
+  // 2b. VEHICLES SUBTAB (#subpanel-expenses-vehicles)
+  // =========================================================================
+
+  const VEH_EXP_CHUNK = 40;
+  let vehicleExpensesRowsCache = [];
+  let vehicleExpensesRenderLimit = VEH_EXP_CHUNK;
+  let vehicleExpensesSort = { dataColIndex: -1, dir: "" };
+
+  function buildVehiclesFilterQuery() {
+    const qs = new URLSearchParams();
+    const vid = $("#veh-filter-vehicle")?.value || "all";
+    const vtype = $("#veh-filter-type")?.value || "all";
+    const payer = $("#veh-filter-payer")?.value || "all";
+    const sc = $("#veh-filter-scope")?.value || "";
+    if (vid && vid !== "all") qs.set("vehicle_id", vid);
+    if (vtype && vtype !== "all") qs.set("vehicle_expense_type", vtype);
+    if (payer && payer !== "all") qs.set("paid_by", payer);
+    if (sc) qs.set("scope", sc);
+    return qs;
+  }
+
+  async function loadVehiclesPanel() {
+    const qs = buildVehiclesFilterQuery();
+    try {
+      const data = await apiJson(`/api/expenses/vehicles?${qs.toString()}`);
+      vehiclesCache = data;
+      document.querySelectorAll(".ledger-vault-opt").forEach((el) => {
+        el.hidden = !data.debug_mode;
+      });
+      syncVehicleSelectOptions(data.vehicles || []);
+      renderVehiclesGarage(data.vehicles || []);
+      vehicleExpensesRowsCache = Array.isArray(data.expenses) ? data.expenses : [];
+      vehicleExpensesRenderLimit = VEH_EXP_CHUNK;
+      _paintVehicleExpensesChunk();
+      renderVehiclesRecurringList(data.recurring || []);
+    } catch (err) {
+      const grid = $("#vehicles-garage-grid");
+      if (grid) grid.innerHTML = `<div class="alert alert-err">Błąd ładowania pojazdów: ${esc(err.message)}</div>`;
+    }
+  }
+
+  function _deadlinePillHtml(label, dateIso, daysLeft) {
+    if (!dateIso) return `<span class="pill pill-muted">${esc(label)}: brak daty</span>`;
+    const cls = daysLeft != null && daysLeft < 0 ? "pill-err" : daysLeft != null && daysLeft <= 30 ? "pill-warn" : "pill-ok";
+    const sub =
+      daysLeft == null
+        ? ""
+        : daysLeft < 0
+        ? ` (${Math.abs(daysLeft)}d po terminie!)`
+        : daysLeft === 0
+        ? " (dzisiaj!)"
+        : ` (za ${daysLeft}d)`;
+    return `<span class="pill ${cls}">${esc(label)}: <strong>${esc(dateIso)}</strong>${esc(sub)}</span>`;
+  }
+
+  function renderVehiclesGarage(vehicles) {
+    const grid = $("#vehicles-garage-grid");
+    if (!grid) return;
+    if (!vehicles.length) {
+      grid.innerHTML = `<div class="alert alert-info" style="grid-column:1/-1;margin:0">
+        🚗 <strong>Garaż jest pusty.</strong> Dodaj swój samochód lub motocykl przyciskiem <strong>➕ Dodaj pojazd</strong>, aby śledzić paliwo, średnie spalanie, serwis oraz terminy OC/AC i przeglądów technicznych.
+      </div>`;
+      return;
+    }
+    grid.innerHTML = vehicles
+      .map((v) => {
+        const ico = VEH_TYPE_ICONS[v.vehicle_type] || "🚗";
+        const subMeta = [v.make, v.model, v.year].filter(Boolean).join(" ");
+        const plateHtml = v.license_plate ? `<span class="pill pill-blue" style="font-size:11px;font-family:monospace">${esc(v.license_plate)}</span>` : "";
+        const odoHtml = v.current_odometer_km != null ? `<span class="pill pill-muted">🛣️ ${Number(v.current_odometer_km).toLocaleString("pl-PL")} km</span>` : "";
+        const l100Html = v.avg_consumption_l_100km != null ? `<span class="pill pill-ok" title="Średnie spalanie obliczone z tankowań z przebiegiem">⛽ ${Number(v.avg_consumption_l_100km).toFixed(1)} L/100km</span>` : "";
+        const litersHtml = v.total_fuel_liters > 0 ? `<span class="pill pill-muted">${Number(v.total_fuel_liters).toFixed(1)} L${v.avg_price_per_liter ? ` (śr. ${Number(v.avg_price_per_liter).toFixed(2)} zł/L)` : ""}</span>` : "";
+        const splitParts = [];
+        if (v.fuel_spent_pln > 0) splitParts.push(`⛽ ${fmtPln(v.fuel_spent_pln)}`);
+        if (v.service_spent_pln > 0) splitParts.push(`🔧 ${fmtPln(v.service_spent_pln)}`);
+        if (v.insurance_spent_pln > 0) splitParts.push(`🛡️ ${fmtPln(v.insurance_spent_pln)}`);
+        if (v.other_spent_pln > 0) splitParts.push(`Inne: ${fmtPln(v.other_spent_pln)}`);
+        return `<div class="vehicle-card" data-veh-card-id="${v.vehicle_id}">
+          <div class="vehicle-card-head">
+            <div>
+              <div class="vehicle-card-title">${ico} ${esc(v.name)} ${plateHtml}</div>
+              <div class="muted-note" style="font-size:11.5px;margin-top:2px">${esc(subMeta || v.vehicle_type_label || "Pojazd")} • ${esc(v.fuel_type || "PB95")} • ${esc(benLbl(v.owner_id, v.owner_label))}</div>
+            </div>
+            <div style="text-align:right">
+              <div style="font-weight:700;font-size:15px">${fmtPln(v.total_spent_pln)}</div>
+              <div class="muted-note" style="font-size:11px">${v.expenses_count || 0} wpisów</div>
+            </div>
+          </div>
+          <div class="vehicle-card-stats">
+            ${odoHtml}
+            ${l100Html}
+            ${litersHtml}
+          </div>
+          ${splitParts.length ? `<div class="muted-note" style="font-size:11.5px">${esc(splitParts.join(" • "))}</div>` : ""}
+          <div class="vehicle-card-deadlines">
+            ${_deadlinePillHtml("🛡️ OC/AC", v.insurance_valid_until, v.insurance_days_left)}
+            ${_deadlinePillHtml("📋 Przegląd", v.inspection_valid_until, v.inspection_days_left)}
+          </div>
+          ${v.notes ? `<div class="muted-note" style="font-size:11.5px">📝 ${esc(v.notes)}</div>` : ""}
+          <div class="vehicle-card-actions">
+            <button type="button" class="btn btn-primary btn-xs" data-veh-add-cost="${v.vehicle_id}">➕ Dodaj koszt</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-veh-filter-btn="${v.vehicle_id}">🔎 Wydatki</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-veh-edit="${v.vehicle_id}">✏️ Edytuj</button>
+            <button type="button" class="btn btn-danger btn-xs" data-veh-del="${v.vehicle_id}" style="margin-left:auto">🗑️</button>
+          </div>
+        </div>`;
+      })
+      .join("");
+  }
+
+  function _renderVehiclesSummary(matched, totalLoaded) {
+    const box = $("#exp-vehicles-filter-summary");
+    if (!box) return;
+    const rows = Array.isArray(matched) ? matched : [];
+    if (!rows.length) {
+      box.innerHTML = `<span class="exp-single-stat"><span class="exp-single-stat-lbl">🚗 Kosztów pojazdu:</span><strong>0</strong></span>
+        <span class="exp-single-stat exp-single-stat-primary"><span class="exp-single-stat-lbl">💰 Suma:</span><strong>${fmtPln(0)}</strong></span>
+        <span class="muted-note" style="font-size:11.5px">Brak pasujących wydatków na pojazdy.</span>`;
+      return;
+    }
+    let sumPln = 0;
+    let fuelPln = 0;
+    let fuelLiters = 0;
+    const byType = new Map();
+    for (const ex of rows) {
+      const amt = Number(ex.amount || 0);
+      sumPln += amt;
+      const vt = ex.vehicle_expense_type || "other";
+      byType.set(vt, (byType.get(vt) || 0) + amt);
+      if (vt === "fuel") fuelPln += amt;
+      if (ex.fuel_liters != null && Number(ex.fuel_liters) > 0) fuelLiters += Number(ex.fuel_liters);
+    }
+    const avgL = fuelLiters > 0 && fuelPln > 0 ? ` (śr. ${(fuelPln / fuelLiters).toFixed(2)} zł/L)` : "";
+    const typePills = Array.from(byType.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([k, v]) => `<span class="pill pill-muted" style="font-size:11.5px">${esc(VEH_EXP_LABELS[k] || k)}: <strong>${fmtPln(v)}</strong></span>`)
+      .join("");
+    const countNote = totalLoaded > rows.length ? ` <span class="exp-single-stat-lbl">/ ${totalLoaded}</span>` : "";
+    box.innerHTML = `
+      <span class="exp-single-stat exp-single-stat-primary"><span class="exp-single-stat-lbl">💰 Łącznie:</span><strong>${fmtPln(sumPln)}</strong></span>
+      <span class="exp-single-stat"><span class="exp-single-stat-lbl">🚗 Wpisów:</span><strong>${rows.length}</strong>${countNote}</span>
+      ${fuelLiters > 0 ? `<span class="exp-single-stat"><span class="exp-single-stat-lbl">⛽ Paliwo:</span><strong>${fuelLiters.toFixed(1)} L</strong><span class="exp-single-stat-lbl">${esc(avgL)}</span></span>` : ""}
+      <span class="exp-single-stats-payers">${typePills}</span>
+    `;
+  }
+
+  function _vehicleExpenseRowHtml(ex) {
+    const hasItems = Array.isArray(ex.items) && ex.items.length > 0;
+    const recBtn = ex.receipt_asset_uri || hasItems
+      ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${ex.expense_id}" data-preview-box="#exp-vehicles-receipt-preview" title="Podgląd dokumentu / paragonu">📄</button>`
+      : "";
+    const vehBadge = ex.vehicle_name
+      ? `<span class="pill pill-warn" style="font-size:10.5px;padding:1px 6px">${VEH_TYPE_ICONS[ex.vehicle_type] || "🚗"} ${esc(ex.vehicle_name)}</span>`
+      : '<span class="pill pill-muted" style="font-size:10.5px;padding:1px 6px">🚗 Bez pojazdu</span>';
+    const typeLbl = VEH_EXP_LABELS[ex.vehicle_expense_type] || "🚗 Inne";
+    const metaBits = [];
+    if (ex.fuel_liters != null) {
+      const ppl = Number(ex.fuel_liters) > 0 ? ` (${(Number(ex.amount || 0) / Number(ex.fuel_liters)).toFixed(2)} zł/L)` : "";
+      metaBits.push(`⛽ ${Number(ex.fuel_liters).toFixed(2)} L${ppl}`);
+    }
+    if (ex.odometer_km != null) metaBits.push(`🛣️ ${Number(ex.odometer_km).toLocaleString("pl-PL")} km`);
+    if (ex.valid_until) metaBits.push(`📅 ważne do ${ex.valid_until}`);
+    const docLbl = DOC_TYPE_LABELS[ex.document_type] || SOURCE_LABELS[ex.source] || "✍️ Ręczny";
+    return `<tr data-exp-id="${ex.expense_id}">
+      <td style="white-space:nowrap">${esc(ex.expense_date || "—")}</td>
+      <td>
+        <div>${vehBadge} <strong style="margin-left:4px">${esc(ex.title)}</strong>${ex.document_number ? ` <span class="pill pill-muted" style="font-size:10px;padding:1px 5px">${esc(ex.document_number)}</span>` : ""}</div>
+        ${ex.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(ex.merchant)}</div>` : ""}
+        ${ex.notes ? `<div class="muted-note" style="font-size:11px">${esc(ex.notes)}</div>` : ""}
+      </td>
+      <td style="white-space:nowrap"><span class="pill pill-blue">${esc(typeLbl)}</span></td>
+      <td style="white-space:nowrap">
+        <strong>${fmtPln(ex.amount, ex.currency)}</strong>
+        ${metaBits.length ? `<div class="muted-note" style="font-size:11px;margin-top:2px">${esc(metaBits.join(" • "))}</div>` : ""}
+      </td>
+      <td style="white-space:nowrap">
+        <span class="pill pill-blue">👤 ${esc(payerLbl(ex.paid_by))}</span>
+        <span class="muted-note" style="margin:0 2px">→</span>
+        <span class="pill pill-purple">${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</span>
+      </td>
+      <td>${scopePillHtml(ex.scope)}<div class="muted-note" style="font-size:11px;margin-top:2px">${esc(docLbl)}</div></td>
+      <td style="white-space:nowrap">
+        <div class="btn-row" style="gap:4px">
+          ${recBtn}
+          <button type="button" class="btn btn-secondary btn-sm" data-exp-edit="${ex.expense_id}" title="Edytuj koszt pojazdu">✏️</button>
+          <button type="button" class="btn btn-danger btn-sm" data-exp-del="${ex.expense_id}" title="Usuń">🗑️</button>
+        </div>
+      </td>
+    </tr>`;
+  }
+
+  function _paintVehicleExpensesChunk() {
+    const tbody = $("#expenses-vehicles-tbody");
+    if (!tbody) return;
+    const footer = _ensureLazyFooterAfterTable(tbody, "exp-vehicles-lazy-footer");
+    const uniHandle = window.AlfredListKit?.getEnhanced?.("expenses-vehicles-tbody");
+    const f = uniHandle?.getFilter ? uniHandle.getFilter() : { query: "", dateFrom: "", dateTo: "" };
+    const q = (f.query || "").trim().toLowerCase();
+    const allRows = vehicleExpensesRowsCache || [];
+    const matched = allRows.filter((ex) => {
+      if (q) {
+        const hay = `${ex.title || ""} ${ex.merchant || ""} ${ex.vehicle_name || ""} ${ex.vehicle_expense_type || ""} ${VEH_EXP_LABELS[ex.vehicle_expense_type] || ""} ${ex.document_number || ""} ${ex.notes || ""} ${payerLbl(ex.paid_by)} ${ex.expense_date || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (f.dateFrom || f.dateTo) {
+        const ms = window.AlfredListKit?.parseAnyDateMs ? window.AlfredListKit.parseAnyDateMs(ex.expense_date || "") : null;
+        if (window.AlfredListKit?.matchesDateFilter && !window.AlfredListKit.matchesDateFilter(ms, f.dateFrom, f.dateTo)) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    _renderVehiclesSummary(matched, allRows.length);
+
+    if (vehicleExpensesSort.dir && vehicleExpensesSort.dataColIndex >= 0) {
+      const col = vehicleExpensesSort.dataColIndex;
+      const mul = vehicleExpensesSort.dir === "desc" ? -1 : 1;
+      const strCmp = (a, b) => String(a || "").localeCompare(String(b || ""), "pl", { numeric: true, sensitivity: "base" }) * mul;
+      matched.sort((a, b) => {
+        if (col === 0) return strCmp(a.expense_date || "", b.expense_date || "");
+        if (col === 1) return strCmp(`${a.vehicle_name || ""} ${a.title || ""}`, `${b.vehicle_name || ""} ${b.title || ""}`);
+        if (col === 2) return strCmp(VEH_EXP_LABELS[a.vehicle_expense_type] || "", VEH_EXP_LABELS[b.vehicle_expense_type] || "");
+        if (col === 3) return ((Number(a.amount || 0) - Number(b.amount || 0)) * mul);
+        if (col === 4) return strCmp(payerLbl(a.paid_by), payerLbl(b.paid_by));
+        if (col === 5) return strCmp(`${a.document_type || ""} ${a.scope || ""}`, `${b.document_type || ""} ${b.scope || ""}`);
+        return 0;
+      });
+    }
+
+    if (!matched.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="muted-note">Brak wydatków na pojazdy spełniających filtry. Dodaj tankowanie, serwis lub polisę w „➕ Dodaj wydatek / Skan”.</td></tr>`;
+      if (footer) footer.classList.add("hidden");
+      if (uniHandle?.setExternalCount) uniHandle.setExternalCount(0, 0, allRows.length);
+      return;
+    }
+
+    const slice = matched.slice(0, vehicleExpensesRenderLimit);
+    tbody.innerHTML = slice.map(_vehicleExpenseRowHtml).join("");
+    if (uniHandle?.setExternalCount) uniHandle.setExternalCount(slice.length, matched.length, allRows.length);
+    if (footer) {
+      const rem = Math.max(0, matched.length - slice.length);
+      if (rem > 0) {
+        footer.classList.remove("hidden");
+        footer.innerHTML = `<span class="muted-note">Wyświetlono ${slice.length} z ${matched.length} kosztów pojazdów</span>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-exp-veh-more">⬇ Załaduj kolejne ${Math.min(VEH_EXP_CHUNK, rem)}</button>`;
+        $("#btn-exp-veh-more")?.addEventListener("click", () => {
+          vehicleExpensesRenderLimit += VEH_EXP_CHUNK;
+          _paintVehicleExpensesChunk();
+        });
+      } else {
+        footer.classList.add("hidden");
+      }
+    }
+  }
+
+  function renderVehiclesRecurringList(recurring) {
+    const card = $("#vehicles-recurring-card");
+    const list = $("#vehicles-recurring-list");
+    if (!card || !list) return;
+    if (!recurring || !recurring.length) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.classList.remove("hidden");
+    list.innerHTML = recurring
+      .map((r) => `<div class="kv-row">
+        <span><strong>${esc(r.title)}</strong>${r.vehicle_name ? ` <span class="pill pill-warn" style="font-size:10.5px">🚗 ${esc(r.vehicle_name)}</span>` : ""} <span class="pill pill-muted">${esc(CADENCE_LABELS[r.cadence] || r.cadence)} • termin ${esc(r.next_due_date || "—")}</span></span>
+        <span><strong>${fmtPln(r.amount, r.currency)}</strong> <button type="button" class="btn btn-secondary btn-xs" data-rec-log-now="${r.recurring_id}" style="margin-left:6px">💸 Zaksięguj</button></span>
+      </div>`)
+      .join("");
+  }
+
+  function openVehicleEditModal(vehicleId = null) {
+    const v = vehicleId ? (vehiclesCache?.vehicles || expensesCache?.vehicles || []).find((x) => x.vehicle_id === Number(vehicleId)) : null;
+    $("#veh-edit-id").value = v ? String(v.vehicle_id) : "";
+    $("#veh-edit-name").value = v?.name || "";
+    $("#veh-edit-type").value = v?.vehicle_type || "car";
+    $("#veh-edit-make").value = v?.make || "";
+    $("#veh-edit-model").value = v?.model || "";
+    $("#veh-edit-year").value = v?.year != null ? String(v.year) : "";
+    $("#veh-edit-plate").value = v?.license_plate || "";
+    $("#veh-edit-fuel").value = v?.fuel_type || "PB95";
+    $("#veh-edit-odometer").value = v?.current_odometer_km != null ? String(v.current_odometer_km) : "";
+    $("#veh-edit-insurance-until").value = v?.insurance_valid_until || "";
+    $("#veh-edit-inspection-until").value = v?.inspection_valid_until || "";
+    $("#veh-edit-owner").value = v?.owner_id || "wspolne";
+    $("#veh-edit-scope").value = v?.scope || "HOUSEHOLD";
+    $("#veh-edit-vin").value = v?.vin || "";
+    $("#veh-edit-notes").value = v?.notes || "";
+    $("#veh-edit-modal-title").textContent = v ? `✏️ Edycja pojazdu: ${v.name}` : "🚗 Dodaj pojazd (samochód / motocykl)";
+    $("#vehicle-edit-modal")?.classList.remove("hidden");
+    setTimeout(() => $("#veh-edit-name")?.focus(), 40);
+  }
+
+  function applyScanSuggestionToForm(sug, targetModeOverride = null) {
+    if (!sug) return;
+    const sec = sug.expense_section || "purchases";
+    const mode = targetModeOverride || (sec === "vehicles" ? "vehicles" : sec === "bills" ? "bill_onetime" : "purchases");
+    setAddExpenseMode(mode, { keepDefaults: true, vehicleId: sug.vehicle_id });
+
+    if (mode === "bill_recurring") {
+      if ($("#rec-add-title")) $("#rec-add-title").value = sug.title || "";
+      if ($("#rec-add-amount")) $("#rec-add-amount").value = sug.amount != null ? String(sug.amount) : "";
+      if ($("#rec-add-currency") && sug.currency) $("#rec-add-currency").value = sug.currency;
+      if ($("#rec-add-cat") && sug.category) $("#rec-add-cat").value = sug.category;
+      if ($("#rec-add-merchant")) $("#rec-add-merchant").value = sug.merchant || "";
+      if ($("#rec-add-cadence") && sug.suggested_cadence) $("#rec-add-cadence").value = sug.suggested_cadence;
+      if ($("#rec-add-due-date")) $("#rec-add-due-date").value = sug.due_date || sug.expense_date || todayIso();
+      if ($("#rec-add-payer") && sug.paid_by) $("#rec-add-payer").value = sug.paid_by;
+      if ($("#rec-add-ben") && sug.beneficiary) $("#rec-add-ben").value = sug.beneficiary;
+      if ($("#rec-add-scope") && sug.scope) $("#rec-add-scope").value = sug.scope;
+      if ($("#rec-add-vehicle-id") && sug.vehicle_id) $("#rec-add-vehicle-id").value = String(sug.vehicle_id);
+      if ($("#rec-add-notes")) $("#rec-add-notes").value = sug.notes || "";
+      return;
+    }
+
+    if ($("#exp-add-title")) $("#exp-add-title").value = sug.title || "";
+    if ($("#exp-add-amount")) $("#exp-add-amount").value = sug.amount != null ? String(sug.amount) : "";
+    if ($("#exp-add-currency") && sug.currency) $("#exp-add-currency").value = sug.currency;
+    if ($("#exp-add-cat") && sug.category) $("#exp-add-cat").value = sug.category;
+    if ($("#exp-add-merchant")) $("#exp-add-merchant").value = sug.merchant || "";
+    if ($("#exp-add-doc-type") && sug.document_type) $("#exp-add-doc-type").value = sug.document_type;
+    if ($("#exp-add-doc-number")) $("#exp-add-doc-number").value = sug.document_number || "";
+    if ($("#exp-add-payer") && sug.paid_by) $("#exp-add-payer").value = sug.paid_by;
+    if ($("#exp-add-ben") && sug.beneficiary) $("#exp-add-ben").value = sug.beneficiary;
+    if ($("#exp-add-date") && sug.expense_date) $("#exp-add-date").value = sug.expense_date;
+    if ($("#exp-add-scope") && sug.scope) $("#exp-add-scope").value = sug.scope;
+    if ($("#exp-add-notes")) $("#exp-add-notes").value = sug.notes || "";
+    if ($("#exp-add-receipt-uri")) $("#exp-add-receipt-uri").value = sug.receipt_asset_uri || "";
+    if ($("#exp-add-vehicle-id")) $("#exp-add-vehicle-id").value = sug.vehicle_id ? String(sug.vehicle_id) : "";
+    if ($("#exp-add-vehicle-type") && sug.vehicle_expense_type) $("#exp-add-vehicle-type").value = sug.vehicle_expense_type;
+    if ($("#exp-add-odometer")) $("#exp-add-odometer").value = sug.odometer_km != null ? String(sug.odometer_km) : "";
+    if ($("#exp-add-fuel-liters")) $("#exp-add-fuel-liters").value = sug.fuel_liters != null ? String(sug.fuel_liters) : "";
+    if ($("#exp-add-valid-until")) $("#exp-add-valid-until").value = sug.valid_until || "";
+    pendingReceiptItems = Array.isArray(sug.items) ? sug.items : [];
+    if (sug.receipt_asset_uri) $("#exp-add-receipt-badge")?.classList.remove("hidden");
   }
 
   function clearPendingReceiptAttachment() {
@@ -1757,11 +2395,13 @@
     const ben = $("#exp-receipt-ben")?.value || "";
     const scope = $("#exp-receipt-scope")?.value || "HOUSEHOLD";
     const autoSave = !!$("#exp-receipt-autosave")?.checked;
+    const autoCat = $("#exp-receipt-autocat") ? !!$("#exp-receipt-autocat").checked : true;
+    const targetSec = $("#exp-receipt-target-section")?.value || "auto";
     const ocrEngine = $("#exp-receipt-ocr-engine")?.value || "auto";
-    const engineLabel = ocrEngine.startsWith("gemini") ? "Gemini Vision" : ocrEngine === "local_only" ? "lokalny Gemma-4-12B" : "OCR";
+    const engineLabel = ocrEngine.startsWith("gemini") ? "Gemini Vision" : ocrEngine === "local_only" ? "lokalny Gemma-4-12B" : "OCR + AI";
 
     if (statusBox) {
-      statusBox.innerHTML = `<div class="alert alert-info">🔍 Przesyłanie paragonu <strong>${esc(file.name || "paragon.jpg")}</strong> i odczyt (${esc(engineLabel)})…</div>`;
+      statusBox.innerHTML = `<div class="alert alert-info">🔍 Przesyłanie dokumentu <strong>${esc(file.name || "dokument")}</strong>, odczyt (${esc(engineLabel)}) i automatyczna kategoryzacja…</div>`;
     }
     try {
       const dataUrl = await readFileAsDataUrl(file);
@@ -1769,35 +2409,49 @@
         method: "POST",
         body: JSON.stringify({
           image_b64: dataUrl,
-          filename: file.name || "paragon.jpg",
-          mime: file.type || "image/jpeg",
+          filename: file.name || "dokument.jpg",
+          mime: file.type || (String(file.name || "").toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg"),
           paid_by: payer,
           beneficiary: ben,
           scope,
           ocr_engine: ocrEngine,
+          auto_categorize: autoCat,
+          target_section: targetSec !== "auto" ? targetSec : "",
           auto_save: autoSave,
           run_ocr: true,
         }),
       });
       const sug = res.suggested || {};
-      const imgUrl = `/api/assets/local?uri=${encodeURIComponent(sug.receipt_asset_uri || "")}`;
+      const clf = res.classification || {};
+      lastScanSuggested = sug;
+      const assetUri = sug.receipt_asset_uri || "";
+      const imgUrl = `/api/assets/local?uri=${encodeURIComponent(assetUri)}`;
+      const isPdf = /\.pdf(\?.*)?$/i.test(assetUri) || String(res.asset?.mime || "") === "application/pdf";
+      const thumbHtml = isPdf
+        ? `<a href="${imgUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="align-self:flex-start;white-space:nowrap">📄 Otwórz PDF</a>`
+        : `<a href="${imgUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${imgUrl}&thumb=1" alt="Dokument" style="max-width:86px;max-height:115px;border-radius:6px;border:1px solid var(--border)" /></a>`;
+
       const backendBadge = res.ocr_ok
         ? (res.ocr_backend === "gemini"
             ? `<span class="pill pill-purple">✨ Gemini (${esc(res.ocr_model || "vision")})</span>`
             : `<span class="pill pill-ok">🏠 Gemma lokalnie (${esc(res.ocr_model || "gemma-4-12b")})</span>`) +
           (res.ocr_fallback_used ? ` <span class="pill pill-muted" title="${esc(res.ocr_fallback_reason || "")}">↪️ fallback</span>` : "")
         : "";
+      const secLbl = SECTION_LABELS[sug.expense_section] || sug.expense_section_label || "🛒 Zakupy i wydatki";
+      const docLbl = DOC_TYPE_LABELS[sug.document_type] || sug.document_type_label || "🧾 Paragon";
 
       if (res.saved && res.expense) {
         clearPendingReceiptAttachment();
-        showToast(`🧾 Zapisano wydatek #${res.expense.expense_id}: ${res.expense.title} (${fmtPln(res.expense.amount, res.expense.currency)})`);
+        const destSub = res.expense.expense_section === "vehicles" ? "vehicles" : res.expense.expense_section === "bills" ? "recurring" : "single";
+        showToast(`✅ Zapisano w ${secLbl}: ${res.expense.title} (${fmtPln(res.expense.amount, res.expense.currency)})`);
         if (statusBox) {
           const savedItemsHtml = renderReceiptItemsTableHtml(res.expense.items || sug.items || [], res.expense.currency || sug.currency || "PLN");
           statusBox.innerHTML = `<div class="alert alert-ok" style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">
-            <a href="${imgUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:72px;max-height:96px;border-radius:6px;border:1px solid var(--border)" /></a>
+            ${thumbHtml}
             <div style="flex:1;min-width:240px">
-              <strong>✅ Automatycznie zapisano wydatek pojedynczy #${res.expense.expense_id}: ${esc(res.expense.title)} — ${fmtPln(res.expense.amount, res.expense.currency)}</strong> ${backendBadge}
-              <div class="muted-note mt-4">Płatnik: ${esc(payerLbl(res.expense.paid_by))} • Dotyczy: ${esc(benLbl(res.expense.beneficiary, res.expense.beneficiary_label))} • Plik: <code>${esc(sug.receipt_asset_uri)}</code></div>
+              <strong>✅ Auto-zapisano #${res.expense.expense_id}: ${esc(res.expense.title)} — ${fmtPln(res.expense.amount, res.expense.currency)}</strong>
+              <span class="pill pill-blue">${esc(secLbl)}</span> <span class="pill pill-muted">${esc(docLbl)}</span> ${backendBadge}
+              <div class="muted-note mt-4">Płatnik: ${esc(payerLbl(res.expense.paid_by))} • Dotyczy: ${esc(benLbl(res.expense.beneficiary, res.expense.beneficiary_label))} • <button type="button" class="btn btn-ghost btn-xs" onclick="switchTab('expenses','${destSub}')">Zobacz w ${esc(secLbl)} →</button></div>
               ${savedItemsHtml}
             </div>
           </div>`;
@@ -1806,20 +2460,8 @@
         return;
       }
 
-      // Pre-fill single expense form so user can verify/tweak all fields before clicking Save
-      if ($("#exp-add-title")) $("#exp-add-title").value = sug.title || "";
-      if ($("#exp-add-amount")) $("#exp-add-amount").value = sug.amount != null ? String(sug.amount) : "";
-      if ($("#exp-add-currency") && sug.currency) $("#exp-add-currency").value = sug.currency;
-      if ($("#exp-add-cat") && sug.category) $("#exp-add-cat").value = sug.category;
-      if ($("#exp-add-merchant")) $("#exp-add-merchant").value = sug.merchant || "";
-      if ($("#exp-add-payer") && sug.paid_by) $("#exp-add-payer").value = sug.paid_by;
-      if ($("#exp-add-ben") && sug.beneficiary) $("#exp-add-ben").value = sug.beneficiary;
-      if ($("#exp-add-date") && sug.expense_date) $("#exp-add-date").value = sug.expense_date;
-      if ($("#exp-add-scope") && sug.scope) $("#exp-add-scope").value = sug.scope;
-      if ($("#exp-add-notes")) $("#exp-add-notes").value = sug.notes || "";
-      if ($("#exp-add-receipt-uri")) $("#exp-add-receipt-uri").value = sug.receipt_asset_uri || "";
-      pendingReceiptItems = Array.isArray(sug.items) ? sug.items : [];
-      $("#exp-add-receipt-badge")?.classList.remove("hidden");
+      // Pre-fill form & switch mode automatically according to AI classification
+      applyScanSuggestionToForm(sug);
 
       const sumBadge = sug.needs_review
         ? `<span class="pill pill-warn">⚠️ Różnica sumy pozycji (${fmtPln(sug.items_sum, sug.currency)}) — sprawdź kwotę</span>`
@@ -1829,24 +2471,49 @@
       const itemsPreview = pendingReceiptItems.length
         ? renderReceiptItemsTableHtml(pendingReceiptItems, sug.currency || "PLN")
         : "";
+      const clfDetails = [];
+      if (sug.vehicle_name) clfDetails.push(`Pojazd: ${sug.vehicle_name}`);
+      if (sug.vehicle_expense_type_label) clfDetails.push(sug.vehicle_expense_type_label);
+      if (sug.fuel_liters) clfDetails.push(`${sug.fuel_liters} L`);
+      if (sug.odometer_km) clfDetails.push(`${sug.odometer_km} km`);
+      if (sug.document_number) clfDetails.push(`Nr: ${sug.document_number}`);
+      if (sug.valid_until) clfDetails.push(`Ważne do: ${sug.valid_until}`);
+      if (clf.reason) clfDetails.push(clf.reason);
+
+      const clfBanner = `<div class="scan-clf-banner">
+        <span>🤖 <strong>Auto-kategoryzacja:</strong></span>
+        <span class="pill pill-blue">${esc(secLbl)}</span>
+        <span class="pill pill-purple">${esc(docLbl)}</span>
+        <span class="pill pill-muted">${esc(sug.category || "inne")}</span>
+        ${clfDetails.length ? `<span class="muted-note">${esc(clfDetails.join(" • "))}</span>` : ""}
+        <span class="btn-row" style="gap:4px;margin-left:auto">
+          <span class="muted-note" style="font-size:11px">Zmień na:</span>
+          <button type="button" class="btn btn-secondary btn-xs" data-scan-route="purchases">🛒 Zakupy</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-scan-route="bill_onetime">🧾 Opłata 1×</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-scan-route="bill_recurring">🔁 Opłata cykla</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-scan-route="vehicles">🚗 Pojazdy</button>
+        </span>
+      </div>`;
+
       const ocrWarn = !res.ocr_ok
-        ? `<div class="muted-note mt-4" style="color:var(--warn)">⚠️ Odczyt OCR niedostępny (${esc(res.ocr_error || "brak danych")}) — zdjęcie paragonu zostało zapisane, wpisz kwotę ręcznie poniżej i kliknij „Zapisz wydatek”.</div>`
-        : `<div class="muted-note mt-4">Formularz poniżej został wypełniony danymi z paragonu — sprawdź Płatnika, „Dotyczy” oraz kwotę i kliknij <strong>➕ Zapisz wydatek</strong>.</div>`;
+        ? `<div class="muted-note mt-4" style="color:var(--warn)">⚠️ Odczyt OCR niedostępny (${esc(res.ocr_error || "brak danych")}) — dokument został zapisany lokalnie, wpisz kwotę ręcznie poniżej i zapisz.</div>`
+        : `<div class="muted-note mt-4">Formularz poniżej został automatycznie przełączony i wypełniony — sprawdź dane i kliknij przycisk zapisu.</div>`;
 
       if (statusBox) {
         statusBox.innerHTML = `<div class="alert alert-info" style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">
-          <a href="${imgUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:86px;max-height:115px;border-radius:6px;border:1px solid var(--border)" /></a>
-          <div style="flex:1;min-width:220px">
-            <div><strong>🧾 Paragon wczytany: ${esc(sug.merchant || sug.title || "Paragon")}</strong> ${sug.amount != null ? `— <strong>${fmtPln(sug.amount, sug.currency)}</strong>` : ""} ${backendBadge} ${sumBadge}</div>
+          ${thumbHtml}
+          <div style="flex:1;min-width:240px">
+            <div><strong>${esc(docLbl)}: ${esc(sug.merchant || sug.title || "Dokument")}</strong> ${sug.amount != null ? `— <strong>${fmtPln(sug.amount, sug.currency)}</strong>` : ""} ${backendBadge} ${sumBadge}</div>
+            ${clfBanner}
             ${ocrWarn}
             ${itemsPreview}
           </div>
         </div>`;
       }
       $("#exp-add-amount")?.focus();
-      showToast(res.ocr_ok ? "🧾 Paragon odczytany — sprawdź i kliknij Zapisz wydatek" : "📷 Paragon wgrany — uzupełnij kwotę poniżej");
+      showToast(res.ocr_ok ? `🤖 Rozpoznano: ${secLbl} (${docLbl})` : "📎 Dokument wgrany — uzupełnij kwotę poniżej");
     } catch (err) {
-      if (statusBox) statusBox.innerHTML = `<div class="alert alert-err">❌ Błąd przesyłania paragonu: ${esc(err.message)}</div>`;
+      if (statusBox) statusBox.innerHTML = `<div class="alert alert-err">❌ Błąd przesyłania dokumentu: ${esc(err.message)}</div>`;
       showToast(err.message, true);
     }
   }
@@ -1984,11 +2651,20 @@
     return out;
   }
 
+  function syncEditExpenseVehicleFieldsVisibility() {
+    const sec = $("#exp-edit-section")?.value || "purchases";
+    const hasVeh = Boolean($("#exp-edit-vehicle-id")?.value);
+    $("#exp-edit-vehicle-fields")?.classList.toggle("hidden", sec !== "vehicles" && !hasVeh);
+  }
+
   function openExpenseEditModal(expenseId) {
-    const ex = (expensesCache?.expenses || []).find((x) => x.expense_id === Number(expenseId));
+    const ex = findExpenseById(expenseId);
     if (!ex) return;
     $("#exp-edit-id").value = String(ex.expense_id);
     $("#exp-edit-title").value = ex.title || "";
+    if ($("#exp-edit-section")) $("#exp-edit-section").value = ex.expense_section || "purchases";
+    if ($("#exp-edit-doc-type")) $("#exp-edit-doc-type").value = ex.document_type || "manual";
+    if ($("#exp-edit-doc-number")) $("#exp-edit-doc-number").value = ex.document_number || "";
     $("#exp-edit-amount").value = String(ex.amount ?? "");
     $("#exp-edit-currency").value = ex.currency || "PLN";
     $("#exp-edit-cat").value = ex.category || "inne";
@@ -1999,6 +2675,12 @@
     $("#exp-edit-scope").value = ex.scope || "HOUSEHOLD";
     $("#exp-edit-notes").value = ex.notes || "";
     $("#exp-edit-receipt-uri").value = ex.receipt_asset_uri || "";
+    if ($("#exp-edit-vehicle-id")) $("#exp-edit-vehicle-id").value = ex.vehicle_id ? String(ex.vehicle_id) : "";
+    if ($("#exp-edit-vehicle-type")) $("#exp-edit-vehicle-type").value = ex.vehicle_expense_type || "";
+    if ($("#exp-edit-odometer")) $("#exp-edit-odometer").value = ex.odometer_km != null ? String(ex.odometer_km) : "";
+    if ($("#exp-edit-fuel-liters")) $("#exp-edit-fuel-liters").value = ex.fuel_liters != null ? String(ex.fuel_liters) : "";
+    if ($("#exp-edit-valid-until")) $("#exp-edit-valid-until").value = ex.valid_until || "";
+    syncEditExpenseVehicleFieldsVisibility();
     updateEditReceiptInfo(ex.receipt_asset_uri || "");
     renderEditExpenseItemsRows(ex.items || []);
     $("#exp-edit-modal-title").textContent = `✏️ Edycja wydatku #${ex.expense_id}`;
@@ -2010,33 +2692,40 @@
     const remBtn = $("#btn-exp-edit-receipt-remove");
     if (uri) {
       const url = `/api/assets/local?uri=${encodeURIComponent(uri)}`;
-      if (info) info.innerHTML = `<a href="${url}" target="_blank" rel="noopener">🧾 Zobacz paragon</a> (<code>${esc(uri)}</code>)`;
+      const isPdf = /\.pdf(\?.*)?$/i.test(String(uri));
+      if (info) info.innerHTML = `<a href="${url}" target="_blank" rel="noopener">${isPdf ? "📄 Zobacz PDF" : "🧾 Zobacz dokument"}</a> (<code>${esc(uri)}</code>)`;
       remBtn?.classList.remove("hidden");
     } else {
-      if (info) info.textContent = "Brak załączonego paragonu";
+      if (info) info.textContent = "Brak załączonego dokumentu";
       remBtn?.classList.add("hidden");
     }
   }
 
   function syncRecVariableInputs(prefix) {
     const isVar = !!$(`#${prefix}-variable`)?.checked;
+    const isOnce = ($(`#${prefix}-cadence`)?.value || "") === "once";
     const amtEl = $(`#${prefix}-amount`);
     const autoEl = $(`#${prefix}-autolog`);
+    const intEl = $(`#${prefix}-interval`);
+    const domEl = $(`#${prefix}-dom`);
     if (amtEl) {
       amtEl.disabled = isVar;
       if (isVar) amtEl.value = "";
       amtEl.placeholder = isVar ? "Kwota zmienna" : "Kwota (puste = zmienna)";
     }
-    if (autoEl && isVar) {
+    if (autoEl && (isVar || isOnce)) {
       autoEl.checked = false;
       autoEl.disabled = true;
     } else if (autoEl) {
       autoEl.disabled = false;
     }
+    if (intEl) intEl.disabled = isOnce;
+    if (domEl) domEl.disabled = isOnce;
   }
 
   function openRecurringEditModal(recurringId) {
-    const r = (expensesCache?.recurring || []).find((x) => x.recurring_id === Number(recurringId));
+    const r = (expensesCache?.recurring || []).find((x) => x.recurring_id === Number(recurringId)) ||
+      (vehiclesCache?.recurring || []).find((x) => x.recurring_id === Number(recurringId));
     if (!r) return;
     $("#rec-edit-id").value = String(r.recurring_id);
     $("#rec-edit-title").value = r.title || "";
@@ -2053,18 +2742,21 @@
     $("#rec-edit-start-date").value = r.start_date || todayIso();
     $("#rec-edit-next-due").value = r.next_due_date || todayIso();
     $("#rec-edit-end-date").value = r.end_date || "";
+    if ($("#rec-edit-vehicle-id")) $("#rec-edit-vehicle-id").value = r.vehicle_id ? String(r.vehicle_id) : "";
+    if ($("#rec-edit-vehicle-type")) $("#rec-edit-vehicle-type").value = r.vehicle_expense_type || "";
     $("#rec-edit-scope").value = r.scope || "HOUSEHOLD";
     $("#rec-edit-remind").value = String(r.remind_days_before ?? 3);
     $("#rec-edit-autolog").checked = !!r.auto_log;
     $("#rec-edit-active").checked = !!r.active;
     $("#rec-edit-notes").value = r.notes || "";
     syncRecVariableInputs("rec-edit");
-    $("#rec-edit-modal-title").textContent = `✏️ Edycja wydatku powtarzalnego #${r.recurring_id}`;
+    $("#rec-edit-modal-title").textContent = `✏️ Edycja opłaty #${r.recurring_id}`;
     $("#recurring-edit-modal")?.classList.remove("hidden");
   }
 
   function openRecurringLogModal(recurringId) {
     const r = (expensesCache?.recurring || []).find((x) => x.recurring_id === Number(recurringId)) ||
+      (vehiclesCache?.recurring || []).find((x) => x.recurring_id === Number(recurringId)) ||
       (expensesCache?.analytics?.upcoming_14d || []).find((x) => x.recurring_id === Number(recurringId));
     if (!r) return;
     $("#rec-log-id").value = String(r.recurring_id);
@@ -2077,7 +2769,9 @@
     $("#rec-log-notes").value = r.notes || "";
     const hint = $("#rec-log-hint");
     if (hint) {
-      if (r.is_variable_amount) {
+      if (r.cadence === "once" || r.is_one_time) {
+        hint.innerHTML = `1️⃣ <strong>Jednorazowa opłata.</strong> Po zaksięgowaniu zostanie oznaczona jako zrealizowana i trafi do historii Opłat.`;
+      } else if (r.is_variable_amount) {
         hint.innerHTML = r.last_actual_amount != null
           ? `〰️ <strong>Rachunek o zmiennej kwocie.</strong> Podpowiedź z poprzedniego okresu: <strong>${fmtPln(r.last_actual_amount, r.currency)}</strong>${r.avg_actual_amount != null ? ` (średnia: ${fmtPln(r.avg_actual_amount, r.currency)})` : ""}. Wpisz rzeczywistą kwotę z faktury.`
           : `〰️ <strong>Rachunek o zmiennej kwocie.</strong> Wpisz rzeczywistą kwotę z bieżącej faktury — po zapisie termin przesunie się na kolejny okres.`;
@@ -2092,16 +2786,32 @@
   function exportExpensesCsv(which = "overview") {
     const qs = new URLSearchParams();
     if (which === "single") {
+      const sec = $("#exp-filter-section")?.value || "purchases";
       const sScope = $("#exp-single-filter-scope")?.value || "";
       const cat = $("#exp-filter-cat")?.value || "all";
+      const docType = $("#exp-filter-doc-type")?.value || "all";
       const payer = $("#exp-filter-payer")?.value || "all";
       const ben = $("#exp-filter-ben")?.value || "all";
       const src = $("#exp-filter-source")?.value || "all";
+      if (sec) qs.set("section", sec);
       if (sScope) qs.set("scope", sScope);
       if (cat && cat !== "all") qs.set("category", cat);
+      if (docType && docType !== "all") qs.set("document_type", docType);
       if (payer && payer !== "all") qs.set("paid_by", payer);
       if (ben && ben !== "all") qs.set("beneficiary", ben);
       if (src && src !== "all") qs.set("source", src);
+    } else if (which === "bills") {
+      qs.set("section", "bills");
+    } else if (which === "vehicles") {
+      qs.set("section", "vehicles");
+      const vid = $("#veh-filter-vehicle")?.value || "all";
+      const vtype = $("#veh-filter-type")?.value || "all";
+      const payer = $("#veh-filter-payer")?.value || "all";
+      const vScope = $("#veh-filter-scope")?.value || "";
+      if (vid && vid !== "all") qs.set("vehicle_id", vid);
+      if (vtype && vtype !== "all") qs.set("vehicle_expense_type", vtype);
+      if (payer && payer !== "all") qs.set("paid_by", payer);
+      if (vScope) qs.set("scope", vScope);
     } else {
       const mode = $("#exp-ov-period-mode")?.value || "month";
       if (mode === "month") qs.set("month", $("#exp-month-picker")?.value || currentMonthIso());
@@ -2116,18 +2826,19 @@
     window.location.href = `/api/expenses/export.csv?${qs.toString()}`;
   }
 
-  function showReceiptPreview(expenseId) {
-    const box = $("#exp-receipt-preview");
-    if (!box || !expensesCache) return;
-    const ex = (expensesCache.expenses || []).find((x) => x.expense_id === Number(expenseId));
+  function showReceiptPreview(expenseId, boxSelector = "#exp-receipt-preview") {
+    const box = $(boxSelector) || $("#exp-receipt-preview");
+    if (!box) return;
+    const ex = findExpenseById(expenseId);
     if (!ex) return;
     const hasAsset = !!ex.receipt_asset_uri;
     const assetUrl = hasAsset ? `/api/assets/local?uri=${encodeURIComponent(ex.receipt_asset_uri)}` : "";
     const isImageAsset = hasAsset && /\.(jpe?g|png|webp|gif|bmp|avif|heic)(\?.*)?$/i.test(String(ex.receipt_asset_uri));
+    const isPdfAsset = hasAsset && /\.pdf(\?.*)?$/i.test(String(ex.receipt_asset_uri));
     const imgHtml = isImageAsset
-      ? `<a href="${assetUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${assetUrl}&thumb=1" alt="Paragon" style="max-width:160px;max-height:220px;border-radius:8px;border:1px solid var(--border)" /></a>`
+      ? `<a href="${assetUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${assetUrl}&thumb=1" alt="Dokument" style="max-width:160px;max-height:220px;border-radius:8px;border:1px solid var(--border)" /></a>`
       : (hasAsset
-        ? `<a href="${assetUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="align-self:flex-start;white-space:nowrap" title="Otwórz zarchiwizowany oryginał e-paragonu">📄 Oryginał e-paragonu</a>`
+        ? `<a href="${assetUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="align-self:flex-start;white-space:nowrap" title="Otwórz zarchiwizowany dokument">${isPdfAsset ? "📄 Otwórz dokument PDF" : "📄 Oryginał dokumentu"}</a>`
         : "");
     const itemsHtml = renderReceiptItemsTableHtml(ex.items || [], ex.currency || "PLN");
     const catBreak = Array.isArray(ex.items_category_breakdown) ? ex.items_category_breakdown : [];
@@ -2138,19 +2849,27 @@
           )
           .join("")}</div>`
       : "";
+    const docTag = DOC_TYPE_LABELS[ex.document_type] || "🧾 Dokument";
+    const metaExtra = [
+      ex.document_number ? `Nr: ${ex.document_number}` : "",
+      ex.vehicle_name ? `Pojazd: ${ex.vehicle_name}` : "",
+      ex.fuel_liters != null ? `Paliwo: ${ex.fuel_liters} L` : "",
+      ex.odometer_km != null ? `Przebieg: ${Number(ex.odometer_km).toLocaleString("pl-PL")} km` : "",
+      ex.valid_until ? `Ważne do: ${ex.valid_until}` : "",
+    ].filter(Boolean);
     box.innerHTML = `<div class="alert alert-info" style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">
       ${imgHtml}
       <div style="flex:1;min-width:260px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-          <strong>🧾 ${esc(ex.title)} — ${fmtPln(ex.amount, ex.currency)} (${esc(ex.expense_date)})</strong>
+          <strong>${esc(docTag)} • ${esc(ex.title)} — ${fmtPln(ex.amount, ex.currency)} (${esc(ex.expense_date)})</strong>
           <div class="btn-row" style="gap:6px">
-            <button type="button" class="btn btn-secondary btn-sm" data-exp-edit="${ex.expense_id}">✏️ Edytuj pozycje</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-exp-receipt-close">✕ Zamknij</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-exp-edit="${ex.expense_id}">✏️ Edytuj</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-close-preview-box="${esc(boxSelector)}">✕ Zamknij</button>
           </div>
         </div>
-        <div class="muted-note mt-4">Płatnik: <strong>${esc(payerLbl(ex.paid_by))}</strong> • Dotyczy: <strong>${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</strong>${hasAsset ? ` • Plik: <code>${esc(ex.receipt_asset_uri)}</code>` : ""}</div>
+        <div class="muted-note mt-4">Płatnik: <strong>${esc(payerLbl(ex.paid_by))}</strong> • Dotyczy: <strong>${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</strong>${metaExtra.length ? ` • ${esc(metaExtra.join(" • "))}` : ""}${hasAsset ? ` • Plik: <code>${esc(ex.receipt_asset_uri)}</code>` : ""}</div>
         ${catChipsHtml}
-        ${itemsHtml || '<div class="muted-note mt-4">Brak rozpoznanych pozycji paragonu.</div>'}
+        ${itemsHtml || '<div class="muted-note mt-4">Brak rozpisanych pozycji towarowych na dokumencie.</div>'}
       </div>
     </div>`;
     box.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -2311,26 +3030,51 @@
       }
     });
 
-    // Single & Recurring Expenses independent filters (explicit "Szukaj")
+    // Purchases, Bills & Vehicles independent filters (explicit "Szukaj")
     _wireExplicit({
-      controls: ["#exp-single-filter-scope", "#exp-filter-cat", "#exp-filter-payer", "#exp-filter-ben", "#exp-filter-source"],
+      controls: ["#exp-filter-section", "#exp-single-filter-scope", "#exp-filter-cat", "#exp-filter-doc-type", "#exp-filter-payer", "#exp-filter-ben", "#exp-filter-source"],
       button: "#btn-exp-single-search",
       target: ["#exp-single-filter-summary", "#expenses-single-tbody"],
-      label: "⏳ Wyszukiwanie wydatków…",
+      label: "⏳ Wyszukiwanie zakupów i wydatków…",
       onSearch: () => loadSingleExpensesOnly(),
     });
     _wireExplicit({
       controls: ["#rec-filter-payer", "#rec-filter-ben", "#rec-filter-type"],
       button: "#btn-rec-filter-search",
       target: "#expenses-recurring-tbody",
-      label: "⏳ Filtrowanie rachunków…",
+      label: "⏳ Filtrowanie opłat…",
       onSearch: () => {
         if (expensesCache) renderRecurringExpensesTable(expensesCache);
       },
     });
+    _wireExplicit({
+      controls: ["#veh-filter-vehicle", "#veh-filter-type", "#veh-filter-payer", "#veh-filter-scope"],
+      button: "#btn-veh-filter-search",
+      target: ["#exp-vehicles-filter-summary", "#expenses-vehicles-tbody"],
+      label: "⏳ Wyszukiwanie kosztów pojazdów…",
+      onSearch: () => loadVehiclesPanel(),
+    });
 
     $("#btn-exp-export-csv")?.addEventListener("click", () => exportExpensesCsv("overview"));
     $("#btn-exp-export-csv-single")?.addEventListener("click", () => exportExpensesCsv("single"));
+    $("#btn-bills-export-csv")?.addEventListener("click", () => exportExpensesCsv("bills"));
+    $("#btn-veh-export-csv")?.addEventListener("click", () => exportExpensesCsv("vehicles"));
+
+    // Add Expense / Scan mode selector & contextual toggles
+    $("#exp-add-mode-bar")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-add-mode]");
+      if (!btn) return;
+      setAddExpenseMode(btn.dataset.addMode, { syncDropzone: true });
+    });
+    $("#exp-add-bill-schedule")?.addEventListener("change", () => {
+      const on = !!$("#exp-add-bill-schedule")?.checked;
+      $("#exp-add-bill-remind-wrap")?.classList.toggle("hidden", !on);
+      setAddExpenseMode("bill_onetime", { keepDefaults: true });
+    });
+    $("#btn-exp-add-new-vehicle")?.addEventListener("click", () => openVehicleEditModal(null));
+    $("#btn-veh-add-open")?.addEventListener("click", () => openVehicleEditModal(null));
+    $("#exp-edit-section")?.addEventListener("change", syncEditExpenseVehicleFieldsVisibility);
+    $("#exp-edit-vehicle-id")?.addEventListener("change", syncEditExpenseVehicleFieldsVisibility);
 
     // Receipt OCR global engine settings (Panel Admina + Signal)
     async function saveReceiptOcrSettings() {
@@ -2341,7 +3085,7 @@
           method: "POST",
           body: JSON.stringify({ engine: eng, vault_local_only: vLoc }),
         });
-        showToast("⚙️ Zapisano ustawienia silnika OCR paragonów (Panel + Signal)");
+        showToast("⚙️ Zapisano ustawienia silnika OCR dokumentów (Panel + Signal)");
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2349,7 +3093,7 @@
     $("#exp-receipt-ocr-engine")?.addEventListener("change", saveReceiptOcrSettings);
     $("#exp-receipt-vault-local")?.addEventListener("change", saveReceiptOcrSettings);
 
-    // Receipt upload dropzone (browse, drag & drop, clipboard paste)
+    // Document / Receipt upload dropzone (browse, drag & drop, clipboard paste)
     const dropzone = $("#exp-receipt-dropzone");
     const recFileInp = $("#exp-receipt-file");
     $("#btn-exp-receipt-browse")?.addEventListener("click", () => recFileInp?.click());
@@ -2374,11 +3118,11 @@
     });
     document.addEventListener("paste", async (e) => {
       const expTab = $("#tab-expenses");
-      const singleSub = $("#subpanel-expenses-single");
-      if (!expTab?.classList.contains("active") || !singleSub?.classList.contains("active")) return;
+      const addSub = $("#subpanel-expenses-add");
+      if (!expTab?.classList.contains("active") || !addSub?.classList.contains("active")) return;
       const items = e.clipboardData?.items || [];
       for (const it of items) {
-        if (it.type && it.type.startsWith("image/")) {
+        if (it.type && (it.type.startsWith("image/") || it.type === "application/pdf")) {
           const f = it.getAsFile();
           if (f) {
             e.preventDefault();
@@ -2394,9 +3138,46 @@
       e.preventDefault();
       try {
         const recUri = ($("#exp-add-receipt-uri")?.value || "").trim() || null;
-        await apiJson("/api/expenses/add", {
-          method: "POST",
-          body: JSON.stringify({
+        const sec = $("#exp-add-section")?.value || "purchases";
+        const docType = $("#exp-add-doc-type")?.value || (recUri ? "receipt" : "manual");
+        const docNum = ($("#exp-add-doc-number")?.value || "").trim();
+        const isScheduledOnceBill = activeAddMode === "bill_onetime" && !!$("#exp-add-bill-schedule")?.checked;
+
+        if (isScheduledOnceBill) {
+          const res = await apiJson("/api/expenses/recurring/add", {
+            method: "POST",
+            body: JSON.stringify({
+              title: ($("#exp-add-title")?.value || "").trim(),
+              amount: ($("#exp-add-amount")?.value || "").trim() || null,
+              is_variable_amount: !($("#exp-add-amount")?.value || "").trim(),
+              currency: $("#exp-add-currency")?.value || "PLN",
+              category: $("#exp-add-cat")?.value || "dom i rachunki",
+              merchant: ($("#exp-add-merchant")?.value || "").trim(),
+              cadence: "once",
+              next_due_date: $("#exp-add-date")?.value || todayIso(),
+              paid_by: $("#exp-add-payer")?.value || "przemek",
+              beneficiary: $("#exp-add-ben")?.value || "dom",
+              scope: $("#exp-add-scope")?.value || "HOUSEHOLD",
+              auto_log: false,
+              remind_days_before: Number($("#exp-add-bill-remind")?.value || 3),
+              notes: ($("#exp-add-notes")?.value || "").trim(),
+            }),
+          });
+          showToast(`📅 Zaplanowano jednorazową opłatę: ${res.recurring?.title || ""}`);
+          const ls = $("#exp-add-last-saved");
+          if (ls) ls.innerHTML = `<div class="alert alert-ok">✅ Zaplanowano jednorazową opłatę <strong>${esc(res.recurring?.title || "")}</strong> (termin ${esc(res.recurring?.next_due_date || "")}). <button type="button" class="btn btn-secondary btn-xs" onclick="switchTab('expenses','recurring')">Przejdź do Opłat →</button></div>`;
+        } else {
+          const srcVal =
+            docType === "invoice"
+              ? "invoice"
+              : docType === "payment_confirmation"
+              ? "payment_confirmation"
+              : sec === "bills"
+              ? "bill_onetime"
+              : recUri
+              ? "receipt"
+              : "manual";
+          const payload = {
             title: ($("#exp-add-title")?.value || "").trim(),
             amount: ($("#exp-add-amount")?.value || "").trim(),
             currency: $("#exp-add-currency")?.value || "PLN",
@@ -2406,18 +3187,42 @@
             beneficiary: $("#exp-add-ben")?.value || "wspolne",
             expense_date: $("#exp-add-date")?.value || todayIso(),
             scope: $("#exp-add-scope")?.value || "HOUSEHOLD",
-            source: recUri ? "receipt" : "manual",
+            source: srcVal,
+            expense_section: sec,
+            document_type: docType,
+            document_number: docNum,
             receipt_asset_uri: recUri,
             items: pendingReceiptItems.length ? pendingReceiptItems : undefined,
             notes: ($("#exp-add-notes")?.value || "").trim(),
-          }),
-        });
+          };
+          if (sec === "vehicles") {
+            payload.vehicle_id = $("#exp-add-vehicle-id")?.value || null;
+            payload.vehicle_expense_type = $("#exp-add-vehicle-type")?.value || "other";
+            payload.odometer_km = ($("#exp-add-odometer")?.value || "").trim() || null;
+            payload.fuel_liters = ($("#exp-add-fuel-liters")?.value || "").trim() || null;
+            payload.valid_until = ($("#exp-add-valid-until")?.value || "").trim() || null;
+          }
+          const res = await apiJson("/api/expenses/add", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          const destSub = sec === "vehicles" ? "vehicles" : sec === "bills" ? "recurring" : "single";
+          const destLbl = SECTION_LABELS[sec] || "Zakupy i wydatki";
+          showToast(`✅ Zapisano w ${destLbl}`);
+          const ls = $("#exp-add-last-saved");
+          if (ls && res.expense) {
+            ls.innerHTML = `<div class="alert alert-ok">✅ Zapisano #${res.expense.expense_id}: <strong>${esc(res.expense.title)}</strong> (${fmtPln(res.expense.amount, res.expense.currency)}) w <strong>${esc(destLbl)}</strong>. <button type="button" class="btn btn-secondary btn-xs" onclick="switchTab('expenses','${destSub}')">Zobacz w ${esc(destLbl)} →</button></div>`;
+          }
+        }
         $("#exp-add-title").value = "";
         $("#exp-add-amount").value = "";
         if ($("#exp-add-merchant")) $("#exp-add-merchant").value = "";
+        if ($("#exp-add-doc-number")) $("#exp-add-doc-number").value = "";
         if ($("#exp-add-notes")) $("#exp-add-notes").value = "";
+        if ($("#exp-add-odometer")) $("#exp-add-odometer").value = "";
+        if ($("#exp-add-fuel-liters")) $("#exp-add-fuel-liters").value = "";
+        if ($("#exp-add-valid-until")) $("#exp-add-valid-until").value = "";
         clearPendingReceiptAttachment();
-        showToast("💸 Zapisano wydatek");
         await loadExpensesTab();
       } catch (err) {
         showToast(err.message, true);
@@ -2425,13 +3230,16 @@
     });
 
     $("#rec-add-variable")?.addEventListener("change", () => syncRecVariableInputs("rec-add"));
+    $("#rec-add-cadence")?.addEventListener("change", () => syncRecVariableInputs("rec-add"));
     $("#rec-edit-variable")?.addEventListener("change", () => syncRecVariableInputs("rec-edit"));
+    $("#rec-edit-cadence")?.addEventListener("change", () => syncRecVariableInputs("rec-edit"));
 
     $("#rec-add-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
         const isVar = !!$("#rec-add-variable")?.checked || !($("#rec-add-amount")?.value || "").trim();
-        await apiJson("/api/expenses/recurring/add", {
+        const cad = $("#rec-add-cadence")?.value || "monthly";
+        const res = await apiJson("/api/expenses/recurring/add", {
           method: "POST",
           body: JSON.stringify({
             title: ($("#rec-add-title")?.value || "").trim(),
@@ -2440,13 +3248,15 @@
             currency: $("#rec-add-currency")?.value || "PLN",
             category: $("#rec-add-cat")?.value || "dom i rachunki",
             merchant: ($("#rec-add-merchant")?.value || "").trim(),
-            cadence: $("#rec-add-cadence")?.value || "monthly",
+            cadence: cad,
             interval_count: Number($("#rec-add-interval")?.value || 1),
             day_of_month: ($("#rec-add-dom")?.value || "").trim() || null,
+            next_due_date: ($("#rec-add-due-date")?.value || "").trim() || null,
+            vehicle_id: ($("#rec-add-vehicle-id")?.value || "").trim() || null,
             paid_by: $("#rec-add-payer")?.value || "przemek",
             beneficiary: $("#rec-add-ben")?.value || "dom",
             scope: $("#rec-add-scope")?.value || "HOUSEHOLD",
-            auto_log: isVar ? false : !!$("#rec-add-autolog")?.checked,
+            auto_log: (isVar || cad === "once") ? false : !!$("#rec-add-autolog")?.checked,
             remind_days_before: Number($("#rec-add-remind")?.value || 3),
             notes: ($("#rec-add-notes")?.value || "").trim(),
           }),
@@ -2457,7 +3267,11 @@
         syncRecVariableInputs("rec-add");
         if ($("#rec-add-merchant")) $("#rec-add-merchant").value = "";
         if ($("#rec-add-notes")) $("#rec-add-notes").value = "";
-        showToast("🔁 Dodano wydatek powtarzalny");
+        showToast(cad === "once" ? "1️⃣ Dodano jednorazową opłatę do harmonogramu" : "🔁 Dodano opłatę cykliczną");
+        const ls = $("#exp-add-last-saved");
+        if (ls && res.recurring) {
+          ls.innerHTML = `<div class="alert alert-ok">✅ Dodano opłatę <strong>${esc(res.recurring.title)}</strong> (${esc(CADENCE_LABELS[res.recurring.cadence] || res.recurring.cadence)} • termin ${esc(res.recurring.next_due_date || "—")}). <button type="button" class="btn btn-secondary btn-xs" onclick="switchTab('expenses','recurring')">Przejdź do Opłat →</button></div>`;
+        }
         await loadExpensesTab();
       } catch (err) {
         showToast(err.message, true);
@@ -2481,14 +3295,14 @@
       $("#exp-edit-receipt-file").value = "";
       if (!f) return;
       try {
-        showToast("📷 Przesyłanie paragonu…");
+        showToast("📎 Przesyłanie dokumentu…");
         const dataUrl = await readFileAsDataUrl(f);
         const r = await apiJson("/api/expenses/receipt/parse", {
           method: "POST",
           body: JSON.stringify({
             image_b64: dataUrl,
-            filename: f.name || "paragon.jpg",
-            mime: f.type || "image/jpeg",
+            filename: f.name || "dokument.jpg",
+            mime: f.type || (String(f.name || "").toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg"),
             run_ocr: false,
             auto_save: false,
           }),
@@ -2496,7 +3310,7 @@
         const uri = r.asset?.local_uri || "";
         $("#exp-edit-receipt-uri").value = uri;
         updateEditReceiptInfo(uri);
-        showToast("🧾 Załączono nowy paragon (kliknij Zapisz wydatek)");
+        showToast("📎 Załączono nowy dokument (kliknij Zapisz wydatek)");
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2528,6 +3342,9 @@
           body: JSON.stringify({
             expense_id: Number($("#exp-edit-id").value),
             title: ($("#exp-edit-title").value || "").trim(),
+            expense_section: $("#exp-edit-section")?.value || "purchases",
+            document_type: $("#exp-edit-doc-type")?.value || "manual",
+            document_number: ($("#exp-edit-doc-number")?.value || "").trim(),
             amount: ($("#exp-edit-amount").value || "").trim(),
             currency: $("#exp-edit-currency").value || "PLN",
             category: $("#exp-edit-cat").value || "inne",
@@ -2536,6 +3353,11 @@
             beneficiary: $("#exp-edit-ben").value || "wspolne",
             expense_date: $("#exp-edit-date").value || todayIso(),
             scope: $("#exp-edit-scope").value || "HOUSEHOLD",
+            vehicle_id: ($("#exp-edit-vehicle-id")?.value || "").trim() || null,
+            vehicle_expense_type: ($("#exp-edit-vehicle-type")?.value || "").trim(),
+            odometer_km: ($("#exp-edit-odometer")?.value || "").trim() || null,
+            fuel_liters: ($("#exp-edit-fuel-liters")?.value || "").trim() || null,
+            valid_until: ($("#exp-edit-valid-until")?.value || "").trim() || null,
             notes: ($("#exp-edit-notes").value || "").trim(),
             receipt_asset_uri: ($("#exp-edit-receipt-uri").value || "").trim() || null,
             items: collectEditExpenseItems(),
@@ -2549,7 +3371,7 @@
       }
     });
 
-    // Modal wiring: Edit Recurring Expense
+    // Modal wiring: Edit Bill / Recurring Expense
     const closeRecModal = () => $("#recurring-edit-modal")?.classList.add("hidden");
     $("#btn-rec-edit-close")?.addEventListener("click", closeRecModal);
     $("#btn-rec-edit-cancel")?.addEventListener("click", closeRecModal);
@@ -2560,6 +3382,7 @@
       e.preventDefault();
       try {
         const isVar = !!$("#rec-edit-variable").checked || !($("#rec-edit-amount").value || "").trim();
+        const cad = $("#rec-edit-cadence").value || "monthly";
         await apiJson("/api/expenses/recurring/update", {
           method: "POST",
           body: JSON.stringify({
@@ -2572,22 +3395,65 @@
             merchant: ($("#rec-edit-merchant").value || "").trim(),
             paid_by: $("#rec-edit-payer").value || "przemek",
             beneficiary: $("#rec-edit-ben").value || "dom",
-            cadence: $("#rec-edit-cadence").value || "monthly",
+            cadence: cad,
             interval_count: Number($("#rec-edit-interval").value || 1),
             day_of_month: ($("#rec-edit-dom").value || "").trim() || null,
             start_date: $("#rec-edit-start-date").value || null,
             next_due_date: $("#rec-edit-next-due").value || null,
             end_date: ($("#rec-edit-end-date").value || "").trim() || null,
+            vehicle_id: ($("#rec-edit-vehicle-id")?.value || "").trim() || null,
+            vehicle_expense_type: ($("#rec-edit-vehicle-type")?.value || "").trim(),
             scope: $("#rec-edit-scope").value || "HOUSEHOLD",
             remind_days_before: Number($("#rec-edit-remind").value || 0),
-            auto_log: isVar ? false : !!$("#rec-edit-autolog").checked,
+            auto_log: (isVar || cad === "once") ? false : !!$("#rec-edit-autolog").checked,
             active: !!$("#rec-edit-active").checked,
             notes: ($("#rec-edit-notes").value || "").trim(),
           }),
         });
         closeRecModal();
-        showToast("💾 Zapisano zmiany w wydatku powtarzalnym");
+        showToast("💾 Zapisano zmiany w opłacie");
         await loadExpensesTab();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Modal wiring: Add / Edit Vehicle
+    const closeVehModal = () => $("#vehicle-edit-modal")?.classList.add("hidden");
+    $("#btn-veh-edit-close")?.addEventListener("click", closeVehModal);
+    $("#btn-veh-edit-cancel")?.addEventListener("click", closeVehModal);
+    $("#vehicle-edit-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("#vehicle-edit-modal")) closeVehModal();
+    });
+    $("#vehicle-edit-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const vid = Number($("#veh-edit-id").value || 0);
+        const body = {
+          name: ($("#veh-edit-name").value || "").trim(),
+          vehicle_type: $("#veh-edit-type").value || "car",
+          make: ($("#veh-edit-make").value || "").trim(),
+          model: ($("#veh-edit-model").value || "").trim(),
+          year: ($("#veh-edit-year").value || "").trim() || null,
+          license_plate: ($("#veh-edit-plate").value || "").trim(),
+          fuel_type: $("#veh-edit-fuel").value || "PB95",
+          current_odometer_km: ($("#veh-edit-odometer").value || "").trim() || null,
+          insurance_valid_until: ($("#veh-edit-insurance-until").value || "").trim() || null,
+          inspection_valid_until: ($("#veh-edit-inspection-until").value || "").trim() || null,
+          owner_id: $("#veh-edit-owner").value || "wspolne",
+          scope: $("#veh-edit-scope").value || "HOUSEHOLD",
+          vin: ($("#veh-edit-vin").value || "").trim(),
+          notes: ($("#veh-edit-notes").value || "").trim(),
+        };
+        const res = vid
+          ? await apiJson("/api/expenses/vehicles/update", { method: "POST", body: JSON.stringify({ vehicle_id: vid, ...body }) })
+          : await apiJson("/api/expenses/vehicles/add", { method: "POST", body: JSON.stringify(body) });
+        closeVehModal();
+        showToast(vid ? "💾 Zaktualizowano pojazd" : `🚗 Dodano pojazd: ${res.vehicle?.name || body.name}`);
+        await loadVehiclesPanel();
+        if (!vid && res.vehicle?.vehicle_id && $("#exp-add-vehicle-id")) {
+          $("#exp-add-vehicle-id").value = String(res.vehicle.vehicle_id);
+        }
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2615,7 +3481,7 @@
           }),
         });
         closeLogModal();
-        showToast(`💸 Zaksięgowano płatność (kolejny termin: ${res.next_due_date || "—"})`);
+        showToast(res.active ? `💸 Zaksięgowano opłatę (kolejny termin: ${res.next_due_date || "—"})` : "✅ Zaksięgowano i zakończono jednorazową opłatę");
         await loadExpensesTab();
       } catch (err) {
         showToast(err.message, true);
@@ -2627,6 +3493,7 @@
         closeExpModal();
         closeRecModal();
         closeLogModal();
+        closeVehModal();
       }
     });
 
@@ -2742,9 +3609,74 @@
         return;
       }
 
+      const gotoAdd = t.closest("[data-goto-exp-add]");
+      if (gotoAdd) {
+        const mode = gotoAdd.dataset.gotoExpAdd || "purchases";
+        if (typeof window.switchTab === "function") window.switchTab("expenses", "add");
+        setAddExpenseMode(mode, { syncDropzone: true });
+        return;
+      }
+
+      const scanRoute = t.closest("[data-scan-route]");
+      if (scanRoute && lastScanSuggested) {
+        applyScanSuggestionToForm(lastScanSuggested, scanRoute.dataset.scanRoute);
+        showToast(`🔀 Przełączono formularz na: ${scanRoute.textContent.trim()}`);
+        return;
+      }
+
+      const vAddCost = t.closest("[data-veh-add-cost]");
+      if (vAddCost) {
+        const vid = vAddCost.dataset.vehAddCost;
+        if (typeof window.switchTab === "function") window.switchTab("expenses", "add");
+        setAddExpenseMode("vehicles", { vehicleId: vid, syncDropzone: true });
+        return;
+      }
+
+      const vFilterBtn = t.closest("[data-veh-filter-btn]");
+      if (vFilterBtn) {
+        const vid = vFilterBtn.dataset.vehFilterBtn;
+        const sel = $("#veh-filter-vehicle");
+        if (sel) {
+          sel.value = vid;
+          if (window.AlfredListKit?.syncMultiFilter) window.AlfredListKit.syncMultiFilter(sel);
+        }
+        await loadVehiclesPanel();
+        $("#expenses-vehicles-tbody")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        return;
+      }
+
+      const vEdit = t.closest("[data-veh-edit]");
+      if (vEdit) {
+        openVehicleEditModal(Number(vEdit.dataset.vehEdit));
+        return;
+      }
+
+      const vDel = t.closest("[data-veh-del]");
+      if (vDel) {
+        if (!window.confirm("Usunąć ten pojazd z garażu? Dotychczasowe wydatki pozostaną w historii (bez przypisanego pojazdu).")) return;
+        try {
+          await apiJson("/api/expenses/vehicles/delete", {
+            method: "POST",
+            body: JSON.stringify({ vehicle_id: Number(vDel.dataset.vehDel) }),
+          });
+          showToast("🗑️ Usunięto pojazd z garażu");
+          await loadVehiclesPanel();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+
+      const closePrev = t.closest("[data-close-preview-box]");
+      if (closePrev) {
+        const b = $(closePrev.dataset.closePreviewBox);
+        if (b) b.innerHTML = "";
+        return;
+      }
+
       const eRec = t.closest("[data-exp-receipt-id]");
       if (eRec) {
-        showReceiptPreview(Number(eRec.dataset.expReceiptId));
+        showReceiptPreview(Number(eRec.dataset.expReceiptId), eRec.dataset.previewBox || "#exp-receipt-preview");
         return;
       }
       if (t.id === "btn-exp-receipt-close") {
@@ -2762,7 +3694,7 @@
       const eDup = t.closest("[data-exp-dup]");
       if (eDup) {
         const eid = Number(eDup.dataset.expDup);
-        const cur = (expensesCache?.expenses || []).find((x) => x.expense_id === eid);
+        const cur = findExpenseById(eid);
         if (!cur) return;
         try {
           await apiJson("/api/expenses/add", {
@@ -2778,6 +3710,10 @@
               expense_date: todayIso(),
               scope: cur.scope,
               source: "manual",
+              expense_section: cur.expense_section || "purchases",
+              document_type: cur.document_type || "manual",
+              vehicle_id: cur.vehicle_id || null,
+              vehicle_expense_type: cur.vehicle_expense_type || "",
               notes: cur.notes,
             }),
           });
@@ -3773,6 +4709,20 @@
         _paintSingleExpensesChunk();
       }
     });
+    $("#expenses-vehicles-tbody")?.addEventListener("uni:filterchange", () => {
+      vehicleExpensesRenderLimit = VEH_EXP_CHUNK;
+      _paintVehicleExpensesChunk();
+    });
+    $("#expenses-vehicles-tbody")?.addEventListener("uni:sortchange", (e) => {
+      const d = e.detail || {};
+      vehicleExpensesSort = { dataColIndex: Number(d.dataColIndex ?? -1), dir: String(d.dir || "") };
+      vehicleExpensesRenderLimit = VEH_EXP_CHUNK;
+      if (window.AlfredListKit?.withLoading) {
+        window.AlfredListKit.withLoading("#expenses-vehicles-tbody", () => _paintVehicleExpensesChunk(), { label: "⏳ Sortowanie…", minMs: 140 });
+      } else {
+        _paintVehicleExpensesChunk();
+      }
+    });
     $("#prod-clf-dict-tbody")?.addEventListener("uni:sortchange", (e) => {
       const d = e.detail || {};
       const colKeys = ["name", "merchant", "seen", "updated", "category"];
@@ -4300,6 +5250,8 @@
     getPurchaseCategories: () => purchaseCategoriesCatalog,
     loadPantryPanel,
     loadExpensesTab,
+    loadVehiclesPanel,
+    setAddExpenseMode,
     loadEReceiptsPanel,
   };
 })();

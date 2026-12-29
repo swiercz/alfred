@@ -396,17 +396,17 @@
       });
 
       // 4. Ledger Payers (forms & filters)
-      ["#exp-add-payer", "#exp-receipt-payer", "#exp-edit-payer", "#rec-add-payer", "#rec-edit-payer", "#er-imp-payer"].forEach((id) => {
+      ["#exp-add-payer", "#exp-receipt-payer", "#exp-edit-payer", "#rec-add-payer", "#rec-edit-payer", "#rec-log-payer", "#er-imp-payer"].forEach((id) => {
         const el = q(id);
         if (el) _rebuildSelect(el, adultOpts("👤 "), { preserveCurrent: true, defaultVal: Auth.getCurrentUserId() });
       });
-      ["#exp-filter-payer", "#rec-filter-payer"].forEach((id) => {
+      ["#exp-filter-payer", "#rec-filter-payer", "#veh-filter-payer"].forEach((id) => {
         const el = q(id);
         if (el) _rebuildSelect(el, _hh.adults.map((m) => ({ value: m.id, text: `Płatnik: ${m.display_name}` })), { keepValues: ["", "all"], preserveCurrent: true });
       });
 
       // 5. Ledger Beneficiaries
-      ["#exp-add-ben", "#exp-edit-ben", "#rec-add-ben", "#rec-edit-ben"].forEach((id) => {
+      ["#exp-add-ben", "#exp-edit-ben", "#rec-add-ben", "#rec-edit-ben", "#rec-log-ben", "#veh-edit-owner"].forEach((id) => {
         const el = q(id);
         if (el) _rebuildSelect(el, benOpts(""), { preserveCurrent: true, defaultVal: "wspolne" });
       });
@@ -452,8 +452,9 @@
       // 7. Scope selects (HOUSEHOLD + PRIVATE:<adult>)
       const ledgerScopes = [
         "#shop-add-scope", "#shop-filter-scope",
-        "#exp-ov-scope", "#exp-single-filter-scope", "#exp-add-scope",
+        "#exp-ov-scope", "#exp-filter-scope", "#exp-single-filter-scope", "#exp-add-scope",
         "#exp-receipt-scope", "#exp-edit-scope", "#rec-add-scope", "#rec-edit-scope",
+        "#veh-filter-scope", "#veh-edit-scope",
       ];
       ledgerScopes.forEach((id) => _rebuildScopeSelect(q(id), { format: "sejf", ledgerVaultClass: true }));
       ["#browse-scope", "#l3-add-scope", "#inbox-filter-scope", "#pro-alert-scope", "#pro-test-scope", "#wa-imp-scope", "#fb-imp-scope", "#cal-src-scope"].forEach((id) =>

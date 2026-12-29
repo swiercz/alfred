@@ -187,10 +187,10 @@ BACKUP_COMPONENTS: tuple[BackupComponentSpec, ...] = (
     ),
     BackupComponentSpec(
         id="shopping_expenses",
-        label="Lista zakupów i wydatki (jednorazowe i powtarzalne)",
-        description="Pozycje listy zakupów, wydatki, stałe rachunki i kotwice edytowanych wiadomości Signal.",
+        label="Lista zakupów, wydatki, opłaty i pojazdy",
+        description="Pozycje listy zakupów, garaż pojazdów, zakupy/paragony/faktury, opłaty i kotwice edytowanych wiadomości Signal.",
         group="knowledge",
-        pg_tables=("shopping_items", "recurring_expenses", "expenses", "product_category_examples", "signal_editable_messages"),
+        pg_tables=("shopping_items", "vehicles", "recurring_expenses", "expenses", "product_category_examples", "signal_editable_messages"),
         default_selected=True,
     ),
     BackupComponentSpec(

@@ -1025,10 +1025,10 @@ class TestExpensesOverviewFlexiblePeriodAndDecoupling(unittest.TestCase):
             include_vaults=True,
         )
         sql, params = captured[-1]
-        self.assertIn("LOWER(paid_by) = ANY(%s)", sql)
-        self.assertIn("LOWER(beneficiary) = ANY(%s)", sql)
-        self.assertIn("LOWER(category) = ANY(%s)", sql)
-        self.assertIn("LOWER(source) = ANY(%s)", sql)
+        self.assertIn("LOWER(e.paid_by) = ANY(%s)", sql)
+        self.assertIn("LOWER(e.beneficiary) = ANY(%s)", sql)
+        self.assertIn("LOWER(e.category) = ANY(%s)", sql)
+        self.assertIn("LOWER(e.source) = ANY(%s)", sql)
         self.assertIn(["przemek", "marta"], params)
         self.assertIn(["dom", "romek"], params)
         self.assertIn(["spożywcze", "zdrowie"], params)
@@ -1040,6 +1040,108 @@ class TestExpensesOverviewFlexiblePeriodAndDecoupling(unittest.TestCase):
         sql_all, _ = captured[-1]
         self.assertNotIn("paid_by", sql_all.split("FROM expenses")[1])
         self.assertNotIn("beneficiary", sql_all.split("FROM expenses")[1])
+
+    def test_stacked_trend_one_time_bills_vehicles_and_scan_auto_categorization(self) -> None:
+        from orchestrator.household_ledger import (
+            classify_scanned_document,
+            normalize_document_type,
+            normalize_expense_section,
+        )
+
+        # 1. One-time bill cadence ('once') never distorts monthly commitment and stays at same date
+        self.assertEqual(advance_due_date(dt.date(2026, 12, 29), "once"), dt.date(2026, 12, 29))
+        self.assertIsNone(monthly_equivalent(450.0, "once"))
+
+        # 2. Section & document type normalization
+        self.assertEqual(normalize_expense_section("zakupy"), "purchases")
+        self.assertEqual(normalize_expense_section("opłaty"), "bills")
+        self.assertEqual(normalize_expense_section("samochód"), "vehicles")
+        self.assertEqual(normalize_document_type("faktura"), "invoice")
+        self.assertEqual(normalize_document_type("potwierdzenie przelewu"), "payment_confirmation")
+
+        vehicles = [
+            {"vehicle_id": 7, "name": "Volvo XC60", "make": "Volvo", "model": "XC60", "license_plate": "WA 12345"},
+            {"vehicle_id": 8, "name": "Yamaha MT-07", "make": "Yamaha", "model": "MT-07", "license_plate": "WA 999M"},
+        ]
+
+        # 3. Fuel receipt scan -> vehicles + fuel + liters extracted
+        fuel_clf = classify_scanned_document(
+            {
+                "merchant": "PKN ORLEN Stacja 421",
+                "total": 280.50,
+                "items": [{"raw_name": "VERVA ON 43,25 L", "quantity": 43.25, "unit": "l", "amount": 280.50}],
+            },
+            vehicles=vehicles,
+        )
+        self.assertEqual(fuel_clf["expense_section"], "vehicles")
+        self.assertEqual(fuel_clf["vehicle_expense_type"], "fuel")
+        self.assertAlmostEqual(float(fuel_clf["fuel_liters"]), 43.25, places=2)
+        self.assertEqual(fuel_clf["category"], "transport i auto")
+
+        # 4. Mechanic invoice with license plate -> matches exact vehicle + service + invoice
+        srv_clf = classify_scanned_document(
+            {
+                "merchant": "ASO Volvo Serwis",
+                "total": 1450.00,
+                "document_number": "FV/2026/12/441",
+                "license_plate": "WA12345",
+                "odometer_km": 85200,
+                "items": [{"raw_name": "Wymiana oleju i filtrów", "amount": 1450.00}],
+            },
+            filename="faktura_serwis.pdf",
+            vehicles=vehicles,
+        )
+        self.assertEqual(srv_clf["expense_section"], "vehicles")
+        self.assertEqual(srv_clf["vehicle_id"], 7)
+        self.assertEqual(srv_clf["vehicle_name"], "Volvo XC60")
+        self.assertEqual(srv_clf["vehicle_expense_type"], "service")
+        self.assertEqual(srv_clf["document_type"], "invoice")
+        self.assertEqual(srv_clf["odometer_km"], 85200)
+
+        # 5. Electricity utility bill PDF -> bills + recurring hint
+        bill_clf = classify_scanned_document(
+            {"merchant": "PGE Obrót S.A. Energia elektryczna", "total": 312.40, "document_number": "FV/PGE/12/2026"},
+            filename="rachunek_prad.pdf",
+            vehicles=vehicles,
+        )
+        self.assertEqual(bill_clf["expense_section"], "bills")
+        self.assertTrue(bill_clf["is_recurring_hint"])
+        self.assertEqual(bill_clf["suggested_cadence"], "monthly")
+
+        # 6. Bank transfer confirmation for a purchase -> purchases + payment_confirmation
+        pay_clf = classify_scanned_document(
+            {"merchant": "Decathlon Sp. z o.o.", "total": 249.00},
+            filename="mBank_potwierdzenie_przelewu.pdf",
+            vehicles=vehicles,
+        )
+        self.assertEqual(pay_clf["expense_section"], "purchases")
+        self.assertEqual(pay_clf["document_type"], "payment_confirmation")
+        self.assertEqual(pay_clf["source"], "payment_confirmation")
+
+        # 7. AdminExtensions.parse_uploaded_receipt accepts PDF and returns classification
+        with tempfile.TemporaryDirectory() as td:
+            ctx = MagicMock()
+            ctx.debug_mode = True
+            ctx.asset_store = LocalAssetStore(Path(td) / "assets")
+            ctx.privacy_store = None
+            ctx.pg = None
+            ctx.llm = None
+            ctx.gemini = None
+            ext = AdminExtensions(ctx)
+            pdf_b64 = base64.b64encode(b"%PDF-1.4\n%fake\n").decode("ascii")
+            res = ext.parse_uploaded_receipt(
+                {
+                    "image_b64": pdf_b64,
+                    "filename": "faktura_orlen_paliwo.pdf",
+                    "mime": "application/pdf",
+                    "run_ocr": False,
+                    "auto_categorize": True,
+                }
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["asset"]["local_uri"].endswith(".pdf"))
+            self.assertEqual(res["classification"]["expense_section"], "vehicles")
+            self.assertEqual(res["classification"]["vehicle_expense_type"], "fuel")
 
 
 if __name__ == "__main__":

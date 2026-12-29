@@ -57,7 +57,64 @@ EXPENSE_CATEGORIES: tuple[str, ...] = (
     "inne",
 )
 
-RECURRING_CADENCES: tuple[str, ...] = ("daily", "weekly", "monthly", "quarterly", "yearly")
+RECURRING_CADENCES: tuple[str, ...] = ("once", "daily", "weekly", "monthly", "quarterly", "yearly")
+EXPENSE_SECTIONS: tuple[str, ...] = ("purchases", "bills", "vehicles")
+EXPENSE_SECTION_LABELS: dict[str, str] = {
+    "purchases": "Zakupy i wydatki",
+    "bills": "Opłaty",
+    "vehicles": "Pojazdy",
+}
+DOCUMENT_TYPES: tuple[str, ...] = (
+    "receipt",
+    "ereceipt",
+    "invoice",
+    "payment_confirmation",
+    "bill",
+    "policy",
+    "manual",
+    "other",
+)
+DOCUMENT_TYPE_LABELS: dict[str, str] = {
+    "receipt": "Paragon",
+    "ereceipt": "E-paragon",
+    "invoice": "Faktura",
+    "payment_confirmation": "Potwierdzenie płatności",
+    "bill": "Rachunek / opłata",
+    "policy": "Polisa",
+    "manual": "Wpis ręczny",
+    "other": "Dokument",
+}
+VEHICLE_TYPES: tuple[str, ...] = ("car", "motorcycle", "other")
+VEHICLE_TYPE_LABELS: dict[str, str] = {
+    "car": "Samochód",
+    "motorcycle": "Motocykl",
+    "other": "Inny pojazd",
+}
+VEHICLE_FUEL_TYPES: tuple[str, ...] = ("PB95", "PB98", "ON", "LPG", "HYBRID", "EV", "other")
+VEHICLE_EXPENSE_TYPES: tuple[str, ...] = (
+    "fuel",
+    "service",
+    "insurance",
+    "inspection",
+    "tires",
+    "parts",
+    "wash",
+    "tolls",
+    "tax_fees",
+    "other",
+)
+VEHICLE_EXPENSE_TYPE_LABELS: dict[str, str] = {
+    "fuel": "Paliwo / ładowanie",
+    "service": "Serwis i naprawy",
+    "insurance": "Ubezpieczenie (OC/AC)",
+    "inspection": "Przegląd techniczny",
+    "tires": "Opony i wulkanizacja",
+    "parts": "Części i akcesoria",
+    "wash": "Myjnia i kosmetyka",
+    "tolls": "Autostrady i parking",
+    "tax_fees": "Podatki i rejestracja",
+    "other": "Inne (pojazd)",
+}
 VALID_SCOPES: tuple[str, ...] = ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta")
 VALID_SHOPPING_STATUSES: tuple[str, ...] = ("open", "bought", "dismissed")
 RESIDENT_PAYERS: tuple[str, ...] = ("przemek", "marta")
@@ -294,9 +351,11 @@ def advance_due_date(
     interval_count: int = 1,
     day_of_month: int | None = None,
 ) -> dt.date:
-    """Compute the next due date for a recurring expense (handles 29-31 day months cleanly)."""
+    """Compute the next due date for a recurring expense (handles 29-31 day months & 'once' bills cleanly)."""
     n = max(1, int(interval_count or 1))
     cad = (cadence or "monthly").strip().lower()
+    if cad == "once":
+        return current
     if cad == "daily":
         return current + dt.timedelta(days=n)
     if cad == "weekly":
@@ -311,11 +370,13 @@ def advance_due_date(
 
 
 def monthly_equivalent(amount: float | None, cadence: str, interval_count: int = 1) -> float | None:
-    """Normalize a recurring expense amount to its approximate monthly equivalent (None when variable)."""
+    """Normalize a recurring expense amount to its approximate monthly equivalent (None when variable or one-time)."""
     if amount is None:
         return None
     n = max(1, int(interval_count or 1))
     cad = (cadence or "monthly").strip().lower()
+    if cad == "once":
+        return None
     if cad == "daily":
         return (amount * 30.4375) / n
     if cad == "weekly":
@@ -325,6 +386,369 @@ def monthly_equivalent(amount: float | None, cadence: str, interval_count: int =
     if cad == "yearly":
         return amount / (12.0 * n)
     return amount / n
+
+
+def normalize_expense_section(
+    raw: Any = "",
+    *,
+    source: str = "",
+    recurring_id: int | None = None,
+    vehicle_id: int | None = None,
+    vehicle_expense_type: str = "",
+) -> str:
+    s = _fold(str(raw or "")).strip()
+    if s in EXPENSE_SECTIONS:
+        return s
+    if s in ("zakupy", "zakup", "single", "paragon", "paragony", "shopping", "purchase"):
+        return "purchases"
+    if s in ("oplaty", "oplata", "rachunki", "rachunek", "recurring", "bill", "subscription", "subskrypcje"):
+        return "bills"
+    if s in ("pojazdy", "pojazd", "auto", "samochod", "motocykl", "moto", "vehicle", "car", "motorcycle"):
+        return "vehicles"
+    if vehicle_id is not None or (vehicle_expense_type or "").strip():
+        return "vehicles"
+    src_l = (source or "").strip().lower()
+    if recurring_id is not None or src_l in ("recurring", "bill", "bill_onetime"):
+        return "bills"
+    if src_l == "vehicle":
+        return "vehicles"
+    return "purchases"
+
+
+def normalize_document_type(
+    raw: Any = "",
+    *,
+    source: str = "",
+    receipt_asset_uri: str | None = None,
+) -> str:
+    s = _fold(str(raw or "")).strip().replace("-", "_").replace(" ", "_")
+    if s in DOCUMENT_TYPES:
+        return s
+    alias_map = {
+        "paragon": "receipt",
+        "e_paragon": "ereceipt",
+        "eparagon": "ereceipt",
+        "faktura": "invoice",
+        "faktura_vat": "invoice",
+        "fv": "invoice",
+        "potwierdzenie": "payment_confirmation",
+        "potwierdzenie_platnosci": "payment_confirmation",
+        "potwierdzenie_przelewu": "payment_confirmation",
+        "przelew": "payment_confirmation",
+        "transfer": "payment_confirmation",
+        "rachunek": "bill",
+        "oplata": "bill",
+        "polisa": "policy",
+        "insurance": "policy",
+        "ubezpieczenie": "policy",
+        "vehicle_service": "invoice",
+        "reczny": "manual",
+    }
+    if s in alias_map:
+        return alias_map[s]
+    src_l = (source or "").strip().lower()
+    if src_l.startswith("eparagon_"):
+        return "ereceipt"
+    if src_l == "receipt":
+        return "receipt"
+    if src_l == "invoice":
+        return "invoice"
+    if src_l == "payment_confirmation":
+        return "payment_confirmation"
+    if src_l in ("recurring", "bill", "bill_onetime"):
+        return "bill"
+    if receipt_asset_uri:
+        return "receipt"
+    return "manual"
+
+
+def normalize_vehicle_expense_type(raw: Any = "") -> str:
+    s = _fold(str(raw or "")).strip().replace("-", "_").replace(" ", "_")
+    if not s:
+        return ""
+    if s in VEHICLE_EXPENSE_TYPES:
+        return s
+    alias = {
+        "paliwo": "fuel",
+        "tankowanie": "fuel",
+        "ladowanie": "fuel",
+        "serwis": "service",
+        "naprawa": "service",
+        "mechanik": "service",
+        "warsztat": "service",
+        "ubezpieczenie": "insurance",
+        "oc": "insurance",
+        "ac": "insurance",
+        "oc_ac": "insurance",
+        "polisa": "insurance",
+        "przeglad": "inspection",
+        "badanie_techniczne": "inspection",
+        "skp": "inspection",
+        "opony": "tires",
+        "wulkanizacja": "tires",
+        "czesci": "parts",
+        "akcesoria": "parts",
+        "myjnia": "wash",
+        "detailing": "wash",
+        "autostrada": "tolls",
+        "autostrady": "tolls",
+        "parking": "tolls",
+        "winieta": "tolls",
+        "podatek": "tax_fees",
+        "rejestracja": "tax_fees",
+        "inne": "other",
+    }
+    return alias.get(s, "other")
+
+
+def _clean_plate(val: str) -> str:
+    return re.sub(r"[^A-Z0-9]+", "", str(val or "").upper())
+
+
+def classify_scanned_document(
+    parsed: Mapping[str, Any] | None,
+    *,
+    filename: str = "",
+    vehicles: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Automatically classify a scanned receipt/invoice/payment confirmation/policy into section, doc type & vehicle.
+
+    Combines structured hints from Gemini Vision OCR (when present) with deterministic Polish heuristics
+    so local Gemma-4-12B scans are auto-categorized just as reliably.
+    """
+    p = dict(parsed or {})
+    merchant = str(p.get("merchant") or p.get("store") or "").strip()
+    items = p.get("items") if isinstance(p.get("items"), list) else []
+    items_txt = " ".join(str(it.get("name") or it.get("raw_name") or "") for it in items[:20] if isinstance(it, dict))
+    doc_num = str(p.get("document_number") or p.get("invoice_number") or "").strip()[:80]
+    due_date = str(p.get("due_date") or "").strip()[:10] or None
+    valid_until = str(p.get("valid_until") or "").strip()[:10] or None
+    plate_raw = str(p.get("license_plate") or "").strip().upper()[:24]
+    ai_section = str(p.get("expense_section") or "").strip().lower()
+    ai_doc_type = str(p.get("document_type") or "").strip().lower()
+    ai_veh_type = normalize_vehicle_expense_type(p.get("vehicle_expense_type") or "")
+    ai_cat = str(p.get("category") or "").strip().lower()
+    ai_rec_hint = bool(p.get("is_recurring_hint", False))
+    ai_cadence = str(p.get("suggested_cadence") or "").strip().lower()
+    if ai_cadence not in RECURRING_CADENCES:
+        ai_cadence = ""
+
+    hay = _fold(f"{merchant} {items_txt} {doc_num} {filename} {p.get('title') or ''} {p.get('vehicle_hint') or ''}")
+
+    # 1. Detect fuel liters & odometer from OCR or line items
+    fuel_liters: float | None = None
+    if p.get("fuel_liters") not in (None, ""):
+        try:
+            fl = float(p["fuel_liters"])
+            if 0.1 <= fl <= 500.0:
+                fuel_liters = round(fl, 3)
+        except (TypeError, ValueError):
+            pass
+    odometer_km: int | None = None
+    if p.get("odometer_km") not in (None, ""):
+        try:
+            okm = int(float(p["odometer_km"]))
+            if 0 < okm <= 2_500_000:
+                odometer_km = okm
+        except (TypeError, ValueError):
+            pass
+
+    # 2. Match against known household vehicles (by license plate or make+model/name)
+    matched_vehicle_id: int | None = None
+    matched_vehicle_name: str | None = None
+    plate_clean = _clean_plate(plate_raw)
+    hay_upper_alnum = _clean_plate(f"{merchant} {items_txt} {doc_num} {filename} {p.get('vehicle_hint') or ''} {plate_raw}")
+    veh_list = list(vehicles or [])
+    for v in veh_list:
+        vp = _clean_plate(str(v.get("license_plate") or ""))
+        if vp and len(vp) >= 4 and (vp == plate_clean or vp in hay_upper_alnum):
+            matched_vehicle_id = int(v["vehicle_id"])
+            matched_vehicle_name = str(v.get("name") or "")
+            if not plate_raw:
+                plate_raw = str(v.get("license_plate") or "").upper()
+            break
+    if matched_vehicle_id is None:
+        for v in veh_list:
+            v_name = _fold(str(v.get("name") or ""))
+            v_mm = _fold(f"{v.get('make') or ''} {v.get('model') or ''}").strip()
+            v_model = _fold(str(v.get("model") or "")).strip()
+            if (len(v_name) >= 4 and v_name in hay) or (len(v_mm) >= 5 and v_mm in hay) or (len(v_model) >= 4 and re.search(rf"\b{re.escape(v_model)}\b", hay)):
+                matched_vehicle_id = int(v["vehicle_id"])
+                matched_vehicle_name = str(v.get("name") or "")
+                break
+
+    # 3. Heuristic detection for Vehicle expenses
+    fuel_kws = (
+        "orlen", "bp ", " bp", "shell", "circle k", "moya", "amic", "lotos", "mol ", "avia",
+        "stacja paliw", "stacja benzynowa", "tankowanie", "paliwo", "benzyna", "olej napedowy",
+        "verva", "v-power", "efect", "pb95", "pb98", "pb 95", "pb 98", "e10", "b7", "lpg",
+        "supercharger", "greenway", "ionity", "orlen charge",
+    )
+    ins_kws = (
+        "pzu", "warta", "ergo hestia", "allianz", "link4", "generali", "uniqa", "compensa",
+        "wiener", "trasti", "beesafe", "polisa", "ubezpieczenie", "autocasco", "oc/ac", "oc + ac",
+    )
+    veh_context_kws = (
+        "samochod", "motocykl", "pojazd", "auto ", "autocasco", "oc/ac", "nr rej", "vin",
+        "warsztat", "mechanik", "serwis samochod", "serwis motocykl", "aso ", "wulkanizac",
+        "opony", "oponeo", "inter cars", "iparts", "autodoc", "larsson", "4ride", "motul",
+        "stacja kontroli", "badanie techniczne", "przeglad techniczny", "myjnia", "car wash",
+        "klocki hamulc", "wymiana oleju", "filtr oleju", "rozrzad", "wycieraczk", "akumulator",
+        "autostrad", "autopay", "e-toll", "etoll", "winiet", "amberone", "stalexport",
+    )
+    bill_kws = (
+        "pge", "tauron", "enea", "energa", "e.on", "innogy", "pgnig", "veolia", "mpwik",
+        "wodociag", "cieplown", "spoldzielni", "wspolnota mieszkaniowa", "czynsz", "fundusz remontowy",
+        "wywoz smieci", "odpady komunalne", "podatek od nieruchomosci", "urzad skarbowy",
+        "urzad miasta", "oplata skarbowa", "zus", "przedszkol", "zlobek", "czesne", "maple bear",
+        "orange", "play", "t-mobile", "polkomtel", "vectra", "upc", "netia", "inea", "toya",
+        "swiatlowod", "internet", "netflix", "spotify", "disney", "apple.com/bill", "icloud",
+        "google one", "amazon prime", "hbo", "canal+", "polsat box", "rata kredytu", "hipotek",
+        "energia elektryczna", "paliwo gazowe", "abonament",
+    )
+
+    veh_exp_type = ai_veh_type
+    reason_parts: list[str] = []
+
+    if not veh_exp_type:
+        if any(k in hay for k in fuel_kws):
+            veh_exp_type = "fuel"
+        elif any(k in hay for k in ("stacja kontroli", "skp", "badanie techniczne", "przeglad techniczny")):
+            veh_exp_type = "inspection"
+        elif any(k in hay for k in ins_kws) and (matched_vehicle_id is not None or any(k in hay for k in ("oc", "ac", "autocasco", "pojazd", "samochod", "motocykl", "nr rej", "vin"))):
+            veh_exp_type = "insurance"
+        elif any(k in hay for k in ("wulkanizac", "opony", "oponeo", "wymiana opon")):
+            veh_exp_type = "tires"
+        elif any(k in hay for k in ("myjnia", "car wash", "detailing")):
+            veh_exp_type = "wash"
+        elif any(k in hay for k in ("autostrad", "autopay", "e-toll", "etoll", "winiet", "amberone", "stalexport", "strefa platnego parkowania")):
+            veh_exp_type = "tolls"
+        elif any(k in hay for k in ("inter cars", "iparts", "autodoc", "larsson", "4ride", "motul", "klocki hamulc", "filtr oleju", "wycieraczk", "akumulator")):
+            veh_exp_type = "parts"
+        elif any(k in hay for k in ("warsztat", "mechanik", "serwis samochod", "serwis motocykl", "aso ", "wymiana oleju", "rozrzad", "przeglad okresowy")):
+            veh_exp_type = "service"
+
+    # Extract fuel liters from fuel receipt items if not provided by AI directly
+    if veh_exp_type == "fuel" and fuel_liters is None:
+        fuel_item_kws = ("pb", "on ", " on", "diesel", "verva", "v-power", "efecta", "lpg", "benzyna", "olej nap", "paliw", "e10", "b7", "miles", "ultimate")
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            nm = _fold(str(it.get("name") or it.get("raw_name") or ""))
+            u = _fold(str(it.get("unit") or ""))
+            q = it.get("quantity")
+            if q is not None and (u in ("l", "litr", "litry") or any(fk in nm for fk in fuel_item_kws)):
+                try:
+                    qv = float(q)
+                    if 0.5 <= qv <= 250.0:
+                        fuel_liters = round((fuel_liters or 0.0) + qv, 3)
+                except (TypeError, ValueError):
+                    pass
+
+    # 4. Decide target expense_section
+    is_bill_match = any(k in hay for k in bill_kws)
+    is_veh_match = bool(veh_exp_type) or matched_vehicle_id is not None or any(k in hay for k in veh_context_kws)
+
+    if ai_section in EXPENSE_SECTIONS:
+        section = ai_section
+        confidence = 0.92
+        reason_parts.append("klasyfikacja AI")
+    elif is_veh_match:
+        section = "vehicles"
+        confidence = 0.90 if (veh_exp_type or matched_vehicle_id) else 0.78
+        reason_parts.append(f"wykryto koszt pojazdu ({VEHICLE_EXPENSE_TYPE_LABELS.get(veh_exp_type or 'other', 'pojazd')})")
+    elif is_bill_match or ai_doc_type == "bill" or ai_rec_hint:
+        section = "bills"
+        confidence = 0.88
+        reason_parts.append("wykryto opłatę / rachunek / subskrypcję")
+    else:
+        section = "purchases"
+        confidence = 0.85
+        reason_parts.append("zakupy / paragon / wydatek")
+
+    # Override AI section if strong deterministic signal disagrees (e.g. fuel receipt marked as purchases)
+    if section == "purchases" and veh_exp_type in ("fuel", "inspection", "insurance", "service", "tires"):
+        section = "vehicles"
+        reason_parts.append(f"rozpoznano {VEHICLE_EXPENSE_TYPE_LABELS.get(veh_exp_type, veh_exp_type)}")
+    if section == "vehicles" and not veh_exp_type:
+        veh_exp_type = "other"
+
+    # Auto-pick single active vehicle only as suggestion when section == vehicles and no plate matched
+    if section == "vehicles" and matched_vehicle_id is None and len(veh_list) == 1:
+        matched_vehicle_id = int(veh_list[0]["vehicle_id"])
+        matched_vehicle_name = str(veh_list[0].get("name") or "")
+
+    # 5. Decide document_type
+    if ai_doc_type in ("receipt", "ereceipt", "invoice", "payment_confirmation", "bill", "policy", "vehicle_service"):
+        doc_type = normalize_document_type(ai_doc_type)
+    elif veh_exp_type == "insurance" or any(k in hay for k in ("polisa", "ubezpieczenie oc", "autocasco")):
+        doc_type = "policy"
+    elif any(k in hay for k in ("potwierdzenie przelewu", "potwierdzenie platnosci", "potwierdzenie transakcji", "potwierdzenie wykonania", "zrealizowano przelew", "mbank", "ing bank", "pko bp", "santander", "bank millennium", "alior bank", "revolut")):
+        doc_type = "payment_confirmation"
+    elif doc_num or any(k in hay for k in ("faktura", "fv/", "fv ", "fvat", "proforma", "nip nabywcy", "nabywca", "sprzedawca")) or _fold(filename).endswith(".pdf"):
+        doc_type = "invoice" if not (section == "bills" and "rachunek" in hay) else "bill"
+    elif section == "bills":
+        doc_type = "bill"
+    else:
+        doc_type = "receipt"
+
+    # 6. Map document_type + section to canonical source
+    if doc_type == "invoice":
+        source = "invoice"
+    elif doc_type == "payment_confirmation":
+        source = "payment_confirmation"
+    elif section == "bills" and doc_type == "bill":
+        source = "bill"
+    elif section == "vehicles" and doc_type == "policy":
+        source = "invoice"
+    else:
+        source = "receipt"
+
+    # 7. Category & recurring hint
+    if section == "vehicles":
+        eff_cat = "transport i auto"
+    elif ai_cat in EXPENSE_CATEGORIES:
+        eff_cat = ai_cat
+    else:
+        eff_cat = guess_expense_category(f"{merchant} {items_txt}", merchant, "")
+
+    is_recurring_hint = ai_rec_hint or (section == "bills" and any(k in hay for k in (
+        "czynsz", "prad", "energia", "gaz", "pgnig", "pge", "tauron", "enea", "energa", "internet",
+        "swiatlowod", "orange", "play", "t-mobile", "vectra", "netia", "netflix", "spotify",
+        "przedszkol", "czesne", "abonament", "fundusz remontowy", "kredyt",
+    ))) or (veh_exp_type in ("insurance", "inspection"))
+    if not ai_cadence and is_recurring_hint:
+        ai_cadence = "yearly" if veh_exp_type in ("insurance", "inspection") else "monthly"
+
+    if matched_vehicle_name:
+        reason_parts.append(f"pojazd: {matched_vehicle_name}")
+    if fuel_liters:
+        reason_parts.append(f"{fuel_liters:.2f} L")
+    if doc_num:
+        reason_parts.append(f"nr {doc_num}")
+
+    return {
+        "expense_section": section,
+        "section_label": EXPENSE_SECTION_LABELS.get(section, section),
+        "document_type": doc_type,
+        "document_type_label": DOCUMENT_TYPE_LABELS.get(doc_type, doc_type),
+        "source": source,
+        "category": eff_cat,
+        "vehicle_id": matched_vehicle_id,
+        "vehicle_name": matched_vehicle_name,
+        "vehicle_expense_type": veh_exp_type or None,
+        "vehicle_expense_type_label": VEHICLE_EXPENSE_TYPE_LABELS.get(veh_exp_type, "") if veh_exp_type else None,
+        "fuel_liters": fuel_liters,
+        "odometer_km": odometer_km,
+        "license_plate": plate_raw or None,
+        "valid_until": valid_until,
+        "document_number": doc_num,
+        "due_date": due_date,
+        "is_recurring_hint": bool(is_recurring_hint),
+        "suggested_cadence": ai_cadence or None,
+        "confidence": round(confidence, 2),
+        "reason": " • ".join(reason_parts),
+    }
 
 
 def format_pln(amount: float | Decimal | None, currency: str = "PLN") -> str:
@@ -969,12 +1393,379 @@ class ShoppingListManager:
 
 
 # ---------------------------------------------------------------------------
-# 2. ExpenseManager (Single + Recurring + Receipt OCR Link + Analytics)
+# 1b. VehicleManager (Household Cars & Motorcycles Garage + Cost Analytics)
 # ---------------------------------------------------------------------------
 
 
+class VehicleManager:
+    """Manages household vehicles (cars, motorcycles) and computes fuel/service/insurance analytics."""
+
+    def __init__(self, pg: Any, *, on_changed: Callable[[], None] | None = None) -> None:
+        self.pg = pg
+        self.on_changed = on_changed
+
+    def _notify_changed(self) -> None:
+        if self.on_changed is not None:
+            try:
+                self.on_changed()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _vehicle_row(r: tuple[Any, ...], *, stats: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        today = dt.date.today()
+        ins_d = r[10]
+        insp_d = r[11]
+        ins_days = (ins_d - today).days if isinstance(ins_d, dt.date) else None
+        insp_days = (insp_d - today).days if isinstance(insp_d, dt.date) else None
+        vtype = str(r[2] or "car")
+        owner = str(r[12] or "wspolne")
+        st = dict(stats or {})
+        return {
+            "vehicle_id": int(r[0]),
+            "name": str(r[1]),
+            "vehicle_type": vtype,
+            "vehicle_type_label": VEHICLE_TYPE_LABELS.get(vtype, vtype),
+            "make": str(r[3] or ""),
+            "model": str(r[4] or ""),
+            "year": int(r[5]) if r[5] is not None else None,
+            "license_plate": str(r[6] or ""),
+            "vin": str(r[7] or ""),
+            "fuel_type": str(r[8] or "PB95"),
+            "current_odometer_km": int(r[9]) if r[9] is not None else None,
+            "insurance_valid_until": ins_d.isoformat() if isinstance(ins_d, dt.date) else None,
+            "insurance_days_left": ins_days,
+            "inspection_valid_until": insp_d.isoformat() if isinstance(insp_d, dt.date) else None,
+            "inspection_days_left": insp_days,
+            "owner_id": owner,
+            "owner_label": beneficiary_label(owner),
+            "scope": str(r[13] or "HOUSEHOLD"),
+            "active": bool(r[14]),
+            "notes": str(r[15] or ""),
+            "created_at": r[16].isoformat() if r[16] else None,
+            "updated_at": r[17].isoformat() if r[17] else None,
+            "expenses_count": int(st.get("expenses_count") or 0),
+            "total_spent_pln": round(float(st.get("total_spent_pln") or 0.0), 2),
+            "fuel_spent_pln": round(float(st.get("fuel_spent_pln") or 0.0), 2),
+            "service_spent_pln": round(float(st.get("service_spent_pln") or 0.0), 2),
+            "insurance_spent_pln": round(float(st.get("insurance_spent_pln") or 0.0), 2),
+            "other_spent_pln": round(float(st.get("other_spent_pln") or 0.0), 2),
+            "total_fuel_liters": round(float(st.get("total_fuel_liters") or 0.0), 2),
+            "avg_price_per_liter": round(float(st["avg_price_per_liter"]), 2) if st.get("avg_price_per_liter") is not None else None,
+            "avg_consumption_l_100km": round(float(st["avg_consumption_l_100km"]), 2) if st.get("avg_consumption_l_100km") is not None else None,
+            "last_expense_date": st.get("last_expense_date"),
+            "recurring_count": int(st.get("recurring_count") or 0),
+        }
+
+    def add_vehicle(
+        self,
+        *,
+        name: str,
+        vehicle_type: str = "car",
+        make: str = "",
+        model: str = "",
+        year: Any = None,
+        license_plate: str = "",
+        vin: str = "",
+        fuel_type: str = "PB95",
+        current_odometer_km: Any = None,
+        insurance_valid_until: Any = None,
+        inspection_valid_until: Any = None,
+        owner_id: str = "wspolne",
+        scope: str | None = None,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        clean_name = re.sub(r"\s+", " ", str(name or "").strip())[:100]
+        clean_make = str(make or "").strip()[:60]
+        clean_model = str(model or "").strip()[:60]
+        if not clean_name:
+            clean_name = f"{clean_make} {clean_model}".strip()
+        if not clean_name:
+            raise ValueError("Podaj nazwę lub markę i model pojazdu")
+        vt = (vehicle_type or "car").strip().lower()
+        if vt not in VEHICLE_TYPES:
+            vt = "motorcycle" if vt in ("moto", "motocykl", "motor", "scooter", "skuter") else "car"
+        yr_int: int | None = None
+        if year not in (None, ""):
+            try:
+                y = int(str(year).strip())
+                if 1950 <= y <= 2040:
+                    yr_int = y
+            except ValueError:
+                pass
+        plate = re.sub(r"\s+", " ", str(license_plate or "").strip().upper())[:24]
+        vin_s = re.sub(r"\s+", "", str(vin or "").strip().upper())[:32]
+        ft = (str(fuel_type or "PB95").strip().upper() or "PB95")[:16]
+        odo_int: int | None = None
+        if current_odometer_km not in (None, ""):
+            try:
+                ov = int(float(str(current_odometer_km).replace(" ", "").replace(",", ".")))
+                if ov >= 0:
+                    odo_int = ov
+            except ValueError:
+                pass
+        ins_d = parse_date_safe(insurance_valid_until) if insurance_valid_until else None
+        insp_d = parse_date_safe(inspection_valid_until) if inspection_valid_until else None
+        eff_scope = normalize_scope(scope)
+        eff_owner = normalize_beneficiary(owner_id or "wspolne", scope=eff_scope)
+        eff_notes = str(notes or "").strip()[:500]
+
+        with self.pg._tx() as cur:
+            cur.execute(
+                """
+                INSERT INTO vehicles (
+                    name, vehicle_type, make, model, year, license_plate, vin, fuel_type,
+                    current_odometer_km, insurance_valid_until, inspection_valid_until,
+                    owner_id, scope, active, notes
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s)
+                RETURNING vehicle_id, name, vehicle_type, make, model, year, license_plate, vin, fuel_type,
+                          current_odometer_km, insurance_valid_until, inspection_valid_until,
+                          owner_id, scope, active, notes, created_at, updated_at
+                """,
+                (
+                    clean_name, vt, clean_make, clean_model, yr_int, plate, vin_s, ft,
+                    odo_int, ins_d, insp_d, eff_owner, eff_scope, eff_notes,
+                ),
+            )
+            out = self._vehicle_row(cur.fetchone())
+        self._notify_changed()
+        return out
+
+    def update_vehicle(
+        self,
+        vehicle_id: int,
+        *,
+        name: str | None = None,
+        vehicle_type: str | None = None,
+        make: str | None = None,
+        model: str | None = None,
+        year: Any = _UNSET,
+        license_plate: str | None = None,
+        vin: str | None = None,
+        fuel_type: str | None = None,
+        current_odometer_km: Any = _UNSET,
+        insurance_valid_until: Any = _UNSET,
+        inspection_valid_until: Any = _UNSET,
+        owner_id: str | None = None,
+        scope: str | None = None,
+        active: bool | None = None,
+        notes: str | None = None,
+        include_vaults: bool = True,
+    ) -> dict[str, Any]:
+        with self.pg._tx() as cur:
+            cur.execute(
+                """
+                SELECT vehicle_id, name, vehicle_type, make, model, year, license_plate, vin, fuel_type,
+                       current_odometer_km, insurance_valid_until, inspection_valid_until,
+                       owner_id, scope, active, notes, created_at, updated_at
+                FROM vehicles WHERE vehicle_id = %s
+                """,
+                (int(vehicle_id),),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise FileNotFoundError(f"Nie znaleziono pojazdu #{vehicle_id}")
+            cur_v = self._vehicle_row(row)
+            if not include_vaults and cur_v["scope"].startswith("PRIVATE:"):
+                raise PermissionError("Brak dostępu do pojazdu w sejfie (wymagany tryb DEBUG)")
+
+            n_name = re.sub(r"\s+", " ", name.strip())[:100] if (name is not None and name.strip()) else cur_v["name"]
+            n_vt = vehicle_type.strip().lower() if (vehicle_type and vehicle_type.strip().lower() in VEHICLE_TYPES) else cur_v["vehicle_type"]
+            n_make = make.strip()[:60] if make is not None else cur_v["make"]
+            n_model = model.strip()[:60] if model is not None else cur_v["model"]
+            if year is _UNSET:
+                n_year = cur_v["year"]
+            elif year in (None, ""):
+                n_year = None
+            else:
+                n_year = int(str(year).strip())
+            n_plate = re.sub(r"\s+", " ", license_plate.strip().upper())[:24] if license_plate is not None else cur_v["license_plate"]
+            n_vin = re.sub(r"\s+", "", vin.strip().upper())[:32] if vin is not None else cur_v["vin"]
+            n_ft = (fuel_type.strip().upper()[:16] if fuel_type else cur_v["fuel_type"])
+            if current_odometer_km is _UNSET:
+                n_odo = cur_v["current_odometer_km"]
+            elif current_odometer_km in (None, ""):
+                n_odo = None
+            else:
+                n_odo = max(0, int(float(str(current_odometer_km).replace(" ", "").replace(",", "."))))
+            if insurance_valid_until is _UNSET:
+                n_ins = parse_date_safe(cur_v["insurance_valid_until"]) if cur_v["insurance_valid_until"] else None
+            elif insurance_valid_until in (None, ""):
+                n_ins = None
+            else:
+                n_ins = parse_date_safe(insurance_valid_until)
+            if inspection_valid_until is _UNSET:
+                n_insp = parse_date_safe(cur_v["inspection_valid_until"]) if cur_v["inspection_valid_until"] else None
+            elif inspection_valid_until in (None, ""):
+                n_insp = None
+            else:
+                n_insp = parse_date_safe(inspection_valid_until)
+            n_scope = normalize_scope(scope) if scope else cur_v["scope"]
+            n_owner = normalize_beneficiary(owner_id, scope=n_scope) if owner_id is not None else cur_v["owner_id"]
+            n_act = bool(active) if active is not None else cur_v["active"]
+            n_notes = notes.strip()[:500] if notes is not None else cur_v["notes"]
+
+            cur.execute(
+                """
+                UPDATE vehicles
+                SET name = %s, vehicle_type = %s, make = %s, model = %s, year = %s,
+                    license_plate = %s, vin = %s, fuel_type = %s, current_odometer_km = %s,
+                    insurance_valid_until = %s, inspection_valid_until = %s,
+                    owner_id = %s, scope = %s, active = %s, notes = %s, updated_at = NOW()
+                WHERE vehicle_id = %s
+                RETURNING vehicle_id, name, vehicle_type, make, model, year, license_plate, vin, fuel_type,
+                          current_odometer_km, insurance_valid_until, inspection_valid_until,
+                          owner_id, scope, active, notes, created_at, updated_at
+                """,
+                (
+                    n_name, n_vt, n_make, n_model, n_year, n_plate, n_vin, n_ft, n_odo,
+                    n_ins, n_insp, n_owner, n_scope, n_act, n_notes, int(vehicle_id),
+                ),
+            )
+            out = self._vehicle_row(cur.fetchone())
+        self._notify_changed()
+        return out
+
+    def delete_vehicle(self, vehicle_id: int, *, include_vaults: bool = False) -> dict[str, Any]:
+        with self.pg._tx() as cur:
+            guard = "" if include_vaults else "AND scope = 'HOUSEHOLD'"
+            cur.execute(f"DELETE FROM vehicles WHERE vehicle_id = %s {guard} RETURNING vehicle_id", (int(vehicle_id),))
+            r = cur.fetchone()
+        if r:
+            self._notify_changed()
+        return {"deleted": 1 if r else 0, "vehicle_id": int(vehicle_id)}
+
+    def list_vehicles(
+        self,
+        *,
+        active_only: bool = False,
+        include_vaults: bool = False,
+        allowed_scopes: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        conds: list[str] = []
+        params: list[Any] = []
+        if allowed_scopes is not None:
+            conds.append("scope = ANY(%s)")
+            params.append(list(allowed_scopes))
+        elif not include_vaults:
+            conds.append("scope = 'HOUSEHOLD'")
+        if active_only:
+            conds.append("active = TRUE")
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        with self.pg._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT vehicle_id, name, vehicle_type, make, model, year, license_plate, vin, fuel_type,
+                       current_odometer_km, insurance_valid_until, inspection_valid_until,
+                       owner_id, scope, active, notes, created_at, updated_at
+                FROM vehicles
+                {where}
+                ORDER BY active DESC, vehicle_type ASC, name ASC, vehicle_id ASC
+                """,
+                tuple(params),
+            )
+            rows = cur.fetchall()
+            vids = [int(r[0]) for r in rows]
+            stats_map: dict[int, dict[str, Any]] = {}
+            if vids:
+                cur.execute(
+                    """
+                    SELECT
+                        vehicle_id,
+                        COUNT(*) AS cnt,
+                        COALESCE(SUM(amount), 0) AS tot,
+                        COALESCE(SUM(amount) FILTER (WHERE vehicle_expense_type = 'fuel'), 0) AS fuel_sum,
+                        COALESCE(SUM(amount) FILTER (WHERE vehicle_expense_type IN ('service', 'tires', 'parts', 'inspection')), 0) AS srv_sum,
+                        COALESCE(SUM(amount) FILTER (WHERE vehicle_expense_type = 'insurance'), 0) AS ins_sum,
+                        COALESCE(SUM(fuel_liters) FILTER (WHERE fuel_liters IS NOT NULL AND fuel_liters > 0), 0) AS liters_sum,
+                        MAX(expense_date) AS last_dt
+                    FROM expenses
+                    WHERE vehicle_id = ANY(%s)
+                    GROUP BY vehicle_id
+                    """,
+                    (vids,),
+                )
+                for sr in cur.fetchall():
+                    vid = int(sr[0])
+                    tot = float(sr[2] or 0)
+                    f_sum = float(sr[3] or 0)
+                    s_sum = float(sr[4] or 0)
+                    i_sum = float(sr[5] or 0)
+                    l_sum = float(sr[6] or 0)
+                    stats_map[vid] = {
+                        "expenses_count": int(sr[1] or 0),
+                        "total_spent_pln": tot,
+                        "fuel_spent_pln": f_sum,
+                        "service_spent_pln": s_sum,
+                        "insurance_spent_pln": i_sum,
+                        "other_spent_pln": max(0.0, round(tot - f_sum - s_sum - i_sum, 2)),
+                        "total_fuel_liters": l_sum,
+                        "avg_price_per_liter": (f_sum / l_sum) if (l_sum > 0 and f_sum > 0) else None,
+                        "last_expense_date": sr[7].isoformat() if sr[7] else None,
+                    }
+                # Fuel consumption L/100km from consecutive odometer fuel logs
+                cur.execute(
+                    """
+                    SELECT vehicle_id, odometer_km, fuel_liters
+                    FROM expenses
+                    WHERE vehicle_id = ANY(%s)
+                      AND vehicle_expense_type = 'fuel'
+                      AND odometer_km IS NOT NULL AND odometer_km > 0
+                      AND fuel_liters IS NOT NULL AND fuel_liters > 0
+                    ORDER BY vehicle_id ASC, odometer_km ASC, expense_date ASC
+                    """,
+                    (vids,),
+                )
+                by_v_fuel: dict[int, list[tuple[int, float]]] = {}
+                for fr in cur.fetchall():
+                    by_v_fuel.setdefault(int(fr[0]), []).append((int(fr[1]), float(fr[2])))
+                for vid, pts in by_v_fuel.items():
+                    if len(pts) >= 2:
+                        dist = pts[-1][0] - pts[0][0]
+                        liters_after_first = sum(p[1] for p in pts[1:])
+                        if dist >= 30 and liters_after_first > 0:
+                            l100 = (liters_after_first / dist) * 100.0
+                            if 1.0 <= l100 <= 40.0:
+                                stats_map.setdefault(vid, {})["avg_consumption_l_100km"] = l100
+                cur.execute(
+                    """
+                    SELECT vehicle_id, COUNT(*)
+                    FROM recurring_expenses
+                    WHERE vehicle_id = ANY(%s) AND active = TRUE
+                    GROUP BY vehicle_id
+                    """,
+                    (vids,),
+                )
+                for rr in cur.fetchall():
+                    stats_map.setdefault(int(rr[0]), {})["recurring_count"] = int(rr[1] or 0)
+            return [self._vehicle_row(r, stats=stats_map.get(int(r[0]))) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# 2. ExpenseManager (Purchases + Bills + Vehicles + Scan OCR + Analytics)
+# ---------------------------------------------------------------------------
+
+
+_EXPENSE_SELECT_COLS = """
+    e.expense_id, e.title, e.amount, e.currency, e.category, e.merchant, e.scope, e.paid_by,
+    e.expense_date, e.source, e.receipt_asset_uri, e.recurring_id, e.recurring_period_key,
+    e.items_json, e.l3_fact_id, e.notes, e.created_at, e.updated_at, e.beneficiary,
+    e.expense_section, e.document_type, e.document_number, e.vehicle_id,
+    e.vehicle_expense_type, e.odometer_km, e.fuel_liters, e.valid_until,
+    v.name AS vehicle_name, v.vehicle_type AS vehicle_type
+"""
+
+_RECURRING_SELECT_COLS = """
+    r.recurring_id, r.title, r.amount, r.currency, r.category, r.merchant, r.scope, r.paid_by,
+    r.cadence, r.interval_count, r.day_of_month, r.start_date, r.end_date, r.next_due_date,
+    r.auto_log, r.remind_days_before, r.active, r.notes, r.last_generated_at, r.created_at,
+    r.updated_at, r.beneficiary, r.vehicle_id, r.vehicle_expense_type, v.name AS vehicle_name
+"""
+
+
 class ExpenseManager:
-    """Manages one-off & recurring household/private expenses + `memory_l3` category='finance'."""
+    """Manages purchases, bills (recurring & one-time), and vehicle expenses + `memory_l3` category='finance'."""
 
     def __init__(self, pg: Any, *, on_changed: Callable[[], None] | None = None) -> None:
         self.pg = pg
@@ -1085,6 +1876,20 @@ class ExpenseManager:
         ben = str(r[18] or "wspolne") if len(r) > 18 else "wspolne"
         merch_s = str(r[5] or "")
         cat_s = str(r[4] or "inne")
+        src_s = str(r[9] or "manual")
+        rec_id = int(r[11]) if r[11] is not None else None
+        veh_id = int(r[22]) if (len(r) > 22 and r[22] is not None) else None
+        veh_exp_t = str(r[23] or "") if len(r) > 23 else ""
+        sec_raw = str(r[19] or "") if len(r) > 19 else ""
+        sec = normalize_expense_section(sec_raw, source=src_s, recurring_id=rec_id, vehicle_id=veh_id, vehicle_expense_type=veh_exp_t)
+        doc_raw = str(r[20] or "") if len(r) > 20 else ""
+        doc_type = normalize_document_type(doc_raw, source=src_s, receipt_asset_uri=(str(r[10] or "") or None))
+        doc_num = str(r[21] or "") if len(r) > 21 else ""
+        odo = int(r[24]) if (len(r) > 24 and r[24] is not None) else None
+        liters = round(float(r[25]), 3) if (len(r) > 25 and r[25] is not None) else None
+        val_until = r[26].isoformat() if (len(r) > 26 and isinstance(r[26], dt.date)) else None
+        veh_name = str(r[27] or "") if (len(r) > 27 and r[27]) else None
+        veh_type = str(r[28] or "") if (len(r) > 28 and r[28]) else None
         norm_items = ExpenseManager._normalize_expense_items(r[13]) if isinstance(r[13], list) else []
         item_breakdown = (
             summarize_single_receipt_categories(norm_items, expense_category=cat_s, merchant=merch_s)
@@ -1103,10 +1908,23 @@ class ExpenseManager:
             "beneficiary": ben,
             "beneficiary_label": beneficiary_label(ben),
             "expense_date": r[8].isoformat() if r[8] else None,
-            "source": str(r[9] or "manual"),
+            "source": src_s,
+            "expense_section": sec,
+            "expense_section_label": EXPENSE_SECTION_LABELS.get(sec, sec),
+            "document_type": doc_type,
+            "document_type_label": DOCUMENT_TYPE_LABELS.get(doc_type, doc_type),
+            "document_number": doc_num,
             "receipt_asset_uri": str(r[10] or "") or None,
-            "recurring_id": int(r[11]) if r[11] is not None else None,
+            "recurring_id": rec_id,
             "recurring_period_key": str(r[12] or "") or None,
+            "vehicle_id": veh_id,
+            "vehicle_name": veh_name,
+            "vehicle_type": veh_type,
+            "vehicle_expense_type": veh_exp_t or None,
+            "vehicle_expense_type_label": VEHICLE_EXPENSE_TYPE_LABELS.get(veh_exp_t, "") if veh_exp_t else None,
+            "odometer_km": odo,
+            "fuel_liters": liters,
+            "valid_until": val_until,
             "items": norm_items,
             "items_category_breakdown": item_breakdown,
             "l3_fact_id": int(r[14]) if r[14] is not None else None,
@@ -1121,18 +1939,22 @@ class ExpenseManager:
         cad = str(r[8] or "monthly")
         ic = int(r[9] or 1)
         ben = str(r[21] or "dom") if len(r) > 21 else "dom"
+        veh_id = int(r[22]) if (len(r) > 22 and r[22] is not None) else None
+        veh_et = str(r[23] or "") if len(r) > 23 else ""
+        veh_name = str(r[24] or "") if (len(r) > 24 and r[24]) else None
         meq = monthly_equivalent(amt, cad, ic)
         st = dict(stats or {})
         last_act = st.get("last_actual_amount")
         avg_act = st.get("avg_actual_amount")
         est_meq = meq
-        if est_meq is None and avg_act is not None:
+        if est_meq is None and avg_act is not None and cad != "once":
             est_meq = monthly_equivalent(float(avg_act), cad, ic)
         return {
             "recurring_id": int(r[0]),
             "title": str(r[1]),
             "amount": amt,
             "is_variable_amount": amt is None,
+            "is_one_time": cad == "once",
             "monthly_equivalent": round(meq, 2) if meq is not None else None,
             "estimated_monthly_equivalent": round(est_meq, 2) if est_meq is not None else None,
             "last_actual_amount": round(float(last_act), 2) if last_act is not None else None,
@@ -1152,14 +1974,82 @@ class ExpenseManager:
             "start_date": r[11].isoformat() if r[11] else None,
             "end_date": r[12].isoformat() if r[12] else None,
             "next_due_date": r[13].isoformat() if r[13] else None,
-            "auto_log": bool(r[14]) if amt is not None else False,
+            "auto_log": bool(r[14]) if (amt is not None and cad != "once") else False,
             "remind_days_before": int(r[15] or 0),
             "active": bool(r[16]),
             "notes": str(r[17] or ""),
+            "vehicle_id": veh_id,
+            "vehicle_name": veh_name,
+            "vehicle_expense_type": veh_et or None,
             "last_generated_at": r[18].isoformat() if r[18] else None,
             "created_at": r[19].isoformat() if r[19] else None,
             "updated_at": r[20].isoformat() if r[20] else None,
         }
+
+    @staticmethod
+    def _sync_vehicle_metadata_after_expense(
+        cur: Any,
+        *,
+        vehicle_id: int | None,
+        vehicle_expense_type: str,
+        odometer_km: int | None,
+        valid_until: dt.date | None,
+    ) -> None:
+        if not vehicle_id:
+            return
+        try:
+            cur.execute("SAVEPOINT sp_veh_sync")
+            if odometer_km is not None and odometer_km > 0:
+                cur.execute(
+                    """
+                    UPDATE vehicles
+                    SET current_odometer_km = GREATEST(COALESCE(current_odometer_km, 0), %s),
+                        updated_at = NOW()
+                    WHERE vehicle_id = %s
+                    """,
+                    (int(odometer_km), int(vehicle_id)),
+                )
+            if valid_until is not None:
+                if vehicle_expense_type == "insurance":
+                    cur.execute(
+                        """
+                        UPDATE vehicles
+                        SET insurance_valid_until = %s, updated_at = NOW()
+                        WHERE vehicle_id = %s
+                          AND (insurance_valid_until IS NULL OR insurance_valid_until < %s)
+                        """,
+                        (valid_until, int(vehicle_id), valid_until),
+                    )
+                elif vehicle_expense_type == "inspection":
+                    cur.execute(
+                        """
+                        UPDATE vehicles
+                        SET inspection_valid_until = %s, updated_at = NOW()
+                        WHERE vehicle_id = %s
+                          AND (inspection_valid_until IS NULL OR inspection_valid_until < %s)
+                        """,
+                        (valid_until, int(vehicle_id), valid_until),
+                    )
+            cur.execute("RELEASE SAVEPOINT sp_veh_sync")
+        except Exception as exc:
+            try:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_veh_sync")
+            except Exception:
+                pass
+            log.debug("Vehicle metadata auto-sync skipped: %s", exc)
+
+    def _fetch_expense_by_id(self, cur: Any, expense_id: int) -> dict[str, Any] | None:
+        cur.execute(
+            f"""
+            SELECT {_EXPENSE_SELECT_COLS}
+            FROM expenses e
+            LEFT JOIN vehicles v ON v.vehicle_id = e.vehicle_id
+            WHERE e.expense_id = %s
+            """,
+            (int(expense_id),),
+        )
+        row = cur.fetchone()
+        return self._expense_row(row) if row is not None else None
 
     def add_expense(
         self,
@@ -1175,10 +2065,18 @@ class ExpenseManager:
         beneficiary: str = "",
         expense_date: Any = None,
         source: str = "manual",
+        expense_section: str = "",
+        document_type: str = "",
+        document_number: str = "",
         receipt_asset_uri: str | None = None,
         external_receipt_key: str | None = None,
         recurring_id: int | None = None,
         recurring_period_key: str | None = None,
+        vehicle_id: Any = None,
+        vehicle_expense_type: str = "",
+        odometer_km: Any = None,
+        fuel_liters: Any = None,
+        valid_until: Any = None,
         items: Sequence[Any] | None = None,
         notes: str = "",
     ) -> dict[str, Any]:
@@ -1188,13 +2086,54 @@ class ExpenseManager:
             clean_title = f"Zakupy: {clean_merch}" if clean_merch else "Wydatek"
         dec_amount = parse_decimal_amount(amount)
         eff_cur = (str(currency or "PLN").strip().upper() or "PLN")[:8]
-        eff_cat = guess_expense_category(clean_title, clean_merch, category)
+        eff_vid: int | None = None
+        if vehicle_id not in (None, "", "none", "null"):
+            try:
+                v_i = int(vehicle_id)
+                if v_i > 0:
+                    eff_vid = v_i
+            except (TypeError, ValueError):
+                pass
+        eff_vet = normalize_vehicle_expense_type(vehicle_expense_type)
+        eff_sec = normalize_expense_section(
+            expense_section,
+            source=source,
+            recurring_id=recurring_id,
+            vehicle_id=eff_vid,
+            vehicle_expense_type=eff_vet,
+        )
+        if eff_sec == "vehicles" and not eff_vet:
+            eff_vet = "other"
+        eff_doc_type = normalize_document_type(document_type, source=source, receipt_asset_uri=receipt_asset_uri)
+        eff_doc_num = str(document_number or "").strip()[:80]
+        eff_cat = guess_expense_category(
+            clean_title,
+            clean_merch,
+            category or ("transport i auto" if eff_sec == "vehicles" else ("dom i rachunki" if eff_sec == "bills" else "")),
+        )
         eff_payer = normalize_payer(paid_by, fallback="przemek")
         eff_scope = normalize_scope(scope, private=private, requester_id=eff_payer)
         eff_ben = normalize_beneficiary(
             beneficiary, scope=eff_scope, category=eff_cat, title=clean_title, merchant=clean_merch
         )
         eff_date = parse_date_safe(expense_date)
+        eff_odo: int | None = None
+        if odometer_km not in (None, ""):
+            try:
+                ov = int(float(str(odometer_km).replace(" ", "").replace(",", ".")))
+                if ov > 0:
+                    eff_odo = ov
+            except (TypeError, ValueError):
+                pass
+        eff_liters: Decimal | None = None
+        if fuel_liters not in (None, ""):
+            try:
+                lv = Decimal(str(fuel_liters).replace(" ", "").replace(",", ".")).quantize(Decimal("0.001"))
+                if lv > Decimal("0"):
+                    eff_liters = lv
+            except (InvalidOperation, ValueError):
+                pass
+        eff_valid_until = parse_date_safe(valid_until) if valid_until else None
         eff_items = self._normalize_expense_items(items)
         eff_notes = str(notes or "").strip()[:500]
         eff_ext_key = str(external_receipt_key or "").strip()[:160] or None
@@ -1202,11 +2141,11 @@ class ExpenseManager:
         with self.pg._tx() as cur:
             if recurring_period_key:
                 cur.execute(
-                    """
-                    SELECT expense_id, title, amount, currency, category, merchant, scope, paid_by,
-                           expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
-                           items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
-                    FROM expenses WHERE recurring_period_key = %s
+                    f"""
+                    SELECT {_EXPENSE_SELECT_COLS}
+                    FROM expenses e
+                    LEFT JOIN vehicles v ON v.vehicle_id = e.vehicle_id
+                    WHERE e.recurring_period_key = %s
                     """,
                     (recurring_period_key,),
                 )
@@ -1216,11 +2155,11 @@ class ExpenseManager:
 
             if eff_ext_key:
                 cur.execute(
-                    """
-                    SELECT expense_id, title, amount, currency, category, merchant, scope, paid_by,
-                           expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
-                           items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
-                    FROM expenses WHERE external_receipt_key = %s
+                    f"""
+                    SELECT {_EXPENSE_SELECT_COLS}
+                    FROM expenses e
+                    LEFT JOIN vehicles v ON v.vehicle_id = e.vehicle_id
+                    WHERE e.external_receipt_key = %s
                     """,
                     (eff_ext_key,),
                 )
@@ -1232,21 +2171,30 @@ class ExpenseManager:
                 """
                 INSERT INTO expenses (
                     title, amount, currency, category, merchant, scope, paid_by, beneficiary,
-                    expense_date, source, receipt_asset_uri, external_receipt_key, recurring_id,
-                    recurring_period_key, items_json, notes
+                    expense_date, source, expense_section, document_type, document_number,
+                    receipt_asset_uri, external_receipt_key, recurring_id, recurring_period_key,
+                    vehicle_id, vehicle_expense_type, odometer_km, fuel_liters, valid_until,
+                    items_json, notes
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
-                RETURNING expense_id, title, amount, currency, category, merchant, scope, paid_by,
-                          expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
-                          items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                RETURNING expense_id
                 """,
                 (
                     clean_title, dec_amount, eff_cur, eff_cat, clean_merch, eff_scope, eff_payer, eff_ben,
-                    eff_date, source, receipt_asset_uri, eff_ext_key, recurring_id, recurring_period_key,
+                    eff_date, source, eff_sec, eff_doc_type, eff_doc_num,
+                    receipt_asset_uri, eff_ext_key, recurring_id, recurring_period_key,
+                    eff_vid, eff_vet, eff_odo, eff_liters, eff_valid_until,
                     json.dumps(eff_items, ensure_ascii=False), eff_notes,
                 ),
             )
-            exp = self._expense_row(cur.fetchone())
+            new_id = int(cur.fetchone()[0])
+            self._sync_vehicle_metadata_after_expense(
+                cur,
+                vehicle_id=eff_vid,
+                vehicle_expense_type=eff_vet,
+                odometer_km=eff_odo,
+                valid_until=eff_valid_until,
+            )
             l3_id = self._sync_l3_finance_fact(
                 cur,
                 title=clean_title,
@@ -1263,8 +2211,9 @@ class ExpenseManager:
                 items=eff_items,
             )
             if l3_id is not None:
-                cur.execute("UPDATE expenses SET l3_fact_id = %s WHERE expense_id = %s", (l3_id, exp["expense_id"]))
-                exp["l3_fact_id"] = l3_id
+                cur.execute("UPDATE expenses SET l3_fact_id = %s WHERE expense_id = %s", (l3_id, new_id))
+            exp = self._fetch_expense_by_id(cur, new_id)
+            assert exp is not None
         self._notify_changed()
         if eff_items:
             try:
@@ -1299,25 +2248,23 @@ class ExpenseManager:
         paid_by: str | None = None,
         beneficiary: str | None = None,
         expense_date: Any = None,
+        expense_section: str | None = None,
+        document_type: str | None = None,
+        document_number: str | None = None,
+        vehicle_id: Any = _UNSET,
+        vehicle_expense_type: Any = _UNSET,
+        odometer_km: Any = _UNSET,
+        fuel_liters: Any = _UNSET,
+        valid_until: Any = _UNSET,
         notes: str | None = None,
         receipt_asset_uri: Any = _UNSET,
         items: Any = _UNSET,
         include_vaults: bool = True,
     ) -> dict[str, Any]:
         with self.pg._tx() as cur:
-            cur.execute(
-                """
-                SELECT expense_id, title, amount, currency, category, merchant, scope, paid_by,
-                       expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
-                       items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
-                FROM expenses WHERE expense_id = %s
-                """,
-                (int(expense_id),),
-            )
-            row = cur.fetchone()
-            if row is None:
+            cur_exp = self._fetch_expense_by_id(cur, int(expense_id))
+            if cur_exp is None:
                 raise FileNotFoundError(f"Nie znaleziono wydatku #{expense_id}")
-            cur_exp = self._expense_row(row)
             if not include_vaults and cur_exp["scope"].startswith("PRIVATE:"):
                 raise PermissionError("Brak dostępu do wydatku w sejfie (wymagany tryb DEBUG)")
 
@@ -1330,7 +2277,7 @@ class ExpenseManager:
             n_cur = (currency.strip().upper()[:8] if currency else cur_exp["currency"])
             n_merch = merchant.strip()[:120] if merchant is not None else cur_exp["merchant"]
             n_cat = guess_expense_category(n_title, n_merch, category) if category is not None else cur_exp["category"]
-            n_scope = scope if scope in VALID_SCOPES else cur_exp["scope"]
+            n_scope = normalize_scope(scope) if (scope and (scope in VALID_SCOPES or is_valid_scope_syntax(scope))) else cur_exp["scope"]
             n_payer = normalize_payer(paid_by, fallback=cur_exp["paid_by"]) if paid_by else cur_exp["paid_by"]
             n_ben = (
                 normalize_beneficiary(beneficiary, scope=n_scope, category=n_cat, title=n_title, merchant=n_merch)
@@ -1344,6 +2291,51 @@ class ExpenseManager:
                 if receipt_asset_uri is not _UNSET
                 else cur_exp["receipt_asset_uri"]
             )
+            if vehicle_id is _UNSET:
+                n_vid = cur_exp.get("vehicle_id")
+            elif vehicle_id in (None, "", "none", "null", 0, "0"):
+                n_vid = None
+            else:
+                n_vid = int(vehicle_id)
+            if vehicle_expense_type is _UNSET:
+                n_vet = cur_exp.get("vehicle_expense_type") or ""
+            elif vehicle_expense_type in (None, ""):
+                n_vet = ""
+            else:
+                n_vet = normalize_vehicle_expense_type(vehicle_expense_type)
+            n_sec = (
+                normalize_expense_section(expense_section, source=cur_exp["source"], recurring_id=cur_exp["recurring_id"], vehicle_id=n_vid, vehicle_expense_type=n_vet)
+                if expense_section is not None and str(expense_section).strip()
+                else cur_exp.get("expense_section", "purchases")
+            )
+            if n_sec == "vehicles" and not n_vet:
+                n_vet = "other"
+            n_doc_type = (
+                normalize_document_type(document_type, source=cur_exp["source"], receipt_asset_uri=n_rec_uri)
+                if document_type is not None and str(document_type).strip()
+                else cur_exp.get("document_type", "manual")
+            )
+            n_doc_num = str(document_number).strip()[:80] if document_number is not None else (cur_exp.get("document_number") or "")
+            if odometer_km is _UNSET:
+                n_odo = cur_exp.get("odometer_km")
+            elif odometer_km in (None, ""):
+                n_odo = None
+            else:
+                n_odo = max(0, int(float(str(odometer_km).replace(" ", "").replace(",", ".")))) or None
+            if fuel_liters is _UNSET:
+                n_liters = Decimal(str(cur_exp["fuel_liters"])).quantize(Decimal("0.001")) if cur_exp.get("fuel_liters") is not None else None
+            elif fuel_liters in (None, ""):
+                n_liters = None
+            else:
+                n_liters = Decimal(str(fuel_liters).replace(" ", "").replace(",", ".")).quantize(Decimal("0.001"))
+                if n_liters <= Decimal("0"):
+                    n_liters = None
+            if valid_until is _UNSET:
+                n_valid = parse_date_safe(cur_exp["valid_until"]) if cur_exp.get("valid_until") else None
+            elif valid_until in (None, ""):
+                n_valid = None
+            else:
+                n_valid = parse_date_safe(valid_until)
             n_items = (
                 self._normalize_expense_items(items)
                 if (items is not _UNSET and isinstance(items, (list, tuple)))
@@ -1370,19 +2362,29 @@ class ExpenseManager:
                 UPDATE expenses
                 SET title = %s, amount = %s, currency = %s, category = %s, merchant = %s,
                     scope = %s, paid_by = %s, beneficiary = %s, expense_date = %s, notes = %s,
+                    expense_section = %s, document_type = %s, document_number = %s,
+                    vehicle_id = %s, vehicle_expense_type = %s, odometer_km = %s,
+                    fuel_liters = %s, valid_until = %s,
                     receipt_asset_uri = %s, items_json = %s::jsonb, l3_fact_id = %s, updated_at = NOW()
                 WHERE expense_id = %s
-                RETURNING expense_id, title, amount, currency, category, merchant, scope, paid_by,
-                          expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
-                          items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
                 """,
                 (
                     n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer, n_ben,
-                    n_date, n_notes, n_rec_uri, json.dumps(n_items, ensure_ascii=False),
+                    n_date, n_notes, n_sec, n_doc_type, n_doc_num,
+                    n_vid, n_vet, n_odo, n_liters, n_valid,
+                    n_rec_uri, json.dumps(n_items, ensure_ascii=False),
                     l3_id, int(expense_id),
                 ),
             )
-            out = self._expense_row(cur.fetchone())
+            self._sync_vehicle_metadata_after_expense(
+                cur,
+                vehicle_id=n_vid,
+                vehicle_expense_type=n_vet,
+                odometer_km=n_odo,
+                valid_until=n_valid,
+            )
+            out = self._fetch_expense_by_id(cur, int(expense_id))
+            assert out is not None
         self._notify_changed()
         return out
 
@@ -1416,6 +2418,10 @@ class ExpenseManager:
         paid_by: str = "",
         beneficiary: str = "",
         source: str = "",
+        section: str = "",
+        document_type: str = "",
+        vehicle_id: str | int = "",
+        vehicle_expense_type: str = "",
         q: str = "",
         include_vaults: bool = False,
         allowed_scopes: Sequence[str] | None = None,
@@ -1424,68 +2430,112 @@ class ExpenseManager:
         conds: list[str] = []
         params: list[Any] = []
         if allowed_scopes is not None:
-            conds.append("scope = ANY(%s)")
+            conds.append("e.scope = ANY(%s)")
             params.append(list(allowed_scopes))
         elif not include_vaults:
-            conds.append("scope = 'HOUSEHOLD'")
-        scope_vals = [s for s in ShoppingListManager._csv_tokens(scope) if s in VALID_SCOPES]
+            conds.append("e.scope = 'HOUSEHOLD'")
+        scope_vals = [s for s in ShoppingListManager._csv_tokens(scope) if s in VALID_SCOPES or is_valid_scope_syntax(s)]
         if scope_vals:
-            conds.append("scope = ANY(%s)")
+            conds.append("e.scope = ANY(%s)")
             params.append(scope_vals)
         year_s = str(year or "").strip()
         if date_from and date_from.strip() or date_to and date_to.strip():
             if date_from and date_from.strip():
-                conds.append("expense_date >= %s::date")
+                conds.append("e.expense_date >= %s::date")
                 params.append(date_from.strip()[:10])
             if date_to and date_to.strip():
-                conds.append("expense_date <= %s::date")
+                conds.append("e.expense_date <= %s::date")
                 params.append(date_to.strip()[:10])
         elif month and re.fullmatch(r"\d{4}-\d{2}", month.strip()):
             y, m = map(int, month.strip().split("-"))
             d0 = dt.date(y, m, 1)
             d1 = dt.date(y, m, calendar.monthrange(y, m)[1])
-            conds.append("expense_date BETWEEN %s AND %s")
+            conds.append("e.expense_date BETWEEN %s AND %s")
             params.extend([d0, d1])
         elif year_s and re.fullmatch(r"\d{4}", year_s):
             yr = int(year_s)
-            conds.append("expense_date BETWEEN %s AND %s")
+            conds.append("e.expense_date BETWEEN %s AND %s")
             params.extend([dt.date(yr, 1, 1), dt.date(yr, 12, 31)])
         cat_vals = ShoppingListManager._csv_tokens(category, lower=True)
         if cat_vals:
-            conds.append("LOWER(category) = ANY(%s)")
+            conds.append("LOWER(e.category) = ANY(%s)")
             params.append(cat_vals)
         payer_vals = ShoppingListManager._csv_tokens(paid_by, lower=True)
         if payer_vals:
-            conds.append("LOWER(paid_by) = ANY(%s)")
+            conds.append("LOWER(e.paid_by) = ANY(%s)")
             params.append(payer_vals)
         ben_vals = ShoppingListManager._csv_tokens(beneficiary, lower=True)
         if ben_vals:
-            conds.append("LOWER(beneficiary) = ANY(%s)")
+            conds.append("LOWER(e.beneficiary) = ANY(%s)")
             params.append(ben_vals)
         src_vals = ShoppingListManager._csv_tokens(source, lower=True)
         if src_vals:
-            conds.append("LOWER(source) = ANY(%s)")
+            conds.append("LOWER(e.source) = ANY(%s)")
             params.append(src_vals)
+        sec_vals = [normalize_expense_section(s) for s in ShoppingListManager._csv_tokens(section, lower=True)]
+        if sec_vals:
+            sec_or: list[str] = []
+            for sv in dict.fromkeys(sec_vals):
+                if sv == "vehicles":
+                    sec_or.append("(e.expense_section = 'vehicles' OR e.vehicle_id IS NOT NULL)")
+                elif sv == "bills":
+                    sec_or.append("(e.expense_section = 'bills' OR e.recurring_id IS NOT NULL OR LOWER(e.source) IN ('recurring', 'bill', 'bill_onetime'))")
+                else:
+                    sec_or.append("e.expense_section = 'purchases'")
+            conds.append("(" + " OR ".join(sec_or) + ")")
+        doc_vals = [normalize_document_type(d) for d in ShoppingListManager._csv_tokens(document_type, lower=True)]
+        if doc_vals:
+            conds.append("LOWER(e.document_type) = ANY(%s)")
+            params.append(list(dict.fromkeys(doc_vals)))
+        vid_toks = ShoppingListManager._csv_tokens(str(vehicle_id or ""), lower=True)
+        if vid_toks:
+            want_none = any(t in ("none", "unassigned", "0") for t in vid_toks)
+            num_vids = [int(t) for t in vid_toks if t.isdigit() and int(t) > 0]
+            if want_none and num_vids:
+                conds.append("(e.vehicle_id IS NULL OR e.vehicle_id = ANY(%s))")
+                params.append(num_vids)
+            elif want_none:
+                conds.append("e.vehicle_id IS NULL")
+            elif num_vids:
+                conds.append("e.vehicle_id = ANY(%s)")
+                params.append(num_vids)
+        vet_vals = [normalize_vehicle_expense_type(t) for t in ShoppingListManager._csv_tokens(vehicle_expense_type, lower=True)]
+        vet_vals = [t for t in vet_vals if t]
+        if vet_vals:
+            conds.append("LOWER(e.vehicle_expense_type) = ANY(%s)")
+            params.append(list(dict.fromkeys(vet_vals)))
         if q and q.strip():
             like = f"%{q.strip()}%"
-            conds.append("(title ILIKE %s OR merchant ILIKE %s OR category ILIKE %s OR notes ILIKE %s OR beneficiary ILIKE %s OR items_json::text ILIKE %s)")
-            params.extend([like, like, like, like, like, like])
+            conds.append("(e.title ILIKE %s OR e.merchant ILIKE %s OR e.category ILIKE %s OR e.notes ILIKE %s OR e.beneficiary ILIKE %s OR e.document_number ILIKE %s OR COALESCE(v.name, '') ILIKE %s OR e.items_json::text ILIKE %s)")
+            params.extend([like, like, like, like, like, like, like, like])
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
         lim = max(1, min(int(limit or 300), 5000))
         with self.pg._tx() as cur:
             cur.execute(
                 f"""
-                SELECT expense_id, title, amount, currency, category, merchant, scope, paid_by,
-                       expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
-                       items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
-                FROM expenses
+                SELECT {_EXPENSE_SELECT_COLS}
+                FROM expenses e
+                LEFT JOIN vehicles v ON v.vehicle_id = e.vehicle_id
                 {where}
-                ORDER BY expense_date DESC, expense_id DESC
+                ORDER BY e.expense_date DESC, e.expense_id DESC
                 LIMIT %s
                 """,
                 (*params, lim),
             )
             return [self._expense_row(r) for r in cur.fetchall()]
+
+    def _fetch_recurring_by_id(self, cur: Any, recurring_id: int) -> dict[str, Any] | None:
+        cur.execute(
+            f"""
+            SELECT {_RECURRING_SELECT_COLS}
+            FROM recurring_expenses r
+            LEFT JOIN vehicles v ON v.vehicle_id = r.vehicle_id
+            WHERE r.recurring_id = %s
+            """,
+            (int(recurring_id),),
+        )
+        row = cur.fetchone()
+        return self._recurring_row(row) if row is not None else None
 
     def add_recurring(
         self,
@@ -1507,20 +2557,31 @@ class ExpenseManager:
         next_due_date: Any = None,
         auto_log: bool = True,
         remind_days_before: int = 3,
+        vehicle_id: Any = None,
+        vehicle_expense_type: str = "",
         notes: str = "",
     ) -> dict[str, Any]:
         clean_title = re.sub(r"\s+", " ", str(title or "").strip())
         if not clean_title:
-            raise ValueError("Podaj nazwę wydatku powtarzalnego")
+            raise ValueError("Podaj nazwę opłaty")
         dec_amt = parse_optional_decimal_amount(amount)
         cad = (cadence or "monthly").strip().lower()
         if cad not in RECURRING_CADENCES:
             raise ValueError(f"Nieobsługiwana częstotliwość: {cadence!r}")
-        ic = max(1, min(int(interval_count or 1), 24))
+        ic = 1 if cad == "once" else max(1, min(int(interval_count or 1), 24))
+        eff_vid: int | None = None
+        if vehicle_id not in (None, "", "none", "null", 0, "0"):
+            try:
+                v_i = int(vehicle_id)
+                if v_i > 0:
+                    eff_vid = v_i
+            except (TypeError, ValueError):
+                pass
+        eff_vet = normalize_vehicle_expense_type(vehicle_expense_type) if (eff_vid or vehicle_expense_type) else ""
         eff_merch = str(merchant or "").strip()[:120]
-        eff_cat = guess_expense_category(clean_title, eff_merch, category or "dom i rachunki")
+        eff_cat = guess_expense_category(clean_title, eff_merch, category or ("transport i auto" if eff_vid else "dom i rachunki"))
         eff_payer = normalize_payer(paid_by, fallback="przemek")
-        eff_scope = normalize_scope(scope, private=private, requester_id=eff_payer if eff_payer in ("przemek", "marta") else "przemek")
+        eff_scope = normalize_scope(scope, private=private, requester_id=eff_payer)
         eff_ben = normalize_beneficiary(
             beneficiary, scope=eff_scope, category=eff_cat, title=clean_title, merchant=eff_merch
         )
@@ -1536,8 +2597,8 @@ class ExpenseManager:
         else:
             nd = sd
         rem_days = max(0, min(30, int(remind_days_before if remind_days_before is not None else 3)))
-        # Variable-amount bills cannot auto-log without a known amount -> force auto_log=False
-        eff_auto_log = bool(auto_log) if dec_amt is not None else False
+        # Variable-amount or one-time bills cannot auto-log blindly without explicit confirmation
+        eff_auto_log = bool(auto_log) if (dec_amt is not None and cad != "once") else False
 
         with self.pg._tx() as cur:
             cur.execute(
@@ -1545,20 +2606,21 @@ class ExpenseManager:
                 INSERT INTO recurring_expenses (
                     title, amount, currency, category, merchant, scope, paid_by, beneficiary,
                     cadence, interval_count, day_of_month, start_date, end_date,
-                    next_due_date, auto_log, remind_days_before, active, notes
+                    next_due_date, auto_log, remind_days_before, active, notes,
+                    vehicle_id, vehicle_expense_type
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s)
-                RETURNING recurring_id, title, amount, currency, category, merchant, scope, paid_by,
-                          cadence, interval_count, day_of_month, start_date, end_date, next_due_date,
-                          auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at, beneficiary
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s, %s, %s)
+                RETURNING recurring_id
                 """,
                 (
                     clean_title, dec_amt, (currency or "PLN").strip().upper()[:8], eff_cat, eff_merch,
                     eff_scope, eff_payer, eff_ben, cad, ic, dom, sd, ed, nd, eff_auto_log, rem_days,
-                    str(notes or "").strip()[:500],
+                    str(notes or "").strip()[:500], eff_vid, eff_vet,
                 ),
             )
-            rec = self._recurring_row(cur.fetchone())
+            new_rid = int(cur.fetchone()[0])
+            rec = self._fetch_recurring_by_id(cur, new_rid)
+            assert rec is not None
         self._notify_changed()
         return rec
 
@@ -1583,23 +2645,15 @@ class ExpenseManager:
         auto_log: bool | None = None,
         remind_days_before: int | None = None,
         active: bool | None = None,
+        vehicle_id: Any = _UNSET,
+        vehicle_expense_type: Any = _UNSET,
         notes: str | None = None,
         include_vaults: bool = True,
     ) -> dict[str, Any]:
         with self.pg._tx() as cur:
-            cur.execute(
-                """
-                SELECT recurring_id, title, amount, currency, category, merchant, scope, paid_by,
-                       cadence, interval_count, day_of_month, start_date, end_date, next_due_date,
-                       auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at, beneficiary
-                FROM recurring_expenses WHERE recurring_id = %s
-                """,
-                (int(recurring_id),),
-            )
-            row = cur.fetchone()
-            if row is None:
-                raise FileNotFoundError(f"Nie znaleziono wydatku powtarzalnego #{recurring_id}")
-            cur_r = self._recurring_row(row)
+            cur_r = self._fetch_recurring_by_id(cur, int(recurring_id))
+            if cur_r is None:
+                raise FileNotFoundError(f"Nie znaleziono opłaty #{recurring_id}")
             if not include_vaults and cur_r["scope"].startswith("PRIVATE:"):
                 raise PermissionError("Brak dostępu do wydatku w sejfie (wymagany tryb DEBUG)")
 
@@ -1611,7 +2665,7 @@ class ExpenseManager:
             n_cur = currency.strip().upper()[:8] if currency else cur_r["currency"]
             n_merch = merchant.strip()[:120] if merchant is not None else cur_r["merchant"]
             n_cat = guess_expense_category(n_title, n_merch, category) if category is not None else cur_r["category"]
-            n_scope = scope if scope in VALID_SCOPES else cur_r["scope"]
+            n_scope = normalize_scope(scope) if (scope and (scope in VALID_SCOPES or is_valid_scope_syntax(scope))) else cur_r["scope"]
             n_payer = normalize_payer(paid_by, fallback=cur_r["paid_by"]) if paid_by else cur_r["paid_by"]
             n_ben = (
                 normalize_beneficiary(beneficiary, scope=n_scope, category=n_cat, title=n_title, merchant=n_merch)
@@ -1619,7 +2673,7 @@ class ExpenseManager:
                 else cur_r["beneficiary"]
             )
             n_cad = cadence.strip().lower() if (cadence and cadence.strip().lower() in RECURRING_CADENCES) else cur_r["cadence"]
-            n_ic = max(1, min(24, int(interval_count))) if interval_count is not None else cur_r["interval_count"]
+            n_ic = 1 if n_cad == "once" else (max(1, min(24, int(interval_count))) if interval_count is not None else cur_r["interval_count"])
             if day_of_month is _UNSET or day_of_month is ...:
                 n_dom = cur_r["day_of_month"]
             elif day_of_month in (None, ""):
@@ -1637,10 +2691,22 @@ class ExpenseManager:
             else:
                 n_end = parse_date_safe(end_date)
             n_due = parse_date_safe(next_due_date, default=parse_date_safe(cur_r["next_due_date"]))
-            n_auto = (bool(auto_log) if auto_log is not None else cur_r["auto_log"]) if n_amt is not None else False
+            n_auto = (bool(auto_log) if auto_log is not None else cur_r["auto_log"]) if (n_amt is not None and n_cad != "once") else False
             n_rem = max(0, min(30, int(remind_days_before))) if remind_days_before is not None else cur_r["remind_days_before"]
             n_act = bool(active) if active is not None else cur_r["active"]
             n_notes = notes.strip()[:500] if notes is not None else cur_r["notes"]
+            if vehicle_id is _UNSET:
+                n_vid = cur_r.get("vehicle_id")
+            elif vehicle_id in (None, "", "none", "null", 0, "0"):
+                n_vid = None
+            else:
+                n_vid = int(vehicle_id)
+            if vehicle_expense_type is _UNSET:
+                n_vet = cur_r.get("vehicle_expense_type") or ""
+            elif vehicle_expense_type in (None, ""):
+                n_vet = ""
+            else:
+                n_vet = normalize_vehicle_expense_type(vehicle_expense_type)
 
             cur.execute(
                 """
@@ -1649,18 +2715,18 @@ class ExpenseManager:
                     scope = %s, paid_by = %s, beneficiary = %s, cadence = %s, interval_count = %s,
                     day_of_month = %s, start_date = %s, end_date = %s, next_due_date = %s,
                     auto_log = %s, remind_days_before = %s, active = %s, notes = %s,
+                    vehicle_id = %s, vehicle_expense_type = %s,
                     updated_at = NOW()
                 WHERE recurring_id = %s
-                RETURNING recurring_id, title, amount, currency, category, merchant, scope, paid_by,
-                          cadence, interval_count, day_of_month, start_date, end_date, next_due_date,
-                          auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at, beneficiary
                 """,
                 (
                     n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer, n_ben, n_cad, n_ic,
-                    n_dom, n_start, n_end, n_due, n_auto, n_rem, n_act, n_notes, int(recurring_id),
+                    n_dom, n_start, n_end, n_due, n_auto, n_rem, n_act, n_notes,
+                    n_vid, n_vet, int(recurring_id),
                 ),
             )
-            out = self._recurring_row(cur.fetchone())
+            out = self._fetch_recurring_by_id(cur, int(recurring_id))
+            assert out is not None
         self._notify_changed()
         return out
 
@@ -1685,40 +2751,44 @@ class ExpenseManager:
         paid_by: str = "",
         beneficiary: str = "",
         category: str = "",
+        vehicle_id: str | int = "",
     ) -> list[dict[str, Any]]:
         conds: list[str] = []
         params: list[Any] = []
         if allowed_scopes is not None:
-            conds.append("scope = ANY(%s)")
+            conds.append("r.scope = ANY(%s)")
             params.append(list(allowed_scopes))
         elif not include_vaults:
-            conds.append("scope = 'HOUSEHOLD'")
+            conds.append("r.scope = 'HOUSEHOLD'")
         if active_only:
-            conds.append("active = TRUE")
+            conds.append("r.active = TRUE")
         payer_vals = ShoppingListManager._csv_tokens(paid_by, lower=True)
         if payer_vals:
-            conds.append("LOWER(paid_by) = ANY(%s)")
+            conds.append("LOWER(r.paid_by) = ANY(%s)")
             params.append(payer_vals)
         ben_vals = ShoppingListManager._csv_tokens(beneficiary, lower=True)
         if ben_vals:
-            conds.append("LOWER(beneficiary) = ANY(%s)")
+            conds.append("LOWER(r.beneficiary) = ANY(%s)")
             params.append(ben_vals)
         cat_vals = ShoppingListManager._csv_tokens(category, lower=True)
         if cat_vals:
-            conds.append("LOWER(category) = ANY(%s)")
+            conds.append("LOWER(r.category) = ANY(%s)")
             params.append(cat_vals)
+        vid_toks = [int(t) for t in ShoppingListManager._csv_tokens(str(vehicle_id or "")) if t.isdigit() and int(t) > 0]
+        if vid_toks:
+            conds.append("r.vehicle_id = ANY(%s)")
+            params.append(vid_toks)
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
         today = dt.date.today()
         month_start = dt.date(today.year, today.month, 1)
         with self.pg._tx() as cur:
             cur.execute(
                 f"""
-                SELECT recurring_id, title, amount, currency, category, merchant, scope, paid_by,
-                       cadence, interval_count, day_of_month, start_date, end_date, next_due_date,
-                       auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at, beneficiary
-                FROM recurring_expenses
+                SELECT {_RECURRING_SELECT_COLS}
+                FROM recurring_expenses r
+                LEFT JOIN vehicles v ON v.vehicle_id = r.vehicle_id
                 {where}
-                ORDER BY active DESC, next_due_date ASC, recurring_id ASC
+                ORDER BY r.active DESC, r.next_due_date ASC, r.recurring_id ASC
                 """,
                 tuple(params),
             )
@@ -1760,22 +2830,23 @@ class ExpenseManager:
         notes: str | None = None,
         include_vaults: bool = True,
     ) -> dict[str, Any]:
-        """Materialize one occurrence of a recurring expense immediately and advance `next_due_date`.
+        """Materialize one occurrence of a bill/recurring rule immediately and advance `next_due_date` (or close if 'once').
 
-        For variable-amount recurring rules (`amount is None`), caller MUST pass an explicit `amount`.
+        For variable-amount rules (`amount is None`), caller MUST pass an explicit `amount`.
         """
         recs = self.list_recurring(include_vaults=include_vaults)
         rec = next((r for r in recs if r["recurring_id"] == int(recurring_id)), None)
         if rec is None:
-            raise FileNotFoundError(f"Nie znaleziono wydatku powtarzalnego #{recurring_id}")
+            raise FileNotFoundError(f"Nie znaleziono opłaty #{recurring_id}")
         eff_amt = parse_optional_decimal_amount(amount) if amount not in (None, "") else (
             Decimal(str(rec["amount"])).quantize(Decimal("0.01")) if rec["amount"] is not None else None
         )
         if eff_amt is None:
             raise ValueError(
-                f"Wydatek powtarzalny „{rec['title']}” ma zmienną kwotę — podaj rzeczywistą kwotę do zaksięgowania"
+                f"Opłata „{rec['title']}” ma zmienną kwotę — podaj rzeczywistą kwotę do zaksięgowania"
             )
         due_d = parse_date_safe(as_of, default=parse_date_safe(rec["next_due_date"])) if as_of is not None else parse_date_safe(rec["next_due_date"])
+        is_once = rec["cadence"] == "once"
         pkey = f"rec:{rec['recurring_id']}:{due_d.isoformat()}"
         created = self.add_expense(
             title=rec["title"],
@@ -1787,20 +2858,28 @@ class ExpenseManager:
             paid_by=paid_by or rec["paid_by"],
             beneficiary=beneficiary or rec["beneficiary"],
             expense_date=due_d,
-            source="recurring",
+            source=("bill_onetime" if is_once else "recurring"),
+            expense_section="bills",
+            document_type="bill",
             recurring_id=rec["recurring_id"],
             recurring_period_key=pkey,
+            vehicle_id=rec.get("vehicle_id"),
+            vehicle_expense_type=rec.get("vehicle_expense_type") or "",
             notes=notes if notes is not None else rec["notes"],
         )
         base_due = parse_date_safe(rec["next_due_date"])
-        next_d = advance_due_date(
-            base_due if as_of is None else max(base_due, due_d),
-            rec["cadence"],
-            interval_count=rec["interval_count"],
-            day_of_month=rec["day_of_month"],
-        )
-        end_d = parse_date_safe(rec["end_date"]) if rec.get("end_date") else None
-        still_active = False if (end_d and next_d > end_d) else True
+        if is_once:
+            next_d = due_d
+            still_active = False
+        else:
+            next_d = advance_due_date(
+                base_due if as_of is None else max(base_due, due_d),
+                rec["cadence"],
+                interval_count=rec["interval_count"],
+                day_of_month=rec["day_of_month"],
+            )
+            end_d = parse_date_safe(rec["end_date"]) if rec.get("end_date") else None
+            still_active = False if (end_d and next_d > end_d) else True
         with self.pg._tx() as cur:
             cur.execute(
                 """
@@ -1824,9 +2903,9 @@ class ExpenseManager:
             end_d = parse_date_safe(rec["end_date"]) if rec.get("end_date") else None
             if end_d and due > end_d:
                 continue
-            # Catch up at most 3 missed periods safely (ONLY for fixed-amount rules; variable bills require manual amount)
+            # Catch up at most 3 missed periods safely (ONLY for fixed-amount recurring rules; variable & 'once' require manual confirmation)
             loops = 0
-            while rec["auto_log"] and rec["amount"] is not None and due <= ref_today and loops < 3:
+            while rec["auto_log"] and rec["cadence"] != "once" and rec["amount"] is not None and due <= ref_today and loops < 3:
                 if end_d and due > end_d:
                     break
                 r = self.log_recurring_now(rec["recurring_id"], as_of=due, include_vaults=True)
@@ -1844,6 +2923,7 @@ class ExpenseManager:
                         "title": rec["title"],
                         "amount": rec["amount"],
                         "is_variable_amount": rec["is_variable_amount"],
+                        "is_one_time": rec.get("is_one_time", False),
                         "last_actual_amount": rec.get("last_actual_amount"),
                         "currency": rec["currency"],
                         "due_date": due.isoformat(),
@@ -1939,13 +3019,25 @@ class ExpenseManager:
             limit=5000,
         )
         total = round(sum(x["amount"] for x in month_items), 2)
-        recurring_actual = round(sum(x["amount"] for x in month_items if x.get("recurring_id") or x.get("source") == "recurring"), 2)
+
+        def _is_bill_item(x: Mapping[str, Any]) -> bool:
+            return bool(
+                x.get("expense_section") == "bills"
+                or x.get("recurring_id")
+                or str(x.get("source") or "").lower() in ("recurring", "bill", "bill_onetime")
+            )
+
+        recurring_actual = round(sum(x["amount"] for x in month_items if _is_bill_item(x)), 2)
         one_off = round(total - recurring_actual, 2)
+        vehicles_total = round(
+            sum(x["amount"] for x in month_items if x.get("expense_section") == "vehicles" or x.get("vehicle_id")),
+            2,
+        )
         receipts_count = sum(
             1
             for x in month_items
             if x.get("receipt_asset_uri")
-            or x.get("source") == "receipt"
+            or x.get("source") in ("receipt", "invoice", "payment_confirmation")
             or str(x.get("source") or "").startswith("eparagon_")
         )
 
@@ -2065,10 +3157,12 @@ class ExpenseManager:
             include_vaults=include_vaults,
             allowed_scopes=allowed_scopes,
         )
-        if scope and scope in VALID_SCOPES:
+        if scope and (scope in VALID_SCOPES or is_valid_scope_syntax(scope)):
             recs = [r for r in recs if r["scope"] == scope]
-        fixed_recs = [r for r in recs if r["amount"] is not None]
-        var_recs = [r for r in recs if r["amount"] is None]
+        one_time_recs = [r for r in recs if r.get("cadence") == "once"]
+        cyclic_recs = [r for r in recs if r.get("cadence") != "once"]
+        fixed_recs = [r for r in cyclic_recs if r["amount"] is not None]
+        var_recs = [r for r in cyclic_recs if r["amount"] is None]
         monthly_commitment = round(sum(float(r["monthly_equivalent"] or 0.0) for r in fixed_recs), 2)
         estimated_variable_monthly = round(sum(float(r["estimated_monthly_equivalent"] or 0.0) for r in var_recs), 2)
         upcoming_14d = [
@@ -2077,11 +3171,11 @@ class ExpenseManager:
             if -7 <= (parse_date_safe(r["next_due_date"]) - today).days <= 14
         ]
 
-        # Monthly trend chart adapted to the selected period (6m / full 12m year / range span / last 12m)
+        # Monthly trend chart adapted to the selected period (stacked: Zakupy vs Opłaty)
         trend_months: list[str] = []
         if eff_mode == "year":
             trend_months = [f"{eff_year:04d}-{tm:02d}" for tm in range(1, 13)]
-            trend_title = f"Trend miesięczny — Rok {eff_year} (PLN)"
+            trend_title = f"Trend miesięczny (Zakupy vs Opłaty) — Rok {eff_year} (PLN)"
         elif eff_mode == "range" and start_date and end_date:
             s_idx = start_date.year * 12 + (start_date.month - 1)
             e_idx = end_date.year * 12 + (end_date.month - 1)
@@ -2093,22 +3187,25 @@ class ExpenseManager:
             for idx_m in range(s_idx, e_idx + 1):
                 ty, tm = divmod(idx_m, 12)
                 trend_months.append(f"{ty:04d}-{tm + 1:02d}")
-            trend_title = f"Trend miesięczny ({len(trend_months)} mies., PLN)"
+            trend_title = f"Trend miesięczny — Zakupy vs Opłaty ({len(trend_months)} mies., PLN)"
         elif eff_mode == "all":
             base_m = today.year * 12 + (today.month - 1)
             for delta in range(11, -1, -1):
                 ty, tm = divmod(base_m - delta, 12)
                 trend_months.append(f"{ty:04d}-{tm + 1:02d}")
-            trend_title = "Trend miesięczny (ostatnie 12 mies., PLN)"
+            trend_title = "Trend miesięczny — Zakupy vs Opłaty (ostatnie 12 mies., PLN)"
         else:
             y_cur, m_cur = map(int, eff_month.split("-"))
             base_m = y_cur * 12 + (m_cur - 1)
             for delta in range(max(2, min(int(months_back), 12)) - 1, -1, -1):
                 ty, tm = divmod(base_m - delta, 12)
                 trend_months.append(f"{ty:04d}-{tm + 1:02d}")
-            trend_title = f"Trend miesięczny (ostatnie {len(trend_months)} mies., PLN)"
+            trend_title = f"Trend miesięczny — Zakupy vs Opłaty (ostatnie {len(trend_months)} mies., PLN)"
 
-        trend_map = {mk: 0.0 for mk in trend_months}
+        trend_map: dict[str, dict[str, float]] = {
+            mk: {"total_pln": 0.0, "purchases_pln": 0.0, "bills_pln": 0.0, "vehicles_pln": 0.0}
+            for mk in trend_months
+        }
         start_trend = dt.date(int(trend_months[0][:4]), int(trend_months[0][5:7]), 1)
         end_y, end_m = int(trend_months[-1][:4]), int(trend_months[-1][5:7])
         end_trend = dt.date(end_y, end_m, calendar.monthrange(end_y, end_m)[1])
@@ -2120,7 +3217,7 @@ class ExpenseManager:
             scope_params.append(list(allowed_scopes))
         elif not include_vaults:
             scope_conds.append("scope = 'HOUSEHOLD'")
-        if scope and scope in VALID_SCOPES:
+        if scope and (scope in VALID_SCOPES or is_valid_scope_syntax(scope)):
             scope_conds.append("scope = %s")
             scope_params.append(scope)
 
@@ -2130,20 +3227,47 @@ class ExpenseManager:
         with self.pg._tx() as cur:
             cur.execute(
                 f"""
-                SELECT TO_CHAR(expense_date, 'YYYY-MM') AS ym, COALESCE(SUM(amount), 0)
+                SELECT
+                    TO_CHAR(expense_date, 'YYYY-MM') AS ym,
+                    COALESCE(SUM(amount), 0) AS total_val,
+                    COALESCE(SUM(amount) FILTER (
+                        WHERE expense_section = 'bills'
+                           OR recurring_id IS NOT NULL
+                           OR LOWER(source) IN ('recurring', 'bill', 'bill_onetime')
+                    ), 0) AS bills_val,
+                    COALESCE(SUM(amount) FILTER (
+                        WHERE NOT (
+                            expense_section = 'bills'
+                            OR recurring_id IS NOT NULL
+                            OR LOWER(source) IN ('recurring', 'bill', 'bill_onetime')
+                        )
+                    ), 0) AS purchases_val,
+                    COALESCE(SUM(amount) FILTER (
+                        WHERE expense_section = 'vehicles' OR vehicle_id IS NOT NULL
+                    ), 0) AS vehicles_val
                 FROM expenses
                 WHERE {' AND '.join(conds)}
                 GROUP BY ym
                 """,
                 tuple(params),
             )
-            for ym, val in cur.fetchall():
-                if str(ym) in trend_map:
-                    trend_map[str(ym)] = round(float(val or 0), 2)
+            for tr_row in cur.fetchall():
+                key = str(tr_row[0])
+                if key in trend_map:
+                    t_val = round(float(tr_row[1] or 0), 2)
+                    b_val = round(float(tr_row[2] or 0), 2) if len(tr_row) > 2 else 0.0
+                    p_val = round(float(tr_row[3] or 0), 2) if len(tr_row) > 3 else round(max(0.0, t_val - b_val), 2)
+                    v_val = round(float(tr_row[4] or 0), 2) if len(tr_row) > 4 else 0.0
+                    trend_map[key] = {
+                        "total_pln": t_val,
+                        "purchases_pln": p_val,
+                        "bills_pln": b_val,
+                        "vehicles_pln": v_val,
+                    }
 
             if eff_mode == "month":
                 prev_month = trend_months[-2] if len(trend_months) >= 2 else ""
-                prev_total = trend_map.get(prev_month, 0.0) if prev_month else 0.0
+                prev_total = trend_map[prev_month]["total_pln"] if prev_month in trend_map else 0.0
             else:
                 prev_month = prev_label
                 if prev_start and prev_end:
@@ -2176,12 +3300,16 @@ class ExpenseManager:
             "mom_delta_pct": mom_pct,
             "total_pln": total,
             "one_off_pln": one_off,
+            "purchases_pln": one_off,
             "recurring_actual_pln": recurring_actual,
+            "bills_pln": recurring_actual,
+            "vehicles_pln": vehicles_total,
             "recurring_monthly_commitment_pln": monthly_commitment,
             "estimated_variable_monthly_pln": estimated_variable_monthly,
             "expenses_count": len(month_items),
             "receipts_count": receipts_count,
-            "recurring_active_count": len(recs),
+            "recurring_active_count": len(cyclic_recs),
+            "one_time_bills_active_count": len(one_time_recs),
             "fixed_recurring_count": len(fixed_recs),
             "variable_recurring_count": len(var_recs),
             "by_category": cat_list,
@@ -2191,7 +3319,16 @@ class ExpenseManager:
             "settlement": settlement,
             "upcoming_14d": upcoming_14d,
             "trend_title": trend_title,
-            "trend": [{"month": mk, "total_pln": trend_map[mk]} for mk in trend_months],
+            "trend": [
+                {
+                    "month": mk,
+                    "total_pln": trend_map[mk]["total_pln"],
+                    "purchases_pln": trend_map[mk]["purchases_pln"],
+                    "bills_pln": trend_map[mk]["bills_pln"],
+                    "vehicles_pln": trend_map[mk]["vehicles_pln"],
+                }
+                for mk in trend_months
+            ],
             "categories": list(EXPENSE_CATEGORIES),
             "beneficiaries": [{"id": b, "label": beneficiary_label(b)} for b in EXPENSE_BENEFICIARIES],
             "items_analytics": items_analytics,
@@ -2245,12 +3382,31 @@ class ExpenseManager:
             delta = float(an.get("mom_delta_pln") or 0)
             sign = "+" if delta > 0 else ""
             mom = f" (vs {an['prev_month']}: {sign}{format_pln(delta)})"
+        veh_note = f", w tym pojazdy: {format_pln(an['vehicles_pln'])}" if float(an.get("vehicles_pln") or 0) > 0 else ""
         lines = [
             f"Wydatki za {an['month']}: łącznie {format_pln(an['total_pln'])}{mom} "
-            f"(jednorazowe: {format_pln(an['one_off_pln'])}, powtarzalne zaksięgowane: {format_pln(an['recurring_actual_pln'])}, "
+            f"(Zakupy i wydatki: {format_pln(an['one_off_pln'])}, Opłaty zaksięgowane: {format_pln(an['recurring_actual_pln'])}{veh_note}, "
             f"liczba wpisów: {an['expenses_count']}).",
-            f"Stałe miesięczne zobowiązania (aktywnych reguł: {an['recurring_active_count']}): ok. {format_pln(an['recurring_monthly_commitment_pln'])}/mies.{var_note}.",
+            f"Stałe miesięczne opłaty (aktywnych reguł: {an['recurring_active_count']}): ok. {format_pln(an['recurring_monthly_commitment_pln'])}/mies.{var_note}.",
         ]
+        try:
+            vehs = VehicleManager(self.pg).list_vehicles(active_only=True, allowed_scopes=allowed_scopes)
+            if vehs:
+                v_parts: list[str] = []
+                for v in vehs[:6]:
+                    bits = [f"{v['name']}" + (f" ({v['license_plate']})" if v.get("license_plate") else "")]
+                    if v.get("current_odometer_km"):
+                        bits.append(f"{v['current_odometer_km']} km")
+                    if v.get("insurance_valid_until"):
+                        bits.append(f"OC/AC do {v['insurance_valid_until']}")
+                    if v.get("inspection_valid_until"):
+                        bits.append(f"przegląd do {v['inspection_valid_until']}")
+                    if float(v.get("total_spent_pln") or 0) > 0:
+                        bits.append(f"łącznie {format_pln(v['total_spent_pln'])}")
+                    v_parts.append(", ".join(bits))
+                lines.append("Pojazdy w garażu: " + "; ".join(v_parts) + ".")
+        except Exception:
+            pass
         if an["by_category"]:
             top = ", ".join(f"{c['category']}: {format_pln(c['amount'])} ({c['pct']}%)" for c in an["by_category"][:6])
             lines.append(f"Kategorie: {top}.")

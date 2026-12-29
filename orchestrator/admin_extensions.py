@@ -61,17 +61,31 @@ from orchestrator.household import (
 )
 from orchestrator.household_ledger import (
     BENEFICIARY_LABELS,
+    DOCUMENT_TYPE_LABELS,
+    DOCUMENT_TYPES,
     EXPENSE_BENEFICIARIES,
     EXPENSE_CATEGORIES,
+    EXPENSE_SECTION_LABELS,
+    EXPENSE_SECTIONS,
     RECURRING_CADENCES,
     RESIDENT_PAYERS,
     SHOPPING_CATEGORIES,
+    VEHICLE_EXPENSE_TYPE_LABELS,
+    VEHICLE_EXPENSE_TYPES,
+    VEHICLE_FUEL_TYPES,
+    VEHICLE_TYPE_LABELS,
+    VEHICLE_TYPES,
     ExpenseManager,
     ShoppingListManager,
     SignalHouseholdBoard,
+    VehicleManager,
+    classify_scanned_document,
     guess_expense_category,
     normalize_beneficiary,
+    normalize_document_type,
+    normalize_expense_section,
     normalize_payer,
+    normalize_vehicle_expense_type,
 )
 from orchestrator.job_tracker import compute_progress_metrics, infer_model_info
 from orchestrator.priority_guard import get_priority_guard
@@ -4514,6 +4528,10 @@ class AdminExtensions:
         ov_scope: str = "",
         single_scope: str = "",
         scope: str = "",
+        section: str = "",
+        document_type: str = "",
+        vehicle_id: str = "",
+        vehicle_expense_type: str = "",
         category: str = "",
         paid_by: str = "",
         beneficiary: str = "",
@@ -4523,6 +4541,7 @@ class AdminExtensions:
         date_to: str = "",
     ) -> dict[str, Any]:
         mgr = ExpenseManager(self.ctx.pg)
+        veh_mgr = VehicleManager(self.ctx.pg)
         inc_v = bool(self.ctx.debug_mode)
         # Support decoupled Overview period (`ov_*`) independent of Single Expenses list (`date_from/to`, `single_scope`, etc.)
         decoupled = bool(ov_mode or ov_month or ov_year or ov_date_from or ov_date_to or ov_scope or single_scope)
@@ -4544,6 +4563,9 @@ class AdminExtensions:
         )
         eff_single_month = "" if (decoupled or date_from or date_to or year) else month
         eff_single_scope = single_scope if decoupled else (single_scope or scope)
+        eff_section = section.strip().lower()
+        if eff_section == "all":
+            eff_section = ""
         items = mgr.list_expenses(
             month=eff_single_month,
             year=(year if (not decoupled and not (date_from or date_to or month)) else ""),
@@ -4554,11 +4576,21 @@ class AdminExtensions:
             paid_by=paid_by,
             beneficiary=beneficiary,
             source=source,
+            section=eff_section,
+            document_type=document_type,
+            vehicle_id=vehicle_id,
+            vehicle_expense_type=vehicle_expense_type,
             q=q,
             include_vaults=inc_v,
-            limit=1000,
+            limit=1200,
+        )
+        bills_history = mgr.list_expenses(
+            section="bills",
+            include_vaults=inc_v,
+            limit=500,
         )
         recs = mgr.list_recurring(include_vaults=inc_v)
+        vehicles = veh_mgr.list_vehicles(include_vaults=inc_v)
         board, hh = self._signal_board()
         exp_board = next((b for b in board.list_boards() if str(b.get("board_key") or "").startswith("household:expenses:")), None)
 
@@ -4597,9 +4629,16 @@ class AdminExtensions:
         return {
             "analytics": an,
             "expenses": items,
+            "bills_history": bills_history,
             "recurring": recs,
+            "vehicles": vehicles,
             "categories": list(EXPENSE_CATEGORIES),
             "cadences": list(RECURRING_CADENCES),
+            "sections": [{"id": s, "label": EXPENSE_SECTION_LABELS[s]} for s in EXPENSE_SECTIONS],
+            "document_types": [{"id": d, "label": DOCUMENT_TYPE_LABELS[d]} for d in DOCUMENT_TYPES],
+            "vehicle_types": [{"id": t, "label": VEHICLE_TYPE_LABELS[t]} for t in VEHICLE_TYPES],
+            "vehicle_fuel_types": list(VEHICLE_FUEL_TYPES),
+            "vehicle_expense_types": [{"id": t, "label": VEHICLE_EXPENSE_TYPE_LABELS[t]} for t in VEHICLE_EXPENSE_TYPES],
             "payers": payers,
             "beneficiaries": beneficiaries,
             "household": hh_cfg.to_api_dict(),
@@ -4610,6 +4649,103 @@ class AdminExtensions:
             "household_group": {"id": hh[0], "name": hh[1]} if hh else None,
             "signal_board": exp_board,
         }
+
+    def get_vehicles_overview(
+        self,
+        *,
+        vehicle_id: str = "",
+        vehicle_expense_type: str = "",
+        paid_by: str = "",
+        scope: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        q: str = "",
+    ) -> dict[str, Any]:
+        inc_v = bool(self.ctx.debug_mode)
+        veh_mgr = VehicleManager(self.ctx.pg)
+        exp_mgr = ExpenseManager(self.ctx.pg)
+        vehicles = veh_mgr.list_vehicles(include_vaults=inc_v)
+        expenses = exp_mgr.list_expenses(
+            section="vehicles",
+            vehicle_id=vehicle_id,
+            vehicle_expense_type=vehicle_expense_type,
+            paid_by=paid_by,
+            scope=scope,
+            date_from=date_from,
+            date_to=date_to,
+            q=q,
+            include_vaults=inc_v,
+            limit=1000,
+        )
+        recurring = [r for r in exp_mgr.list_recurring(include_vaults=inc_v) if r.get("vehicle_id") or r.get("category") == "transport i auto"]
+        return {
+            "vehicles": vehicles,
+            "expenses": expenses,
+            "recurring": recurring,
+            "vehicle_types": [{"id": t, "label": VEHICLE_TYPE_LABELS[t]} for t in VEHICLE_TYPES],
+            "vehicle_fuel_types": list(VEHICLE_FUEL_TYPES),
+            "vehicle_expense_types": [{"id": t, "label": VEHICLE_EXPENSE_TYPE_LABELS[t]} for t in VEHICLE_EXPENSE_TYPES],
+            "debug_mode": inc_v,
+        }
+
+    def add_vehicle_entry(self, body: dict[str, Any]) -> dict[str, Any]:
+        sc = str(body.get("scope") or "HOUSEHOLD")
+        if sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
+            raise PermissionError("Dodawanie pojazdu do sejfu wymaga trybu DEBUG")
+        mgr = VehicleManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        v = mgr.add_vehicle(
+            name=str(body.get("name") or ""),
+            vehicle_type=str(body.get("vehicle_type") or "car"),
+            make=str(body.get("make") or ""),
+            model=str(body.get("model") or ""),
+            year=body.get("year"),
+            license_plate=str(body.get("license_plate") or ""),
+            vin=str(body.get("vin") or ""),
+            fuel_type=str(body.get("fuel_type") or "PB95"),
+            current_odometer_km=body.get("current_odometer_km"),
+            insurance_valid_until=body.get("insurance_valid_until"),
+            inspection_valid_until=body.get("inspection_valid_until"),
+            owner_id=str(body.get("owner_id") or "wspolne"),
+            scope=sc,
+            notes=str(body.get("notes") or ""),
+        )
+        return {"ok": True, "vehicle": v}
+
+    def update_vehicle_entry(self, body: dict[str, Any]) -> dict[str, Any]:
+        vid = int(body.get("vehicle_id") or 0)
+        if not vid:
+            raise ValueError("Wymagane vehicle_id")
+        sc = body.get("scope")
+        if isinstance(sc, str) and sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
+            raise PermissionError("Przeniesienie pojazdu do sejfu wymaga trybu DEBUG")
+        mgr = VehicleManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        kw: dict[str, Any] = {
+            "name": body.get("name"),
+            "vehicle_type": body.get("vehicle_type"),
+            "make": body.get("make"),
+            "model": body.get("model"),
+            "license_plate": body.get("license_plate"),
+            "vin": body.get("vin"),
+            "fuel_type": body.get("fuel_type"),
+            "owner_id": body.get("owner_id"),
+            "scope": sc,
+            "active": body.get("active"),
+            "notes": body.get("notes"),
+            "include_vaults": bool(self.ctx.debug_mode),
+        }
+        for opt_k in ("year", "current_odometer_km", "insurance_valid_until", "inspection_valid_until"):
+            if opt_k in body:
+                kw[opt_k] = body.get(opt_k)
+        v = mgr.update_vehicle(vid, **kw)
+        return {"ok": True, "vehicle": v}
+
+    def delete_vehicle_entry(self, body: dict[str, Any]) -> dict[str, Any]:
+        vid = int(body.get("vehicle_id") or 0)
+        if not vid:
+            raise ValueError("Wymagane vehicle_id")
+        mgr = VehicleManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        res = mgr.delete_vehicle(vid, include_vaults=bool(self.ctx.debug_mode))
+        return {"ok": True, **res}
 
     def get_shopping_analytics(
         self,
@@ -5055,6 +5191,17 @@ class AdminExtensions:
         mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
         raw_rec_uri = str(body.get("receipt_asset_uri") or "").strip() or None
         raw_items = body.get("items") if isinstance(body.get("items"), list) else None
+        raw_doc_type = str(body.get("document_type") or "").strip()
+        raw_section = str(body.get("expense_section") or "").strip()
+        default_src = (
+            "invoice"
+            if raw_doc_type == "invoice"
+            else (
+                "payment_confirmation"
+                if raw_doc_type == "payment_confirmation"
+                else ("bill_onetime" if raw_section == "bills" else ("receipt" if raw_rec_uri else "manual"))
+            )
+        )
         exp = mgr.add_expense(
             title=str(body.get("title") or ""),
             amount=body.get("amount"),
@@ -5065,8 +5212,16 @@ class AdminExtensions:
             paid_by=str(body.get("paid_by") or "przemek"),
             beneficiary=str(body.get("beneficiary") or ""),
             expense_date=body.get("expense_date") or None,
-            source=str(body.get("source") or ("receipt" if raw_rec_uri else "manual")),
+            source=str(body.get("source") or default_src),
+            expense_section=raw_section,
+            document_type=raw_doc_type,
+            document_number=str(body.get("document_number") or ""),
             receipt_asset_uri=raw_rec_uri,
+            vehicle_id=body.get("vehicle_id"),
+            vehicle_expense_type=str(body.get("vehicle_expense_type") or ""),
+            odometer_km=body.get("odometer_km"),
+            fuel_liters=body.get("fuel_liters"),
+            valid_until=body.get("valid_until"),
             items=raw_items,
             notes=str(body.get("notes") or ""),
         )
@@ -5089,6 +5244,9 @@ class AdminExtensions:
             "paid_by": body.get("paid_by"),
             "beneficiary": body.get("beneficiary"),
             "expense_date": body.get("expense_date"),
+            "expense_section": body.get("expense_section"),
+            "document_type": body.get("document_type"),
+            "document_number": body.get("document_number"),
             "notes": body.get("notes"),
             "include_vaults": bool(self.ctx.debug_mode),
         }
@@ -5098,18 +5256,21 @@ class AdminExtensions:
             kw["receipt_asset_uri"] = body.get("receipt_asset_uri")
         if "items" in body and isinstance(body.get("items"), list):
             kw["items"] = body.get("items")
+        for opt_k in ("vehicle_id", "vehicle_expense_type", "odometer_km", "fuel_liters", "valid_until"):
+            if opt_k in body:
+                kw[opt_k] = body.get(opt_k)
         exp = mgr.update_expense(eid, **kw)
         return {"ok": True, "expense": exp}
 
     def parse_uploaded_receipt(self, body: dict[str, Any]) -> dict[str, Any]:
-        """Store an uploaded receipt photo in local AssetStore and run local Gemma-4-12B OCR (0 cloud egress)."""
+        """Store an uploaded receipt/invoice/payment confirmation/PDF in AssetStore, run OCR, and auto-categorize."""
         sc = str(body.get("scope") or "HOUSEHOLD")
         if sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
-            raise PermissionError("Dodawanie paragonu do sejfu wymaga trybu DEBUG")
+            raise PermissionError("Dodawanie dokumentu do sejfu wymaga trybu DEBUG")
 
-        raw_b64 = str(body.get("image_b64") or "").strip()
+        raw_b64 = str(body.get("image_b64") or body.get("file_b64") or "").strip()
         if not raw_b64:
-            raise ValueError("Brak obrazu paragonu (image_b64)")
+            raise ValueError("Brak pliku dokumentu (image_b64)")
         mime = str(body.get("mime") or "image/jpeg").split(";", 1)[0].strip().lower()
         if raw_b64.startswith("data:"):
             hdr, _, rest = raw_b64.partition(",")
@@ -5117,19 +5278,21 @@ class AdminExtensions:
             m_hdr = re.match(r"^data:([^;]+);base64$", hdr.strip(), re.IGNORECASE)
             if m_hdr:
                 mime = m_hdr.group(1).strip().lower()
-        if not mime.startswith("image/"):
-            raise ValueError(f"Plik paragonu musi być obrazem (otrzymano {mime!r})")
+        filename = str(body.get("filename") or "dokument.jpg").strip()[:120]
+        if mime == "application/octet-stream" and filename.lower().endswith(".pdf"):
+            mime = "application/pdf"
+        if not (mime.startswith("image/") or mime == "application/pdf"):
+            raise ValueError(f"Plik musi być obrazem (JPG/PNG/WebP) lub dokumentem PDF (otrzymano {mime!r})")
 
         try:
             raw_bytes = base64.b64decode(raw_b64, validate=False)
         except Exception as exc:
-            raise ValueError(f"Nieprawidłowe dane base64 paragonu: {exc}") from exc
+            raise ValueError(f"Nieprawidłowe dane base64 pliku: {exc}") from exc
         if not raw_bytes:
-            raise ValueError("Plik paragonu jest pusty")
+            raise ValueError("Przesłany plik jest pusty")
         if len(raw_bytes) > 15 * 1024 * 1024:
-            raise ValueError("Zdjęcie paragonu przekracza maksymalny rozmiar 15 MiB")
+            raise ValueError("Plik przekracza maksymalny rozmiar 15 MiB")
 
-        filename = str(body.get("filename") or "paragon.jpg").strip()[:120]
         stored = self.ctx.asset_store.save_bytes(
             raw_bytes,
             category="receipts",
@@ -5165,16 +5328,41 @@ class AdminExtensions:
                         pass
             except Exception as exc:
                 ocr_error = str(exc)
-                log.warning("Admin receipt OCR failed (photo still stored locally): %s", exc)
+                log.warning("Admin document OCR failed (file still stored locally): %s", exc)
+
+        vehicles: list[dict[str, Any]] = []
+        try:
+            if getattr(self.ctx, "pg", None) is not None and hasattr(self.ctx.pg, "_tx"):
+                vehicles = VehicleManager(self.ctx.pg).list_vehicles(active_only=True, include_vaults=bool(self.ctx.debug_mode))
+        except Exception:
+            vehicles = []
+
+        auto_categorize = bool(body.get("auto_categorize", True))
+        req_section = str(body.get("target_section") or body.get("expense_section") or "").strip().lower()
+        clf = classify_scanned_document(parsed, filename=filename, vehicles=vehicles)
+        if not auto_categorize and req_section in EXPENSE_SECTIONS:
+            clf["expense_section"] = req_section
+            clf["section_label"] = EXPENSE_SECTION_LABELS.get(req_section, req_section)
+        elif req_section in EXPENSE_SECTIONS:
+            clf["expense_section"] = req_section
+            clf["section_label"] = EXPENSE_SECTION_LABELS.get(req_section, req_section)
 
         merchant = str(parsed.get("merchant") or parsed.get("store") or "").strip()
-        title = f"Paragon: {merchant}" if merchant else f"Paragon ({Path(filename).stem[:40]})"
+        doc_lbl = clf.get("document_type_label") or "Paragon"
+        if clf["expense_section"] == "vehicles" and clf.get("vehicle_expense_type_label"):
+            title = f"{clf['vehicle_expense_type_label']}: {merchant}" if merchant else clf["vehicle_expense_type_label"]
+        else:
+            title = f"{doc_lbl}: {merchant}" if merchant else f"{doc_lbl} ({Path(filename).stem[:40]})"
         amount = parsed.get("total")
         currency = str(parsed.get("currency") or "PLN").strip().upper()[:8] or "PLN"
         items = list(parsed.get("items") or [])
         items_hint = " ".join(str(it.get("name") or it.get("raw_name") or "") for it in items[:12] if isinstance(it, dict))
         parsed_cat = str(parsed.get("category") or "").strip().lower()
-        explicit_cat = str(body.get("category") or "").strip().lower() or (parsed_cat if parsed_cat in EXPENSE_CATEGORIES else "")
+        explicit_cat = (
+            str(body.get("category") or "").strip().lower()
+            or (clf.get("category") if auto_categorize else "")
+            or (parsed_cat if parsed_cat in EXPENSE_CATEGORIES else "")
+        )
         category = guess_expense_category(f"{title} {items_hint}", merchant, explicit_cat)
         exp_date = str(parsed.get("date") or dt.date.today().isoformat())[:10]
         eff_payer = normalize_payer(body.get("paid_by") or "przemek")
@@ -5188,7 +5376,9 @@ class AdminExtensions:
         ocr_backend = str(parsed.get("ocr_backend") or "")
         ocr_model = str(parsed.get("ocr_model") or "")
         ocr_lbl = f"Gemini ({ocr_model})" if ocr_backend == "gemini" else (f"Gemma ({ocr_model})" if ocr_model else "OCR")
-        note_parts = [f"Paragon wgrany w Panelu Admina ({ocr_lbl})" if ocr_ok else "Paragon wgrany w Panelu Admina"]
+        note_parts = [f"{doc_lbl} wgrany w Panelu Admina ({ocr_lbl})" if ocr_ok else f"{doc_lbl} wgrany w Panelu Admina"]
+        if clf.get("document_number"):
+            note_parts.append(f"nr: {clf['document_number']}")
         if parsed.get("payment_method"):
             note_parts.append(f"płatność: {parsed['payment_method']}")
         if parsed.get("needs_review"):
@@ -5200,6 +5390,23 @@ class AdminExtensions:
             "currency": currency,
             "merchant": merchant,
             "category": category,
+            "expense_section": clf["expense_section"],
+            "expense_section_label": clf["section_label"],
+            "document_type": clf["document_type"],
+            "document_type_label": clf["document_type_label"],
+            "document_number": clf.get("document_number") or "",
+            "source": clf.get("source") or "receipt",
+            "due_date": clf.get("due_date"),
+            "is_recurring_hint": bool(clf.get("is_recurring_hint")),
+            "suggested_cadence": clf.get("suggested_cadence"),
+            "vehicle_id": clf.get("vehicle_id"),
+            "vehicle_name": clf.get("vehicle_name"),
+            "vehicle_expense_type": clf.get("vehicle_expense_type"),
+            "vehicle_expense_type_label": clf.get("vehicle_expense_type_label"),
+            "fuel_liters": clf.get("fuel_liters"),
+            "odometer_km": clf.get("odometer_km"),
+            "license_plate": clf.get("license_plate"),
+            "valid_until": clf.get("valid_until"),
             "expense_date": exp_date,
             "paid_by": eff_payer,
             "beneficiary": eff_ben,
@@ -5229,7 +5436,15 @@ class AdminExtensions:
                 paid_by=eff_payer,
                 beneficiary=eff_ben,
                 expense_date=exp_date,
-                source="receipt",
+                source=suggested["source"],
+                expense_section=suggested["expense_section"],
+                document_type=suggested["document_type"],
+                document_number=suggested["document_number"],
+                vehicle_id=suggested["vehicle_id"],
+                vehicle_expense_type=suggested["vehicle_expense_type"] or "",
+                odometer_km=suggested["odometer_km"],
+                fuel_liters=suggested["fuel_liters"],
+                valid_until=suggested["valid_until"],
                 receipt_asset_uri=stored.local_uri,
                 items=items,
                 notes=suggested["notes"],
@@ -5245,6 +5460,7 @@ class AdminExtensions:
             "ocr_fallback_reason": parsed.get("ocr_fallback_reason"),
             "saved": saved_exp is not None,
             "expense": saved_exp,
+            "classification": clf,
             "parsed": parsed,
             "suggested": suggested,
             "asset": {
@@ -5270,6 +5486,38 @@ class AdminExtensions:
             for eid in ids:
                 try:
                     mgr.update_expense(eid, category=cat, include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        elif act == "set_section":
+            sec = normalize_expense_section(body.get("expense_section") or body.get("section") or "purchases")
+            for eid in ids:
+                try:
+                    mgr.update_expense(eid, expense_section=sec, include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        elif act == "set_document_type":
+            dt_v = normalize_document_type(body.get("document_type") or "other")
+            for eid in ids:
+                try:
+                    mgr.update_expense(eid, document_type=dt_v, include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        elif act == "set_vehicle":
+            vid = body.get("vehicle_id")
+            for eid in ids:
+                try:
+                    mgr.update_expense(eid, vehicle_id=vid, expense_section=("vehicles" if vid not in (None, "", 0, "0", "none") else None), include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        elif act == "set_vehicle_expense_type":
+            vet = normalize_vehicle_expense_type(body.get("vehicle_expense_type") or "other")
+            for eid in ids:
+                try:
+                    mgr.update_expense(eid, vehicle_expense_type=vet, expense_section="vehicles", include_vaults=inc_v)
                     changed += 1
                 except Exception:
                     continue
@@ -5304,7 +5552,7 @@ class AdminExtensions:
     def add_recurring_expense(self, body: dict[str, Any]) -> dict[str, Any]:
         sc = str(body.get("scope") or "HOUSEHOLD")
         if sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
-            raise PermissionError("Dodawanie wydatku powtarzalnego do sejfu wymaga trybu DEBUG")
+            raise PermissionError("Dodawanie opłaty do sejfu wymaga trybu DEBUG")
         mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
         raw_amt = None if bool(body.get("is_variable_amount")) else body.get("amount")
         rec = mgr.add_recurring(
@@ -5324,6 +5572,8 @@ class AdminExtensions:
             next_due_date=body.get("next_due_date") or None,
             auto_log=bool(body.get("auto_log", True)),
             remind_days_before=int(body.get("remind_days_before") if body.get("remind_days_before") is not None else 3),
+            vehicle_id=body.get("vehicle_id"),
+            vehicle_expense_type=str(body.get("vehicle_expense_type") or ""),
             notes=str(body.get("notes") or ""),
         )
         return {"ok": True, "recurring": rec}
@@ -5334,7 +5584,7 @@ class AdminExtensions:
             raise ValueError("Wymagane recurring_id")
         sc = body.get("scope")
         if isinstance(sc, str) and sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
-            raise PermissionError("Przeniesienie wydatku powtarzalnego do sejfu wymaga trybu DEBUG")
+            raise PermissionError("Przeniesienie opłaty do sejfu wymaga trybu DEBUG")
         mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
         kw: dict[str, Any] = {
             "title": body.get("title"),
@@ -5357,12 +5607,9 @@ class AdminExtensions:
             kw["amount"] = None
         elif "amount" in body:
             kw["amount"] = body.get("amount")
-        if "day_of_month" in body:
-            kw["day_of_month"] = body.get("day_of_month")
-        if "start_date" in body:
-            kw["start_date"] = body.get("start_date")
-        if "end_date" in body:
-            kw["end_date"] = body.get("end_date")
+        for opt_k in ("day_of_month", "start_date", "end_date", "vehicle_id", "vehicle_expense_type"):
+            if opt_k in body:
+                kw[opt_k] = body.get(opt_k)
         rec = mgr.update_recurring(rid, **kw)
         return {"ok": True, "recurring": rec}
 
@@ -5435,6 +5682,10 @@ class AdminExtensions:
         month: str = "",
         year: str = "",
         scope: str = "",
+        section: str = "",
+        document_type: str = "",
+        vehicle_id: str = "",
+        vehicle_expense_type: str = "",
         category: str = "",
         paid_by: str = "",
         beneficiary: str = "",
@@ -5451,6 +5702,10 @@ class AdminExtensions:
             date_to=date_to,
             category=category,
             scope=scope,
+            section=(section if section != "all" else ""),
+            document_type=document_type,
+            vehicle_id=vehicle_id,
+            vehicle_expense_type=vehicle_expense_type,
             paid_by=paid_by,
             beneficiary=beneficiary,
             source=source,
@@ -5460,7 +5715,11 @@ class AdminExtensions:
         )
         buf = io.StringIO()
         writer = csv.writer(buf, delimiter=";")
-        writer.writerow(["ID", "Data", "Opis", "Sklep/Odbiorca", "Kwota", "Waluta", "Kategoria", "Płatnik", "Dotyczy", "Zakres", "Źródło", "Paragon", "Pozycje (ilość/waga)", "Notatka"])
+        writer.writerow([
+            "ID", "Data", "Sekcja", "Typ dokumentu", "Nr dokumentu", "Opis", "Sklep/Odbiorca",
+            "Kwota", "Waluta", "Kategoria", "Pojazd", "Typ kosztu pojazdu", "Przebieg km", "Paliwo L",
+            "Płatnik", "Dotyczy", "Zakres", "Źródło", "Załącznik", "Pozycje (ilość/waga)", "Notatka",
+        ])
         for x in items:
             items_txt = "; ".join(
                 s for s in (
@@ -5472,11 +5731,18 @@ class AdminExtensions:
                 [
                     x["expense_id"],
                     x.get("expense_date") or "",
+                    x.get("expense_section_label") or x.get("expense_section") or "",
+                    x.get("document_type_label") or x.get("document_type") or "",
+                    x.get("document_number") or "",
                     x.get("title") or "",
                     x.get("merchant") or "",
                     f"{float(x['amount']):.2f}".replace(".", ","),
                     x.get("currency") or "PLN",
                     x.get("category") or "",
+                    x.get("vehicle_name") or "",
+                    x.get("vehicle_expense_type_label") or x.get("vehicle_expense_type") or "",
+                    x.get("odometer_km") if x.get("odometer_km") is not None else "",
+                    f"{float(x['fuel_liters']):.3f}".replace(".", ",") if x.get("fuel_liters") is not None else "",
                     x.get("paid_by") or "",
                     x.get("beneficiary_label") or x.get("beneficiary") or "",
                     x.get("scope") or "",
@@ -5489,7 +5755,7 @@ class AdminExtensions:
         tag = (
             f"{date_from}_{date_to}"
             if (date_from or date_to)
-            else (year or month or "all")
+            else (year or month or (section or "all"))
         )
         fname = f"alfred-wydatki-{re.sub(r'[^0-9A-Za-z_-]+', '-', tag)}.csv"
         return ("\ufeff" + buf.getvalue()).encode("utf-8"), fname

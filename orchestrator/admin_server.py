@@ -11645,6 +11645,10 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             ov_scope=(qs.get("ov_scope") or [""])[0],
                             single_scope=(qs.get("single_scope") or [""])[0],
                             scope=(qs.get("scope") or [""])[0],
+                            section=(qs.get("section") or [""])[0],
+                            document_type=(qs.get("document_type") or [""])[0],
+                            vehicle_id=(qs.get("vehicle_id") or [""])[0],
+                            vehicle_expense_type=(qs.get("vehicle_expense_type") or [""])[0],
                             category=(qs.get("category") or [""])[0],
                             paid_by=(qs.get("paid_by") or [""])[0],
                             beneficiary=(qs.get("beneficiary") or [""])[0],
@@ -11652,6 +11656,18 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             q=(qs.get("q") or [""])[0],
                             date_from=(qs.get("date_from") or [""])[0],
                             date_to=(qs.get("date_to") or [""])[0],
+                        )
+                    )
+                elif path == "/api/expenses/vehicles":
+                    self._send_json(
+                        ctx.ext.get_vehicles_overview(
+                            vehicle_id=(qs.get("vehicle_id") or [""])[0],
+                            vehicle_expense_type=(qs.get("vehicle_expense_type") or [""])[0],
+                            paid_by=(qs.get("paid_by") or [""])[0],
+                            scope=(qs.get("scope") or [""])[0],
+                            date_from=(qs.get("date_from") or [""])[0],
+                            date_to=(qs.get("date_to") or [""])[0],
+                            q=(qs.get("q") or [""])[0],
                         )
                     )
                 elif path == "/api/expenses/ereceipts/accounts":
@@ -11665,6 +11681,10 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         month=(qs.get("month") or [""])[0],
                         year=(qs.get("year") or [""])[0],
                         scope=(qs.get("scope") or [""])[0],
+                        section=(qs.get("section") or [""])[0],
+                        document_type=(qs.get("document_type") or [""])[0],
+                        vehicle_id=(qs.get("vehicle_id") or [""])[0],
+                        vehicle_expense_type=(qs.get("vehicle_expense_type") or [""])[0],
                         category=(qs.get("category") or [""])[0],
                         paid_by=(qs.get("paid_by") or [""])[0],
                         beneficiary=(qs.get("beneficiary") or [""])[0],
@@ -13347,6 +13367,12 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.bulk_recurring_action(body))
                 elif path == "/api/expenses/recurring/materialize":
                     self._send_json(ctx.ext.materialize_recurring_now())
+                elif path == "/api/expenses/vehicles/add":
+                    self._send_json(ctx.ext.add_vehicle_entry(body))
+                elif path == "/api/expenses/vehicles/update":
+                    self._send_json(ctx.ext.update_vehicle_entry(body))
+                elif path == "/api/expenses/vehicles/delete":
+                    self._send_json(ctx.ext.delete_vehicle_entry(body))
                 elif path == "/api/expenses/sync-signal":
                     self._send_json(
                         ctx.ext.sync_expenses_signal_board(

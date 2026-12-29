@@ -1383,12 +1383,17 @@
       { id: "exp-basket-merchant", allLabel: "🏪 Wszystkie sklepy", allValue: "" },
       { id: "exp-single-filter-scope", allLabel: "Wszystkie zakresy", allValue: "all" },
       { id: "exp-filter-cat", allLabel: "Wszystkie kategorie", allValue: "all" },
+      { id: "exp-filter-doc-type", allLabel: "Wszystkie dokumenty", allValue: "all" },
       { id: "exp-filter-payer", allLabel: "Wszyscy płatnicy", allValue: "all" },
       { id: "exp-filter-ben", allLabel: "Dotyczy: wszystko", allValue: "all" },
       { id: "exp-filter-source", allLabel: "Wszystkie źródła", allValue: "all" },
       { id: "rec-filter-payer", allLabel: "Wszyscy płatnicy", allValue: "all" },
       { id: "rec-filter-ben", allLabel: "Dotyczy: wszystko", allValue: "all" },
-      { id: "rec-filter-type", allLabel: "Wszystkie typy", allValue: "all" },
+      { id: "rec-filter-type", allLabel: "Wszystkie opłaty", allValue: "all" },
+      { id: "veh-filter-vehicle", allLabel: "🚗 Wszystkie pojazdy", allValue: "all" },
+      { id: "veh-filter-type", allLabel: "Wszystkie typy kosztów", allValue: "all" },
+      { id: "veh-filter-payer", allLabel: "Wszyscy płatnicy", allValue: "all" },
+      { id: "veh-filter-scope", allLabel: "Wszystkie zakresy", allValue: "all" },
       { id: "er-filter-provider", allLabel: "Wszystkie sieci", allValue: "" },
       { id: "er-filter-status", allLabel: "Wszystkie statusy", allValue: "" },
       // Memory Inbox, Browser & KG
@@ -3790,6 +3795,21 @@
           },
         },
         {
+          key: "exp_sec_bulk",
+          label: "📂 Przenieś sekcję",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const sec = window.prompt("Docelowa sekcja (purchases = Zakupy / bills = Opłaty / vehicles = Pojazdy):", "purchases");
+            if (!sec) return;
+            await _apiJson("/api/expenses/bulk", {
+              method: "POST",
+              body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "set_section", expense_section: sec }),
+            });
+            _toast(`📂 Przeniesiono ${items.length} wydatków do sekcji: ${sec}`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+        {
           key: "exp_del_bulk",
           label: "🗑️ Usuń zaznaczone",
           variant: "btn-danger",
@@ -3891,14 +3911,152 @@
           key: "rec_del_bulk",
           label: "🗑️ Usuń zaznaczone",
           variant: "btn-danger",
-          confirm: (items) => `Usunąć ${items.length} zaznaczonych reguł wydatków powtarzalnych?`,
+          confirm: (items) => `Usunąć ${items.length} zaznaczonych opłat?`,
           run: async (items) => {
             await _apiJson("/api/expenses/recurring/bulk", {
               method: "POST",
               body: JSON.stringify({ recurring_ids: items.map((x) => x.recurring_id), action: "delete" }),
             });
-            _toast(`🗑️ Usunięto reguł: ${items.length}`);
+            _toast(`🗑️ Usunięto opłat: ${items.length}`);
             if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+      ],
+    });
+
+    // 31b. Paid Bills History (#expenses-bills-history-tbody)
+    enhanceList({
+      id: "expenses-bills-history-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj zaksięgowane opłaty (opis, dostawca, nr faktury, płatnik)…",
+      extractItem: (tr) => {
+        const id = Number(tr.dataset.expId || 0);
+        return id ? { id: String(id), expense_id: id } : null;
+      },
+      actions: [
+        {
+          key: "bills_sec_bulk",
+          label: "📂 Przenieś sekcję",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const sec = window.prompt("Docelowa sekcja (purchases = Zakupy / bills = Opłaty / vehicles = Pojazdy):", "purchases");
+            if (!sec) return;
+            await _apiJson("/api/expenses/bulk", {
+              method: "POST",
+              body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "set_section", expense_section: sec }),
+            });
+            _toast(`📂 Przeniesiono ${items.length} opłat`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+        {
+          key: "bills_payer_bulk",
+          label: "👤 Płatnik",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const adults = window.AlfredHousehold?.adultIds?.() || ["przemek", "marta"];
+            const payer = window.prompt(`Nowy płatnik (${adults.join(" / ")}):`, window.AlfredAuth?.getCurrentUserId?.() || adults[0] || "przemek");
+            if (!payer) return;
+            await _apiJson("/api/expenses/bulk", {
+              method: "POST",
+              body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "set_payer", paid_by: payer }),
+            });
+            _toast(`👤 Zmieniono płatnika dla ${items.length} opłat`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+        {
+          key: "bills_del_bulk",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Trwale usunąć ${items.length} zaksięgowanych opłat?`,
+          run: async (items) => {
+            await _apiJson("/api/expenses/bulk", {
+              method: "POST",
+              body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "delete" }),
+            });
+            _toast(`🗑️ Usunięto: ${items.length}`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+      ],
+    });
+
+    // 31c. Vehicle Expenses (#expenses-vehicles-tbody)
+    enhanceList({
+      id: "expenses-vehicles-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      externalFilter: true,
+      externalSort: true,
+      lazyPageSize: 0,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj wydatki pojazdów (pojazd, paliwo, warsztat, OC/AC, nr faktury)…",
+      extractItem: (tr) => {
+        const id = Number(tr.dataset.expId || 0);
+        return id ? { id: String(id), expense_id: id } : null;
+      },
+      actions: [
+        {
+          key: "veh_type_bulk",
+          label: "🔧 Typ kosztu",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const vt = window.prompt("Typ kosztu pojazdu (fuel / service / insurance / inspection / tires / parts / wash / tolls / tax_fees / other):", "service");
+            if (!vt) return;
+            await _apiJson("/api/expenses/bulk", {
+              method: "POST",
+              body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "set_vehicle_expense_type", vehicle_expense_type: vt }),
+            });
+            _toast(`🔧 Zmieniono typ kosztu dla ${items.length} pozycji`);
+            if (window.AlfredLedger?.loadVehiclesPanel) await window.AlfredLedger.loadVehiclesPanel();
+          },
+        },
+        {
+          key: "veh_payer_bulk",
+          label: "👤 Płatnik",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const adults = window.AlfredHousehold?.adultIds?.() || ["przemek", "marta"];
+            const payer = window.prompt(`Nowy płatnik (${adults.join(" / ")}):`, window.AlfredAuth?.getCurrentUserId?.() || adults[0] || "przemek");
+            if (!payer) return;
+            await _apiJson("/api/expenses/bulk", {
+              method: "POST",
+              body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "set_payer", paid_by: payer }),
+            });
+            _toast(`👤 Zmieniono płatnika dla ${items.length} pozycji`);
+            if (window.AlfredLedger?.loadVehiclesPanel) await window.AlfredLedger.loadVehiclesPanel();
+          },
+        },
+        {
+          key: "veh_sec_bulk",
+          label: "📂 Przenieś sekcję",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const sec = window.prompt("Docelowa sekcja (purchases = Zakupy / bills = Opłaty / vehicles = Pojazdy):", "purchases");
+            if (!sec) return;
+            await _apiJson("/api/expenses/bulk", {
+              method: "POST",
+              body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "set_section", expense_section: sec }),
+            });
+            _toast(`📂 Przeniesiono ${items.length} pozycji`);
+            if (window.AlfredLedger?.loadVehiclesPanel) await window.AlfredLedger.loadVehiclesPanel();
+          },
+        },
+        {
+          key: "veh_del_bulk",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Trwale usunąć ${items.length} kosztów pojazdów?`,
+          run: async (items) => {
+            await _apiJson("/api/expenses/bulk", {
+              method: "POST",
+              body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "delete" }),
+            });
+            _toast(`🗑️ Usunięto: ${items.length}`);
+            if (window.AlfredLedger?.loadVehiclesPanel) await window.AlfredLedger.loadVehiclesPanel();
           },
         },
       ],

@@ -1069,13 +1069,15 @@
       </section>
 
       <!-- =================================================================
-           TAB 3c: WYDATKI I BUDŻET (POJEDYNCZE + POWTARZALNE + PARAGONY)
+           TAB 3c: WYDATKI I BUDŻET (ZAKUPY + OPŁATY + POJAZDY + DODAJ/SKAN)
            ================================================================= -->
       <section id="tab-expenses" class="tab-panel">
         <div class="subtab-bar" data-subtab-group="expenses">
           <button type="button" class="subtab-btn active" data-subtab="overview">📊 Podsumowanie i Rozliczenie</button>
-          <button type="button" class="subtab-btn" data-subtab="single">🧾 Wydatki pojedyncze i Paragony</button>
-          <button type="button" class="subtab-btn" data-subtab="recurring">🔁 Wydatki powtarzalne</button>
+          <button type="button" class="subtab-btn" data-subtab="add">➕ Dodaj wydatek / Skan</button>
+          <button type="button" class="subtab-btn" data-subtab="single">🛒 Zakupy i wydatki</button>
+          <button type="button" class="subtab-btn" data-subtab="recurring">🧾 Opłaty</button>
+          <button type="button" class="subtab-btn" data-subtab="vehicles">🚗 Pojazdy</button>
           <button type="button" class="subtab-btn" data-subtab="ereceipts">🏪 E-Paragony (Lidl / Biedronka)</button>
         </div>
 
@@ -1083,11 +1085,11 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>💰 Przegląd wydatków i stałych zobowiązań</h2>
-                <div class="muted-note mt-4">Zbiorcze zestawienie wydatków jednorazowych, paragonów (Signal + upload w panelu, lokalny OCR Gemma-4-12B), stałych i zmiennych rachunków powtarzalnych (kategoria pamięci <code>finance</code>).</div>
+                <h2>💰 Przegląd wydatków, opłat i pojazdów</h2>
+                <div class="muted-note mt-4">Zbiorcze zestawienie zakupów (paragony, e-paragony, faktury, potwierdzenia płatności), opłat (cyklicznych i jednorazowych) oraz kosztów pojazdów (kategoria pamięci <code>finance</code>).</div>
               </div>
               <div class="btn-row" style="flex-wrap:wrap;align-items:center;gap:6px">
-                <select id="exp-ov-period-mode" class="select-sm" title="Tryb okresu podsumowania (niezależny od pojedynczych paragonów)">
+                <select id="exp-ov-period-mode" class="select-sm" title="Tryb okresu podsumowania (niezależny od filtrów list)">
                   <option value="month" selected>📅 Miesiąc</option>
                   <option value="year">📆 Rok</option>
                   <option value="range">🗓️ Zakres dat</option>
@@ -1129,7 +1131,7 @@
               <button type="button" class="btn btn-secondary btn-xs" data-exp-preset="prev_year">Poprzedni rok</button>
               <button type="button" class="btn btn-secondary btn-xs" data-exp-preset="last_365d">Ostatnie 12 mies.</button>
               <button type="button" class="btn btn-secondary btn-xs" data-exp-preset="all">Cała historia</button>
-              <span class="muted-note" style="font-size:11px;margin-left:auto">Niezależny od filtrów pojedynczych paragonów</span>
+              <span class="muted-note" style="font-size:11px;margin-left:auto">Niezależny od filtrów list zakupów i pojazdów</span>
             </div>
             <div class="grid-4 mt-12" id="exp-kpi-cards"></div>
           </div>
@@ -1173,43 +1175,50 @@
 
           <div class="grid-2 mt-12">
             <div class="card">
-              <h3 id="exp-trend-title">📈 Trend miesięczny (ostatnie 6 miesięcy, PLN)</h3>
+              <h3 id="exp-trend-title">📈 Trend miesięczny — Zakupy vs Opłaty (ostatnie 6 miesięcy, PLN)</h3>
               <div id="exp-trend-chart" class="mt-8"></div>
             </div>
             <div class="card">
-              <h3>⏳ Najbliższe stałe i zmienne rachunki (14 dni)</h3>
+              <h3>⏳ Najbliższe opłaty (14 dni)</h3>
               <div id="exp-upcoming-list" class="kv-list mt-4"></div>
             </div>
           </div>
         </div>
 
-        <div id="subpanel-expenses-single" class="subpanel">
+        <div id="subpanel-expenses-add" class="subpanel">
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>📷 Dodaj wydatek pojedynczy przez upload paragonu (Gemini Vision / Gemma OCR)</h2>
-                <div class="muted-note mt-4">Przeciągnij zdjęcie paragonu, wybierz plik z dysku albo wklej ze schowka (<code>Ctrl+V</code>). Oryginał zapisuje się trwale na hoście (<code>/data/assets/receipts/</code>), a OCR odczytuje sklep, datę, kwotę, kategorię i pozycje. Ustawienie silnika obok działa globalnie dla <strong>Panelu Admina i Signala</strong>.</div>
+                <h2>📷 Skan / Upload dokumentu z automatyczną kategoryzacją AI</h2>
+                <div class="muted-note mt-4">Wgraj zdjęcie lub <strong>PDF</strong>: paragon, fakturę VAT, potwierdzenie płatności/przelewu, rachunek za media, fakturę za paliwo/serwis lub polisę OC/AC. Alfred odczyta dane, zachowa plik lokalnie (<code>/data/assets/receipts/</code>) i automatycznie przypisze sekcję (<strong>Zakupy</strong>, <strong>Opłaty</strong> lub <strong>Pojazdy</strong>).</div>
               </div>
               <div class="btn-row" style="gap:8px;flex-wrap:wrap">
-                <select id="exp-receipt-ocr-engine" title="Globalny silnik OCR paragonów (Panel Admina + Signal)" style="width:235px">
+                <select id="exp-receipt-ocr-engine" title="Globalny silnik OCR dokumentów (Panel Admina + Signal)" style="width:235px">
                   <option value="gemini_fallback_local">✨ Gemini Vision → fallback Gemma</option>
                   <option value="local_fallback_gemini">🏠 Gemma lokalnie → fallback Gemini</option>
-                  <option value="gemini_only">☁️ Tylko Gemini Vision</option>
-                  <option value="local_only">🔒 Tylko lokalnie (Gemma-4-12B)</option>
+                  <option value="gemini_only">☁️ Tylko Gemini Vision (obrazy + PDF)</option>
+                  <option value="local_only">🔒 Tylko lokalnie (Gemma-4-12B, obrazy)</option>
                 </select>
-                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px" title="Paragony prywatne (PRIVATE:*) zawsze przetwarzaj wyłącznie lokalnie na Gemmie"><input type="checkbox" id="exp-receipt-vault-local" checked /> 🔒 Sejfy lokalnie</label>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px" title="Dokumenty prywatne (PRIVATE:*) zawsze przetwarzaj wyłącznie lokalnie na Gemmie"><input type="checkbox" id="exp-receipt-vault-local" checked /> 🔒 Sejfy lokalnie</label>
               </div>
             </div>
-            <div id="exp-receipt-dropzone" class="mt-8" style="border:2px dashed var(--border);border-radius:10px;padding:14px 16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:rgba(56,189,248,.04);cursor:pointer">
+            <div id="exp-receipt-dropzone" class="mt-8" style="border:2px dashed var(--border);border-radius:10px;padding:16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:rgba(56,189,248,.04);cursor:pointer">
               <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:220px">
-                <span style="font-size:24px">🧾</span>
+                <span style="font-size:26px">📄</span>
                 <div>
-                  <div style="font-weight:600">Upuść zdjęcie paragonu tutaj, kliknij aby wybrać plik lub wklej (Ctrl+V)</div>
-                  <div class="muted-note" style="font-size:12px">JPG / PNG / WebP (do 15 MiB) • Płatnik i „Dotyczy” ustawione domyślnie obok</div>
+                  <div style="font-weight:600">Upuść skan (paragon, faktura, potwierdzenie, polisa, PDF), kliknij lub wklej (Ctrl+V)</div>
+                  <div class="muted-note" style="font-size:12px">JPG / PNG / WebP / PDF (do 15 MiB) • Auto-kategoryzacja rozpozna: Zakupy, Opłaty, Pojazdy (paliwo/serwis/OC)</div>
                 </div>
               </div>
               <div class="btn-row" style="gap:8px;flex-wrap:wrap" onclick="event.stopPropagation()">
-                <input type="file" id="exp-receipt-file" accept="image/*" style="display:none" />
+                <input type="file" id="exp-receipt-file" accept="image/*,.pdf,application/pdf" style="display:none" />
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px" title="Automatycznie wykryj sekcję (Zakupy / Opłaty / Pojazdy), typ dokumentu, pojazd i kategorię"><input type="checkbox" id="exp-receipt-autocat" checked /> 🤖 Auto-kategoryzacja</label>
+                <select id="exp-receipt-target-section" title="Docelowa sekcja dla skanu (Auto = wykryj automatycznie)" style="width:168px">
+                  <option value="auto">🤖 Auto (wykryj ze skanu)</option>
+                  <option value="purchases">🛒 Zakupy i wydatki</option>
+                  <option value="bills">🧾 Opłaty</option>
+                  <option value="vehicles">🚗 Pojazdy</option>
+                </select>
                 <select id="exp-receipt-payer" title="Płatnik (domownik)" style="width:118px">
                   <option value="przemek">👤 Przemek</option>
                   <option value="marta">👤 Marta</option>
@@ -1228,7 +1237,7 @@
                   <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Marta</option>
                 </select>
                 <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px" title="Zapisz automatycznie od razu po odczycie OCR bez ręcznego zatwierdzania"><input type="checkbox" id="exp-receipt-autosave" /> Auto-zapis</label>
-                <button type="button" id="btn-exp-receipt-browse" class="btn btn-primary btn-sm">📷 Wybierz paragon…</button>
+                <button type="button" id="btn-exp-receipt-browse" class="btn btn-primary btn-sm">📷 Wybierz plik / skan…</button>
               </div>
             </div>
             <div id="exp-receipt-upload-status" class="mt-8"></div>
@@ -1237,141 +1246,120 @@
           <div class="card mt-12">
             <div class="card-header">
               <div>
-                <h2>🧾 Wydatki pojedyncze i paragony</h2>
-                <div class="muted-note mt-4">Każdy wydatek ma <strong>Płatnika</strong> (domownik, który zapłacił) oraz pole <strong>Dotyczy</strong> (Wspólne, Dom, Romek, Przemek, Marta). Kliknij <strong>✏️</strong>, aby zmodyfikować wszystkie pola dowolnego wydatku.</div>
+                <h2>✍️ Dodaj ręcznie lub zatwierdź odczytany skan</h2>
+                <div class="muted-note mt-4">Wybierz docelową sekcję poniżej (przy włączonej auto-kategoryzacji skan sam przełączy właściwy tryb i wypełni pola).</div>
               </div>
-              <button type="button" id="btn-exp-export-csv-single" class="btn btn-secondary btn-sm">⬇️ Eksport CSV</button>
             </div>
 
-            <form id="exp-add-form" class="mt-8" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+            <div id="exp-add-mode-bar" class="exp-add-mode-bar mt-8" role="tablist">
+              <button type="button" class="btn btn-primary btn-sm exp-add-mode-btn active" data-add-mode="purchases">🛒 Zakupy i wydatki</button>
+              <button type="button" class="btn btn-secondary btn-sm exp-add-mode-btn" data-add-mode="bill_onetime">🧾 Opłata jednorazowa</button>
+              <button type="button" class="btn btn-secondary btn-sm exp-add-mode-btn" data-add-mode="bill_recurring">🔁 Opłata cykliczna / z terminem</button>
+              <button type="button" class="btn btn-secondary btn-sm exp-add-mode-btn" data-add-mode="vehicles">🚗 Pojazdy (auto / motocykl)</button>
+            </div>
+
+            <form id="exp-add-form" class="mt-12" style="display:flex;flex-direction:column;gap:10px">
               <input type="hidden" id="exp-add-receipt-uri" value="" />
-              <input type="text" id="exp-add-title" placeholder="Opis wydatku (np. Kolacja w restauracji, Zakupy)…" style="flex:2;min-width:190px" required />
-              <input type="text" id="exp-add-amount" placeholder="Kwota (np. 145,50)" style="width:125px" required />
-              <select id="exp-add-currency" style="width:76px" title="Waluta">
-                <option value="PLN">PLN</option>
-                <option value="EUR">EUR</option>
-                <option value="USD">USD</option>
-                <option value="GBP">GBP</option>
-                <option value="CHF">CHF</option>
-              </select>
-              <select id="exp-add-cat" style="width:160px">
-                <option value="">Auto-kategoria</option>
-                <option value="spożywcze">spożywcze</option>
-                <option value="dom i rachunki">dom i rachunki</option>
-                <option value="przedszkole i dziecko">przedszkole i dziecko</option>
-                <option value="zdrowie">zdrowie</option>
-                <option value="transport i auto">transport i auto</option>
-                <option value="rozrywka i wyjścia">rozrywka i wyjścia</option>
-                <option value="ubrania">ubrania</option>
-                <option value="subskrypcje">subskrypcje</option>
-                <option value="inne">inne</option>
-              </select>
-              <input type="text" id="exp-add-merchant" placeholder="Sklep / Odbiorca" style="width:135px" />
-              <select id="exp-add-payer" style="width:125px" title="Płatnik (domownik który płacił)">
-                <option value="przemek">Płatnik: Przemek</option>
-                <option value="marta">Płatnik: Marta</option>
-              </select>
-              <select id="exp-add-ben" style="width:140px" title="Kogo/czego dotyczy wydatek">
-                <option value="wspolne">Dotyczy: 👥 Wspólne</option>
-                <option value="dom">Dotyczy: 🏠 Dom</option>
-                <option value="romek">Dotyczy: 🧒 Romek</option>
-                <option value="przemek">Dotyczy: 👤 Przemek</option>
-                <option value="marta">Dotyczy: 👤 Marta</option>
-              </select>
-              <input type="date" id="exp-add-date" style="width:140px" />
-              <select id="exp-add-scope" style="width:125px">
-                <option value="HOUSEHOLD">🏠 Dom</option>
-                <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Przemek</option>
-                <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Marta</option>
-              </select>
-              <input type="text" id="exp-add-notes" placeholder="Notatka…" style="width:140px" />
-              <span id="exp-add-receipt-badge" class="pill pill-ok hidden" style="display:inline-flex;align-items:center;gap:4px">🧾 Paragon podpięty <button type="button" id="btn-exp-add-receipt-clear" style="background:none;border:0;color:inherit;cursor:pointer;padding:0 2px" title="Odepnij paragon">✕</button></span>
-              <button type="submit" class="btn btn-primary btn-sm">➕ Zapisz wydatek</button>
+              <input type="hidden" id="exp-add-section" value="purchases" />
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+                <input type="text" id="exp-add-title" placeholder="Opis (np. Zakupy Lidl, Faktura za okulary, Tankowanie Orlen, Podatek)…" style="flex:2;min-width:210px" required />
+                <input type="text" id="exp-add-amount" placeholder="Kwota (np. 145,50)" style="width:130px" required />
+                <select id="exp-add-currency" style="width:76px" title="Waluta">
+                  <option value="PLN">PLN</option>
+                  <option value="EUR">EUR</option>
+                  <option value="USD">USD</option>
+                  <option value="GBP">GBP</option>
+                  <option value="CHF">CHF</option>
+                </select>
+                <select id="exp-add-cat" style="width:165px">
+                  <option value="">Auto-kategoria</option>
+                  <option value="spożywcze">spożywcze</option>
+                  <option value="dom i rachunki">dom i rachunki</option>
+                  <option value="przedszkole i dziecko">przedszkole i dziecko</option>
+                  <option value="zdrowie">zdrowie</option>
+                  <option value="transport i auto">transport i auto</option>
+                  <option value="rozrywka i wyjścia">rozrywka i wyjścia</option>
+                  <option value="ubrania">ubrania</option>
+                  <option value="subskrypcje">subskrypcje</option>
+                  <option value="inne">inne</option>
+                </select>
+                <input type="text" id="exp-add-merchant" placeholder="Sklep / Odbiorca / Warsztat" style="width:165px" />
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+                <select id="exp-add-doc-type" style="width:170px" title="Typ dokumentu źródłowego">
+                  <option value="manual">✍️ Wpis ręczny</option>
+                  <option value="receipt">🧾 Paragon</option>
+                  <option value="invoice">📄 Faktura</option>
+                  <option value="payment_confirmation">🏦 Potwierdzenie płatności</option>
+                  <option value="bill">💡 Rachunek / opłata</option>
+                  <option value="policy">🛡️ Polisa</option>
+                  <option value="other">📎 Inny dokument</option>
+                </select>
+                <input type="text" id="exp-add-doc-number" placeholder="Nr faktury / polisy (opcj.)" style="width:160px" />
+                <select id="exp-add-payer" style="width:130px" title="Płatnik (domownik który płacił)">
+                  <option value="przemek">Płatnik: Przemek</option>
+                  <option value="marta">Płatnik: Marta</option>
+                </select>
+                <select id="exp-add-ben" style="width:145px" title="Kogo/czego dotyczy wydatek">
+                  <option value="wspolne">Dotyczy: 👥 Wspólne</option>
+                  <option value="dom">Dotyczy: 🏠 Dom</option>
+                  <option value="romek">Dotyczy: 🧒 Romek</option>
+                  <option value="przemek">Dotyczy: 👤 Przemek</option>
+                  <option value="marta">Dotyczy: 👤 Marta</option>
+                </select>
+                <input type="date" id="exp-add-date" style="width:140px" title="Data wydatku / dokumentu" />
+                <select id="exp-add-scope" style="width:125px">
+                  <option value="HOUSEHOLD">🏠 Dom</option>
+                  <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Przemek</option>
+                  <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Marta</option>
+                </select>
+                <input type="text" id="exp-add-notes" placeholder="Notatka…" style="flex:1;min-width:140px" />
+              </div>
+
+              <div id="exp-add-vehicle-fields" class="exp-ctx-subbox hidden">
+                <div class="muted-note" style="font-size:12px;margin-bottom:6px">🚗 <strong>Szczegóły kosztu pojazdu</strong> — przebieg oraz data ważności OC/AC i przeglądu automatycznie aktualizują kartę pojazdu w Garażu.</div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+                  <select id="exp-add-vehicle-id" style="min-width:190px" title="Wybierz pojazd z garażu">
+                    <option value="">🚗 Bez przypisanego pojazdu</option>
+                  </select>
+                  <button type="button" id="btn-exp-add-new-vehicle" class="btn btn-secondary btn-xs" title="Dodaj nowy samochód lub motocykl">➕ Nowy pojazd</button>
+                  <select id="exp-add-vehicle-type" style="width:185px" title="Rodzaj kosztu pojazdu">
+                    <option value="fuel">⛽ Paliwo / ładowanie</option>
+                    <option value="service">🔧 Serwis i naprawy</option>
+                    <option value="insurance">🛡️ Ubezpieczenie (OC/AC)</option>
+                    <option value="inspection">📋 Przegląd techniczny (SKP)</option>
+                    <option value="tires">🛞 Opony i wulkanizacja</option>
+                    <option value="parts">⚙️ Części i akcesoria</option>
+                    <option value="wash">🧼 Myjnia i kosmetyka</option>
+                    <option value="tolls">🛣️ Autostrady i parking</option>
+                    <option value="tax_fees">🏛️ Podatki i rejestracja</option>
+                    <option value="other">🚗 Inne (pojazd)</option>
+                  </select>
+                  <input type="number" id="exp-add-odometer" min="0" step="1" placeholder="Przebieg (km)" style="width:130px" title="Aktualny przebieg pojazdu w km" />
+                  <input type="text" id="exp-add-fuel-liters" placeholder="Paliwo (L, np. 42,5)" style="width:138px" title="Ilość zatankowanego paliwa w litrach" />
+                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px" title="Data ważności polisy OC/AC lub badania technicznego">Ważne do: <input type="date" id="exp-add-valid-until" style="width:136px" /></label>
+                </div>
+              </div>
+
+              <div id="exp-add-bill-onetime-opts" class="exp-ctx-subbox hidden">
+                <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+                  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+                    <input type="checkbox" id="exp-add-bill-schedule" />
+                    <strong>📅 Zaplanuj jako nieopłaconą opłatę z terminem i przypomnieniem</strong>
+                    <span class="muted-note">(trafi do harmonogramu w „Opłaty” jako jednorazowa — odznacz, jeśli już zapłacone)</span>
+                  </label>
+                  <label id="exp-add-bill-remind-wrap" class="hidden" style="display:inline-flex;align-items:center;gap:4px;font-size:12px">Przypomnij <input type="number" id="exp-add-bill-remind" value="3" min="0" max="30" style="width:50px" /> d przed</label>
+                </div>
+              </div>
+
+              <div class="btn-row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap">
+                <span id="exp-add-receipt-badge" class="pill pill-ok hidden" style="display:inline-flex;align-items:center;gap:4px;margin-right:auto">📄 Załącznik podpięty <button type="button" id="btn-exp-add-receipt-clear" style="background:none;border:0;color:inherit;cursor:pointer;padding:0 2px" title="Odepnij dokument">✕</button></span>
+                <button type="submit" id="btn-exp-add-submit" class="btn btn-primary">➕ Zapisz wydatek</button>
+              </div>
             </form>
 
-            <div class="btn-row mt-12" style="flex-wrap:wrap">
-              <select id="exp-single-filter-scope" title="Zakres pojedynczych wydatków (niezależny od podsumowania)">
-                <option value="">Wszystkie widoczne</option>
-                <option value="HOUSEHOLD">🏠 Dom (HOUSEHOLD)</option>
-                <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
-                <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
-              </select>
-              <select id="exp-filter-cat">
-                <option value="all">Wszystkie kategorie</option>
-                <option value="spożywcze">spożywcze</option>
-                <option value="dom i rachunki">dom i rachunki</option>
-                <option value="przedszkole i dziecko">przedszkole i dziecko</option>
-                <option value="zdrowie">zdrowie</option>
-                <option value="transport i auto">transport i auto</option>
-                <option value="rozrywka i wyjścia">rozrywka i wyjścia</option>
-                <option value="ubrania">ubrania</option>
-                <option value="subskrypcje">subskrypcje</option>
-                <option value="inne">inne</option>
-              </select>
-              <select id="exp-filter-payer">
-                <option value="all">Wszyscy płatnicy</option>
-                <option value="przemek">Płatnik: Przemek</option>
-                <option value="marta">Płatnik: Marta</option>
-              </select>
-              <select id="exp-filter-ben">
-                <option value="all">Dotyczy: wszystko</option>
-                <option value="wspolne">👥 Wspólne</option>
-                <option value="dom">🏠 Dom</option>
-                <option value="romek">🧒 Romek</option>
-                <option value="przemek">👤 Przemek</option>
-                <option value="marta">👤 Marta</option>
-              </select>
-              <select id="exp-filter-source">
-                <option value="all">Wszystkie źródła</option>
-                <option value="eparagon_lidl">🟡 Lidl Plus (e-paragon)</option>
-                <option value="eparagon_biedronka">🐞 Biedronka (e-paragon)</option>
-                <option value="receipt">🧾 Paragon (OCR)</option>
-                <option value="manual">✍️ Ręczny</option>
-                <option value="recurring">🔁 Powtarzalny</option>
-                <option value="voice">🎤 Głos</option>
-                <option value="signal">💬 Signal</option>
-                <option value="shopping">🛒 Lista zakupów</option>
-              </select>
-              <button type="button" id="btn-exp-single-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
-            </div>
-
-            <div id="exp-single-filter-summary" class="exp-single-stats-bar mt-8" aria-live="polite"></div>
-
-            <div id="exp-receipt-preview" class="mt-8"></div>
-
-            <div class="table-wrap mt-8">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Data</th>
-                    <th>Opis i Sklep</th>
-                    <th>Kwota</th>
-                    <th>Kategoria</th>
-                    <th>Płatnik → Dotyczy</th>
-                    <th>Zakres / Źródło</th>
-                    <th>Akcje</th>
-                  </tr>
-                </thead>
-                <tbody id="expenses-single-tbody">
-                  <tr><td colspan="7" class="muted-note">Ładowanie wydatków…</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <div id="subpanel-expenses-recurring" class="subpanel">
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>🔁 Wydatki powtarzalne (stałe i zmienne rachunki / subskrypcje)</h2>
-                <div class="muted-note mt-4">Czynsz, przedszkole, prąd, gaz, internet, subskrypcje. Zostaw kwotę pustą (lub zaznacz <strong>Kwota zmienna</strong>) dla zmiennych rachunków jak prąd/woda — Alfred przypomni przed terminem, a przy księgowaniu zapyta o rzeczywistą kwotę. Kliknij <strong>✏️</strong>, aby edytować wszystkie pola.</div>
-              </div>
-              <button type="button" id="btn-rec-materialize" class="btn btn-secondary btn-sm">⚡ Nalicz należne stałe teraz</button>
-            </div>
-
-            <form id="rec-add-form" class="mt-8" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-              <input type="text" id="rec-add-title" placeholder="Nazwa (np. Prąd, Czynsz, Przedszkole Romka, Netflix)…" style="flex:2;min-width:190px" required />
+            <form id="rec-add-form" class="mt-12 hidden" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+              <input type="text" id="rec-add-title" placeholder="Nazwa opłaty (np. Prąd, Czynsz, Przedszkole, OC samochodu, Podatek)…" style="flex:2;min-width:210px" required />
               <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px" title="Zaznacz gdy rachunek ma co okres inną kwotę (np. prąd, gaz)"><input type="checkbox" id="rec-add-variable" /> Kwota zmienna</label>
               <input type="text" id="rec-add-amount" placeholder="Kwota (opcjonalnie)" style="width:130px" />
               <select id="rec-add-currency" style="width:76px" title="Waluta">
@@ -1392,21 +1380,26 @@
                 <option value="ubrania">ubrania</option>
                 <option value="inne">inne</option>
               </select>
-              <input type="text" id="rec-add-merchant" placeholder="Odbiorca / Dostawca" style="width:135px" />
-              <select id="rec-add-cadence" style="width:122px">
-                <option value="monthly">Co miesiąc</option>
-                <option value="weekly">Co tydzień</option>
-                <option value="quarterly">Co kwartał</option>
-                <option value="yearly">Co rok</option>
-                <option value="daily">Codziennie</option>
+              <input type="text" id="rec-add-merchant" placeholder="Odbiorca / Dostawca" style="width:140px" />
+              <select id="rec-add-cadence" style="width:145px" title="Częstotliwość (w tym opłata jednorazowa z terminem)">
+                <option value="monthly">🔁 Co miesiąc</option>
+                <option value="once">1️⃣ Jednorazowa</option>
+                <option value="weekly">🔁 Co tydzień</option>
+                <option value="quarterly">🔁 Co kwartał</option>
+                <option value="yearly">🔁 Co rok</option>
+                <option value="daily">🔁 Codziennie</option>
               </select>
-              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px" title="Co ile okresów (np. 2 = co 2 miesiące)">× <input type="number" id="rec-add-interval" value="1" min="1" max="24" style="width:46px" /></label>
+              <label id="rec-add-interval-wrap" style="display:inline-flex;align-items:center;gap:4px;font-size:12px" title="Co ile okresów (np. 2 = co 2 miesiące)">× <input type="number" id="rec-add-interval" value="1" min="1" max="24" style="width:46px" /></label>
               <input type="number" id="rec-add-dom" min="1" max="31" placeholder="Dzień (1-31)" style="width:98px" />
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px" title="Termin płatności (szczególnie dla jednorazowych lub pierwszego cyklu)">Termin: <input type="date" id="rec-add-due-date" style="width:136px" /></label>
+              <select id="rec-add-vehicle-id" style="width:165px" title="Opcjonalnie powiąż opłatę z pojazdem (np. OC/AC, leasing, parking)">
+                <option value="">🚗 Bez pojazdu (opcj.)</option>
+              </select>
               <select id="rec-add-payer" style="width:125px" title="Płatnik (domownik który opłaca rachunek)">
                 <option value="przemek">Płatnik: Przemek</option>
                 <option value="marta">Płatnik: Marta</option>
               </select>
-              <select id="rec-add-ben" style="width:140px" title="Kogo/czego dotyczy wydatek">
+              <select id="rec-add-ben" style="width:140px" title="Kogo/czego dotyczy opłata">
                 <option value="dom">Dotyczy: 🏠 Dom</option>
                 <option value="wspolne">Dotyczy: 👥 Wspólne</option>
                 <option value="romek">Dotyczy: 🧒 Romek</option>
@@ -1420,9 +1413,133 @@
               </select>
               <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px"><input type="checkbox" id="rec-add-autolog" checked /> Auto-księguj</label>
               <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px">Przypomnij <input type="number" id="rec-add-remind" value="3" min="0" max="30" style="width:48px" /> d przed</label>
-              <input type="text" id="rec-add-notes" placeholder="Notatka…" style="width:130px" />
-              <button type="submit" class="btn btn-primary btn-sm">➕ Dodaj powtarzalny</button>
+              <input type="text" id="rec-add-notes" placeholder="Notatka…" style="width:145px" />
+              <button type="submit" class="btn btn-primary btn-sm">➕ Dodaj opłatę</button>
             </form>
+
+            <div id="exp-add-last-saved" class="mt-8"></div>
+          </div>
+        </div>
+
+        <div id="subpanel-expenses-single" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🛒 Zakupy i wydatki</h2>
+                <div class="muted-note mt-4">Paragony, e-paragony (Lidl / Biedronka), <strong>faktury</strong>, <strong>potwierdzenia płatności</strong> i inne zakupy. Kliknij <strong>✏️</strong>, aby edytować dowolny wpis lub przenieść go do Opłat / Pojazdów.</div>
+              </div>
+              <div class="btn-row" style="gap:6px">
+                <button type="button" class="btn btn-primary btn-sm" data-goto-exp-add="purchases">➕ Dodaj wydatek / Skan</button>
+                <button type="button" id="btn-exp-export-csv-single" class="btn btn-secondary btn-sm">⬇️ Eksport CSV</button>
+              </div>
+            </div>
+
+            <div class="btn-row mt-12" style="flex-wrap:wrap">
+              <select id="exp-filter-section" title="Zakres sekcji wydatków">
+                <option value="purchases" selected>🛒 Zakupy i wydatki</option>
+                <option value="all">🌐 Wszystkie sekcje (+ Opłaty i Pojazdy)</option>
+                <option value="bills">🧾 Tylko Opłaty</option>
+                <option value="vehicles">🚗 Tylko Pojazdy</option>
+              </select>
+              <select id="exp-single-filter-scope" title="Zakres pamięci (niezależny od podsumowania)">
+                <option value="">Wszystkie widoczne</option>
+                <option value="HOUSEHOLD">🏠 Dom (HOUSEHOLD)</option>
+                <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
+                <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
+              </select>
+              <select id="exp-filter-cat">
+                <option value="all">Wszystkie kategorie</option>
+                <option value="spożywcze">spożywcze</option>
+                <option value="dom i rachunki">dom i rachunki</option>
+                <option value="przedszkole i dziecko">przedszkole i dziecko</option>
+                <option value="zdrowie">zdrowie</option>
+                <option value="transport i auto">transport i auto</option>
+                <option value="rozrywka i wyjścia">rozrywka i wyjścia</option>
+                <option value="ubrania">ubrania</option>
+                <option value="subskrypcje">subskrypcje</option>
+                <option value="inne">inne</option>
+              </select>
+              <select id="exp-filter-doc-type" title="Typ dokumentu (paragon, faktura, potwierdzenie płatności…)">
+                <option value="all">Wszystkie dokumenty</option>
+                <option value="receipt">🧾 Paragon</option>
+                <option value="ereceipt">🏪 E-paragon</option>
+                <option value="invoice">📄 Faktura</option>
+                <option value="payment_confirmation">🏦 Potwierdzenie płatności</option>
+                <option value="bill">💡 Rachunek / opłata</option>
+                <option value="policy">🛡️ Polisa</option>
+                <option value="manual">✍️ Wpis ręczny</option>
+              </select>
+              <select id="exp-filter-payer">
+                <option value="all">Wszyscy płatnicy</option>
+                <option value="przemek">Płatnik: Przemek</option>
+                <option value="marta">Płatnik: Marta</option>
+              </select>
+              <select id="exp-filter-ben">
+                <option value="all">Dotyczy: wszystko</option>
+                <option value="wspolne">👥 Wspólne</option>
+                <option value="dom">🏠 Dom</option>
+                <option value="romek">🧒 Romek</option>
+                <option value="przemek">👤 Przemek</option>
+                <option value="marta">👤 Marta</option>
+              </select>
+              <select id="exp-filter-source">
+                <option value="all">Wszystkie źródła</option>
+                <option value="eparagon_lidl">🟡 Lidl Plus (e-paragon)</option>
+                <option value="eparagon_biedronka">🐞 Biedronka (e-paragon)</option>
+                <option value="receipt">🧾 Paragon (OCR)</option>
+                <option value="invoice">📄 Faktura</option>
+                <option value="payment_confirmation">🏦 Potwierdzenie płatności</option>
+                <option value="bill">💡 Opłata / rachunek</option>
+                <option value="bill_onetime">1️⃣ Opłata jednorazowa</option>
+                <option value="manual">✍️ Ręczny</option>
+                <option value="recurring">🔁 Opłata cykliczna</option>
+                <option value="voice">🎤 Głos</option>
+                <option value="signal">💬 Signal</option>
+                <option value="shopping">🛒 Lista zakupów</option>
+              </select>
+              <button type="button" id="btn-exp-single-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
+            </div>
+
+            <div id="exp-single-filter-summary" class="exp-single-stats-bar mt-8" aria-live="polite"></div>
+
+            <div id="exp-receipt-preview" class="mt-8"></div>
+
+            <div class="table-wrap mt-8">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>Opis i Sklep / Dokument</th>
+                    <th>Kwota</th>
+                    <th>Kategoria</th>
+                    <th>Płatnik → Dotyczy</th>
+                    <th>Zakres / Źródło</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="expenses-single-tbody">
+                  <tr><td colspan="7" class="muted-note">Ładowanie zakupów i wydatków…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="subpanel-expenses-recurring" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🧾 Opłaty — cykliczne i jednorazowe</h2>
+                <div class="muted-note mt-4">Czynsz, prąd, gaz, internet, przedszkole, subskrypcje oraz <strong>opłaty jednorazowe</strong> (np. podatki, wyrównania, opłaty skarbowe). Opłaty o zmiennej kwocie nie wymagają wpisanej kwoty — Alfred przypomni przed terminem.</div>
+              </div>
+              <div class="btn-row" style="gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn btn-primary btn-sm" data-goto-exp-add="bill_recurring">➕ Dodaj opłatę cykliczną</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-goto-exp-add="bill_onetime">➕ Jednorazowa opłata / Skan</button>
+                <button type="button" id="btn-rec-materialize" class="btn btn-secondary btn-sm">⚡ Nalicz należne stałe teraz</button>
+              </div>
+            </div>
+
+            <div id="exp-bills-summary-bar" class="exp-single-stats-bar mt-8" aria-live="polite"></div>
 
             <div class="btn-row mt-12" style="flex-wrap:wrap">
               <select id="rec-filter-payer">
@@ -1439,11 +1556,13 @@
                 <option value="marta">👤 Marta</option>
               </select>
               <select id="rec-filter-type">
-                <option value="all">Wszystkie (stałe i zmienne)</option>
+                <option value="all">Wszystkie opłaty</option>
+                <option value="recurring">🔁 Tylko cykliczne</option>
+                <option value="once">1️⃣ Tylko jednorazowe (zaplanowane)</option>
                 <option value="fixed">💵 Tylko stała kwota</option>
                 <option value="variable">〰️ Tylko kwota zmienna</option>
                 <option value="active">✅ Tylko aktywne</option>
-                <option value="paused">⏸️ Tylko wstrzymane</option>
+                <option value="paused">⏸️ Wstrzymane / opłacone</option>
               </select>
               <button type="button" id="btn-rec-filter-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
             </div>
@@ -1452,20 +1571,141 @@
               <table>
                 <thead>
                   <tr>
-                    <th>Następny termin</th>
+                    <th>Termin</th>
                     <th>Nazwa i Odbiorca</th>
                     <th>Kwota / mies.</th>
-                    <th>Harmonogram</th>
+                    <th>Harmonogram / Typ</th>
                     <th>Kategoria / Płatnik → Dotyczy</th>
                     <th>Zakres / Stan</th>
                     <th>Akcje</th>
                   </tr>
                 </thead>
                 <tbody id="expenses-recurring-tbody">
-                  <tr><td colspan="7" class="muted-note">Ładowanie wydatków powtarzalnych…</td></tr>
+                  <tr><td colspan="7" class="muted-note">Ładowanie opłat…</td></tr>
                 </tbody>
               </table>
             </div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h3>📚 Zaksięgowane opłaty (jednorazowe i opłacone cykliczne)</h3>
+                <div class="muted-note mt-4">Historia opłaconych rachunków, faktur za media, podatków oraz zaksięgowanych rat cyklicznych — te kwoty zasilają segment <strong>„Opłaty”</strong> na wykresie trendu miesięcznego.</div>
+              </div>
+              <button type="button" id="btn-bills-export-csv" class="btn btn-secondary btn-sm">⬇️ Eksport CSV (Opłaty)</button>
+            </div>
+            <div id="exp-bills-history-summary" class="exp-single-stats-bar mt-8" aria-live="polite"></div>
+            <div id="exp-bills-receipt-preview" class="mt-8"></div>
+            <div class="table-wrap mt-8">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>Opis i Odbiorca / Dokument</th>
+                    <th>Kwota</th>
+                    <th>Kategoria</th>
+                    <th>Płatnik → Dotyczy</th>
+                    <th>Zakres / Typ</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="expenses-bills-history-tbody">
+                  <tr><td colspan="7" class="muted-note">Ładowanie historii opłat…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="subpanel-expenses-vehicles" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🚗 Garaż — Samochody i Motocykle</h2>
+                <div class="muted-note mt-4">Zarządzaj pojazdami domowymi, śledź przebiegi, średnie spalanie (L/100 km) oraz terminy ważności <strong>ubezpieczenia OC/AC</strong> i <strong>przeglądu technicznego</strong>.</div>
+              </div>
+              <div class="btn-row" style="gap:6px;flex-wrap:wrap">
+                <button type="button" id="btn-veh-add-open" class="btn btn-primary btn-sm">➕ Dodaj pojazd</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-goto-exp-add="vehicles">📷 Dodaj koszt / Skan paliwa lub faktury</button>
+              </div>
+            </div>
+            <div id="vehicles-garage-grid" class="vehicles-grid mt-12">
+              <div class="muted-note">Ładowanie garażu pojazdów…</div>
+            </div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2>⛽ Wydatki na pojazdy (paliwo, serwis, ubezpieczenia, przeglądy, opony)</h2>
+                <div class="muted-note mt-4">Pełna historia kosztów eksploatacyjnych samochodów i motocykli z podglądem faktur, paragonów, przebiegów i zużycia paliwa.</div>
+              </div>
+              <button type="button" id="btn-veh-export-csv" class="btn btn-secondary btn-sm">⬇️ Eksport CSV</button>
+            </div>
+
+            <div class="btn-row mt-12" style="flex-wrap:wrap">
+              <select id="veh-filter-vehicle" title="Filtruj po pojeździe">
+                <option value="all">🚗 Wszystkie pojazdy</option>
+              </select>
+              <select id="veh-filter-type" title="Filtruj po rodzaju kosztu pojazdu">
+                <option value="all">Wszystkie typy kosztów</option>
+                <option value="fuel">⛽ Paliwo / ładowanie</option>
+                <option value="service">🔧 Serwis i naprawy</option>
+                <option value="insurance">🛡️ Ubezpieczenie (OC/AC)</option>
+                <option value="inspection">📋 Przegląd techniczny</option>
+                <option value="tires">🛞 Opony i wulkanizacja</option>
+                <option value="parts">⚙️ Części i akcesoria</option>
+                <option value="wash">🧼 Myjnia i kosmetyka</option>
+                <option value="tolls">🛣️ Autostrady i parking</option>
+                <option value="tax_fees">🏛️ Podatki i rejestracja</option>
+                <option value="other">🚗 Inne</option>
+              </select>
+              <select id="veh-filter-payer">
+                <option value="all">Wszyscy płatnicy</option>
+                <option value="przemek">Płatnik: Przemek</option>
+                <option value="marta">Płatnik: Marta</option>
+              </select>
+              <select id="veh-filter-scope" title="Zakres pamięci">
+                <option value="">Wszystkie widoczne</option>
+                <option value="HOUSEHOLD">🏠 Dom (HOUSEHOLD)</option>
+                <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
+                <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
+              </select>
+              <button type="button" id="btn-veh-filter-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
+            </div>
+
+            <div id="exp-vehicles-filter-summary" class="exp-single-stats-bar mt-8" aria-live="polite"></div>
+            <div id="exp-vehicles-receipt-preview" class="mt-8"></div>
+
+            <div class="table-wrap mt-8">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>Pojazd i Opis / Warsztat</th>
+                    <th>Typ kosztu</th>
+                    <th>Kwota / Paliwo / km</th>
+                    <th>Płatnik → Dotyczy</th>
+                    <th>Dokument / Zakres</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="expenses-vehicles-tbody">
+                  <tr><td colspan="7" class="muted-note">Ładowanie wydatków na pojazdy…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="vehicles-recurring-card" class="card mt-12 hidden">
+            <div class="card-header">
+              <div>
+                <h3>🔁 Cykliczne opłaty powiązane z pojazdami</h3>
+                <div class="muted-note mt-4">Polisy OC/AC, miejsce postojowe, leasing lub abonamenty powiązane z pojazdami w zakładce <strong>Opłaty</strong>.</div>
+              </div>
+            </div>
+            <div id="vehicles-recurring-list" class="kv-list mt-8"></div>
           </div>
         </div>
 
@@ -5545,13 +5785,13 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
     </div>
   </div>
 
-  <!-- Modal: Edit Single Expense (All Fields + Receipt Attachment) -->
+  <!-- Modal: Edit Expense (All Fields + Section + Document + Vehicle + Receipt Attachment) -->
   <div id="expense-edit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card" style="max-width:780px">
+    <div class="modal-card" style="max-width:800px">
       <div class="card-header">
         <div>
-          <h2 id="exp-edit-modal-title">✏️ Edycja wydatku pojedynczego</h2>
-          <div id="exp-edit-modal-sub" class="muted-note mt-4">Zmiany od razu aktualizują tabelę wydatków oraz pamięć L3 (<code>finance</code>).</div>
+          <h2 id="exp-edit-modal-title">✏️ Edycja wydatku</h2>
+          <div id="exp-edit-modal-sub" class="muted-note mt-4">Zmiany od razu aktualizują tabelę wydatków, kartę pojazdu oraz pamięć L3 (<code>finance</code>).</div>
         </div>
         <button type="button" id="btn-exp-edit-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
       </div>
@@ -5562,6 +5802,27 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <div class="edit-field-row" style="grid-column:1/-1">
             <label>Opis wydatku *</label>
             <input type="text" id="exp-edit-title" required />
+          </div>
+          <div class="edit-field-row">
+            <label>Sekcja</label>
+            <select id="exp-edit-section">
+              <option value="purchases">🛒 Zakupy i wydatki</option>
+              <option value="bills">🧾 Opłaty</option>
+              <option value="vehicles">🚗 Pojazdy</option>
+            </select>
+          </div>
+          <div class="edit-field-row">
+            <label>Typ dokumentu</label>
+            <select id="exp-edit-doc-type">
+              <option value="receipt">🧾 Paragon</option>
+              <option value="ereceipt">🏪 E-paragon</option>
+              <option value="invoice">📄 Faktura</option>
+              <option value="payment_confirmation">🏦 Potwierdzenie płatności</option>
+              <option value="bill">💡 Rachunek / opłata</option>
+              <option value="policy">🛡️ Polisa</option>
+              <option value="manual">✍️ Wpis ręczny</option>
+              <option value="other">📎 Inny dokument</option>
+            </select>
           </div>
           <div class="edit-field-row">
             <label>Kwota *</label>
@@ -5593,8 +5854,16 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </select>
           </div>
           <div class="edit-field-row">
-            <label>Sklep / Odbiorca</label>
+            <label>Sklep / Odbiorca / Warsztat</label>
             <input type="text" id="exp-edit-merchant" />
+          </div>
+          <div class="edit-field-row">
+            <label>Nr dokumentu / faktury (opcjonalnie)</label>
+            <input type="text" id="exp-edit-doc-number" placeholder="np. FV/2026/12/001" />
+          </div>
+          <div class="edit-field-row">
+            <label>Data wydatku</label>
+            <input type="date" id="exp-edit-date" />
           </div>
           <div class="edit-field-row">
             <label>Płatnik (domownik) *</label>
@@ -5614,10 +5883,6 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </select>
           </div>
           <div class="edit-field-row">
-            <label>Data wydatku</label>
-            <input type="date" id="exp-edit-date" />
-          </div>
-          <div class="edit-field-row">
             <label>Zakres pamięci</label>
             <select id="exp-edit-scope">
               <option value="HOUSEHOLD">🏠 Dom (HOUSEHOLD)</option>
@@ -5625,22 +5890,44 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
             </select>
           </div>
-          <div class="edit-field-row" style="grid-column:1/-1">
+          <div class="edit-field-row">
             <label>Notatka</label>
             <input type="text" id="exp-edit-notes" />
           </div>
+          <div id="exp-edit-vehicle-fields" class="edit-field-row exp-ctx-subbox hidden" style="grid-column:1/-1">
+            <label>🚗 Dane pojazdu (opcjonalnie)</label>
+            <div class="grid-3" style="gap:8px;margin-top:4px">
+              <select id="exp-edit-vehicle-id" title="Pojazd"><option value="">Bez pojazdu</option></select>
+              <select id="exp-edit-vehicle-type" title="Typ kosztu pojazdu">
+                <option value="">— Typ kosztu —</option>
+                <option value="fuel">⛽ Paliwo / ładowanie</option>
+                <option value="service">🔧 Serwis i naprawy</option>
+                <option value="insurance">🛡️ Ubezpieczenie (OC/AC)</option>
+                <option value="inspection">📋 Przegląd techniczny</option>
+                <option value="tires">🛞 Opony i wulkanizacja</option>
+                <option value="parts">⚙️ Części i akcesoria</option>
+                <option value="wash">🧼 Myjnia i kosmetyka</option>
+                <option value="tolls">🛣️ Autostrady i parking</option>
+                <option value="tax_fees">🏛️ Podatki i rejestracja</option>
+                <option value="other">🚗 Inne</option>
+              </select>
+              <input type="number" id="exp-edit-odometer" min="0" step="1" placeholder="Przebieg (km)" />
+              <input type="text" id="exp-edit-fuel-liters" placeholder="Paliwo (L)" />
+              <input type="date" id="exp-edit-valid-until" title="Ważne do (polisa / przegląd)" />
+            </div>
+          </div>
           <div class="edit-field-row" style="grid-column:1/-1">
-            <label>Paragon (lokalny plik)</label>
+            <label>Dokument / Paragon / Faktura (lokalny plik: obraz lub PDF)</label>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              <input type="file" id="exp-edit-receipt-file" accept="image/*" style="display:none" />
-              <button type="button" id="btn-exp-edit-receipt-upload" class="btn btn-secondary btn-sm">📷 Podmień / wgraj paragon…</button>
-              <button type="button" id="btn-exp-edit-receipt-remove" class="btn btn-secondary btn-sm hidden">🗑️ Odepnij paragon</button>
-              <span id="exp-edit-receipt-info" class="muted-note" style="font-size:12px">Brak załączonego paragonu</span>
+              <input type="file" id="exp-edit-receipt-file" accept="image/*,.pdf,application/pdf" style="display:none" />
+              <button type="button" id="btn-exp-edit-receipt-upload" class="btn btn-secondary btn-sm">📎 Podmień / wgraj plik…</button>
+              <button type="button" id="btn-exp-edit-receipt-remove" class="btn btn-secondary btn-sm hidden">🗑️ Odepnij plik</button>
+              <span id="exp-edit-receipt-info" class="muted-note" style="font-size:12px">Brak załączonego dokumentu</span>
             </div>
           </div>
           <div class="edit-field-row" style="grid-column:1/-1">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px">
-              <label style="margin:0">Pozycje z paragonu — produkt, liczba sztuk / waga i cena <span id="exp-edit-items-cnt" class="pill pill-muted" style="font-size:11px">0 poz.</span></label>
+              <label style="margin:0">Pozycje z dokumentu — produkt, liczba sztuk / waga i cena <span id="exp-edit-items-cnt" class="pill pill-muted" style="font-size:11px">0 poz.</span></label>
               <button type="button" id="btn-exp-edit-item-add" class="btn btn-secondary btn-xs">➕ Dodaj pozycję</button>
             </div>
             <div id="exp-edit-items-wrap" style="max-height:240px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:6px;background:rgba(15,23,42,0.45)"></div>
@@ -5654,13 +5941,13 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
     </div>
   </div>
 
-  <!-- Modal: Edit Recurring Expense (All Fields + Fixed / Variable Amount) -->
+  <!-- Modal: Edit Bill / Recurring Expense (All Fields + Fixed / Variable / One-time + Vehicle) -->
   <div id="recurring-edit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card" style="max-width:660px">
+    <div class="modal-card" style="max-width:680px">
       <div class="card-header">
         <div>
-          <h2 id="rec-edit-modal-title">✏️ Edycja wydatku powtarzalnego</h2>
-          <div class="muted-note mt-4">Możesz zmienić wszystkie pola — w tym przełączyć między kwotą stałą a zmienną (bez kwoty).</div>
+          <h2 id="rec-edit-modal-title">✏️ Edycja opłaty</h2>
+          <div class="muted-note mt-4">Możesz zmienić wszystkie pola — w tym przełączyć między kwotą stałą a zmienną, ustawić jako jednorazową lub powiązać z pojazdem.</div>
         </div>
         <button type="button" id="btn-rec-edit-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
       </div>
@@ -5668,7 +5955,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         <input type="hidden" id="rec-edit-id" />
         <div class="grid-2" style="gap:10px">
           <div class="edit-field-row" style="grid-column:1/-1">
-            <label>Nazwa wydatku *</label>
+            <label>Nazwa opłaty *</label>
             <input type="text" id="rec-edit-title" required />
           </div>
           <div class="edit-field-row" style="grid-column:1/-1">
@@ -5729,11 +6016,12 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <div class="edit-field-row">
             <label>Częstotliwość</label>
             <select id="rec-edit-cadence">
-              <option value="monthly">Co miesiąc</option>
-              <option value="weekly">Co tydzień</option>
-              <option value="quarterly">Co kwartał</option>
-              <option value="yearly">Co rok</option>
-              <option value="daily">Codziennie</option>
+              <option value="monthly">🔁 Co miesiąc</option>
+              <option value="once">1️⃣ Jednorazowa (z terminem)</option>
+              <option value="weekly">🔁 Co tydzień</option>
+              <option value="quarterly">🔁 Co kwartał</option>
+              <option value="yearly">🔁 Co rok</option>
+              <option value="daily">🔁 Codziennie</option>
             </select>
           </div>
           <div class="edit-field-row">
@@ -5757,6 +6045,22 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <input type="date" id="rec-edit-end-date" />
           </div>
           <div class="edit-field-row">
+            <label>Powiązany pojazd (opcjonalnie)</label>
+            <select id="rec-edit-vehicle-id"><option value="">Bez pojazdu</option></select>
+          </div>
+          <div class="edit-field-row">
+            <label>Typ kosztu pojazdu (gdy powiązany)</label>
+            <select id="rec-edit-vehicle-type">
+              <option value="">— Brak —</option>
+              <option value="insurance">🛡️ Ubezpieczenie (OC/AC)</option>
+              <option value="inspection">📋 Przegląd techniczny</option>
+              <option value="tolls">🛣️ Parking / miejsce postojowe</option>
+              <option value="service">🔧 Serwis</option>
+              <option value="tax_fees">🏛️ Leasing / podatek</option>
+              <option value="other">🚗 Inne</option>
+            </select>
+          </div>
+          <div class="edit-field-row">
             <label>Zakres pamięci</label>
             <select id="rec-edit-scope">
               <option value="HOUSEHOLD">🏠 Dom (HOUSEHOLD)</option>
@@ -5769,8 +6073,8 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <input type="number" id="rec-edit-remind" min="0" max="30" value="3" />
           </div>
           <div class="edit-field-row" style="grid-column:1/-1;display:flex;gap:18px;flex-wrap:wrap">
-            <label style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="rec-edit-autolog" /> Auto-księguj w dniu terminu (tylko stała kwota)</label>
-            <label style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="rec-edit-active" checked /> Reguła aktywna</label>
+            <label style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="rec-edit-autolog" /> Auto-księguj w dniu terminu (tylko stała cykliczna)</label>
+            <label style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="rec-edit-active" checked /> Opłata aktywna</label>
           </div>
           <div class="edit-field-row" style="grid-column:1/-1">
             <label>Notatka</label>
@@ -5779,7 +6083,106 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         </div>
         <div class="btn-row mt-12" style="justify-content:flex-end">
           <button type="button" id="btn-rec-edit-cancel" class="btn btn-secondary">Anuluj</button>
-          <button type="submit" class="btn btn-primary">💾 Zapisz regułę</button>
+          <button type="submit" class="btn btn-primary">💾 Zapisz opłatę</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Add / Edit Vehicle (Cars & Motorcycles) -->
+  <div id="vehicle-edit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" style="max-width:640px">
+      <div class="card-header">
+        <div>
+          <h2 id="veh-edit-modal-title">🚗 Dodaj pojazd</h2>
+          <div class="muted-note mt-4">Samochód lub motocykl — służy do śledzenia paliwa, serwisu, ubezpieczenia OC/AC i przeglądów technicznych.</div>
+        </div>
+        <button type="button" id="btn-veh-edit-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+      <form id="vehicle-edit-form" class="mt-8">
+        <input type="hidden" id="veh-edit-id" value="" />
+        <div class="grid-2" style="gap:10px">
+          <div class="edit-field-row">
+            <label>Nazwa pojazdu *</label>
+            <input type="text" id="veh-edit-name" placeholder="np. Volvo XC60, Yamaha MT-07" required />
+          </div>
+          <div class="edit-field-row">
+            <label>Typ pojazdu *</label>
+            <select id="veh-edit-type">
+              <option value="car">🚗 Samochód</option>
+              <option value="motorcycle">🏍️ Motocykl</option>
+              <option value="other">🚐 Inny pojazd</option>
+            </select>
+          </div>
+          <div class="edit-field-row">
+            <label>Marka</label>
+            <input type="text" id="veh-edit-make" placeholder="np. Volvo, BMW, Yamaha" />
+          </div>
+          <div class="edit-field-row">
+            <label>Model</label>
+            <input type="text" id="veh-edit-model" placeholder="np. XC60, MT-07" />
+          </div>
+          <div class="edit-field-row">
+            <label>Rocznik</label>
+            <input type="number" id="veh-edit-year" min="1950" max="2040" placeholder="np. 2021" />
+          </div>
+          <div class="edit-field-row">
+            <label>Nr rejestracyjny</label>
+            <input type="text" id="veh-edit-plate" placeholder="np. WA 12345" />
+          </div>
+          <div class="edit-field-row">
+            <label>Rodzaj paliwa</label>
+            <select id="veh-edit-fuel">
+              <option value="PB95">PB95 (Benzyna)</option>
+              <option value="PB98">PB98 (Benzyna)</option>
+              <option value="ON">ON (Diesel)</option>
+              <option value="LPG">LPG</option>
+              <option value="HYBRID">Hybryda</option>
+              <option value="EV">Elektryczny (EV)</option>
+              <option value="other">Inne</option>
+            </select>
+          </div>
+          <div class="edit-field-row">
+            <label>Aktualny przebieg (km)</label>
+            <input type="number" id="veh-edit-odometer" min="0" step="1" placeholder="np. 84500" />
+          </div>
+          <div class="edit-field-row">
+            <label>🛡️ Ważność OC / AC do</label>
+            <input type="date" id="veh-edit-insurance-until" />
+          </div>
+          <div class="edit-field-row">
+            <label>📋 Przegląd techniczny do</label>
+            <input type="date" id="veh-edit-inspection-until" />
+          </div>
+          <div class="edit-field-row">
+            <label>Właściciel / Dotyczy</label>
+            <select id="veh-edit-owner">
+              <option value="wspolne">👥 Wspólne</option>
+              <option value="dom">🏠 Dom</option>
+              <option value="przemek">👤 Przemek</option>
+              <option value="marta">👤 Marta</option>
+            </select>
+          </div>
+          <div class="edit-field-row">
+            <label>Zakres pamięci</label>
+            <select id="veh-edit-scope">
+              <option value="HOUSEHOLD">🏠 Dom (HOUSEHOLD)</option>
+              <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
+              <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
+            </select>
+          </div>
+          <div class="edit-field-row">
+            <label>VIN (opcjonalnie)</label>
+            <input type="text" id="veh-edit-vin" placeholder="opcjonalnie" />
+          </div>
+          <div class="edit-field-row">
+            <label>Notatka</label>
+            <input type="text" id="veh-edit-notes" placeholder="np. rozmiar opon, olej 5W30…" />
+          </div>
+        </div>
+        <div class="btn-row mt-12" style="justify-content:flex-end">
+          <button type="button" id="btn-veh-edit-cancel" class="btn btn-secondary">Anuluj</button>
+          <button type="submit" class="btn btn-primary">💾 Zapisz pojazd</button>
         </div>
       </form>
     </div>
