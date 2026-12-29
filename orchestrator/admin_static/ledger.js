@@ -1487,7 +1487,7 @@
     }
   }
 
-  const expTrendSeriesFilter = { purchases: true, bills: true };
+  const expTrendSeriesFilter = { purchases: true, media: true, bills: true };
   let lastExpTrendAnalytics = null;
 
   function renderExpensesTrendChart(an, refocusId) {
@@ -1495,15 +1495,21 @@
     lastExpTrendAnalytics = an;
 
     const showPurch = !!expTrendSeriesFilter.purchases;
+    const showMedia = !!expTrendSeriesFilter.media;
     const showBills = !!expTrendSeriesFilter.bills;
     const trendTitleEl = $("#exp-trend-title");
     if (trendTitleEl) {
-      let baseTitle = an.trend_title || "Trend miesięczny — Zakupy vs Opłaty (PLN)";
-      if (showPurch && !showBills) {
-        baseTitle = baseTitle.replace("Zakupy vs Opłaty", "Zakupy");
-      } else if (!showPurch && showBills) {
-        baseTitle = baseTitle.replace("Zakupy vs Opłaty", "Opłaty");
-      }
+      let baseTitle = an.trend_title || "Trend miesięczny — Zakupy, Media i Opłaty (PLN)";
+      const activeNames = [];
+      if (showPurch) activeNames.push("Zakupy");
+      if (showMedia) activeNames.push("Media");
+      if (showBills) activeNames.push("Opłaty");
+      const activePhrase = activeNames.length === 3
+        ? "Zakupy, Media i Opłaty"
+        : (activeNames.length ? activeNames.join(" + ") : "brak zaznaczonych kategorii");
+      baseTitle = baseTitle
+        .replace("Zakupy, Media i Opłaty", activePhrase)
+        .replace("Zakupy vs Opłaty", activePhrase);
       trendTitleEl.textContent = `📈 ${baseTitle}`;
     }
 
@@ -1516,7 +1522,7 @@
         const inp = ev.target && ev.target.closest ? ev.target.closest("input[data-exp-trend-series]") : null;
         if (!inp) return;
         const key = inp.dataset.expTrendSeries;
-        if (key === "purchases" || key === "bills") {
+        if (key === "purchases" || key === "media" || key === "bills") {
           expTrendSeriesFilter[key] = !!inp.checked;
           if (lastExpTrendAnalytics) {
             renderExpensesTrendChart(lastExpTrendAnalytics, inp.id || "");
@@ -1528,37 +1534,48 @@
     const tr = an.trend || [];
     const points = tr.map((pt) => {
       const totalAll = Number(pt.total_pln || 0);
+      const mediaVal = Number(pt.media_pln || 0);
       const billsVal = Number(pt.bills_pln || 0);
-      const purchVal = pt.purchases_pln != null ? Number(pt.purchases_pln || 0) : Math.max(0, totalAll - billsVal);
+      const purchVal = pt.purchases_pln != null ? Number(pt.purchases_pln || 0) : Math.max(0, totalAll - billsVal - mediaVal);
       const vehVal = Number(pt.vehicles_pln || 0);
-      const activePurch = showPurch ? purchVal : 0;
-      const activeBills = showBills ? billsVal : 0;
+      const activePurch = showPurch ? Math.max(0, purchVal) : 0;
+      const activeMedia = showMedia ? Math.max(0, mediaVal) : 0;
+      const activeBills = showBills ? Math.max(0, billsVal) : 0;
       return {
         pt,
         totalAll,
         purchVal,
+        mediaVal,
         billsVal,
         vehVal,
         activePurch,
+        activeMedia,
         activeBills,
-        dispVal: activePurch + activeBills,
+        dispVal: (showPurch ? purchVal : 0) + (showMedia ? mediaVal : 0) + (showBills ? billsVal : 0),
+        stackVal: activePurch + activeMedia + activeBills,
       };
     });
 
     const sumPurch = points.reduce((acc, x) => acc + x.purchVal, 0);
+    const sumMedia = points.reduce((acc, x) => acc + x.mediaVal, 0);
     const sumBills = points.reduce((acc, x) => acc + x.billsVal, 0);
-    const visibleTotal = (showPurch ? sumPurch : 0) + (showBills ? sumBills : 0);
+    const visibleTotal = (showPurch ? sumPurch : 0) + (showMedia ? sumMedia : 0) + (showBills ? sumBills : 0);
 
     const legendHtml = `<div class="exp-trend-legend" role="group" aria-label="Filtr kategorii trendu miesięcznego">
       <label class="exp-trend-toggle exp-trend-toggle-purchases ${showPurch ? "is-on" : "is-off"}" title="Pokaż lub ukryj słupek Zakupy (paragony, faktury)">
         <input type="checkbox" id="exp-trend-chk-purchases" data-exp-trend-series="purchases" ${showPurch ? "checked" : ""} />
         <span class="exp-trend-swatch" style="background:#38bdf8"></span>
-        <span class="exp-trend-toggle-txt"><strong>Zakupy</strong> <span class="exp-trend-toggle-sub">(paragony, faktury)</span>: <strong>${fmtPln(sumPurch)}</strong></span>
+        <span class="exp-trend-toggle-txt"><strong>Zakupy</strong>: <strong>${fmtPln(sumPurch)}</strong></span>
       </label>
-      <label class="exp-trend-toggle exp-trend-toggle-bills ${showBills ? "is-on" : "is-off"}" title="Pokaż lub ukryj słupek Opłaty (cykliczne i jednorazowe)">
+      <label class="exp-trend-toggle exp-trend-toggle-media ${showMedia ? "is-on" : "is-off"}" title="Pokaż lub ukryj słupek Media (prąd, woda, gaz)">
+        <input type="checkbox" id="exp-trend-chk-media" data-exp-trend-series="media" ${showMedia ? "checked" : ""} />
+        <span class="exp-trend-swatch" style="background:#10b981"></span>
+        <span class="exp-trend-toggle-txt"><strong>Media</strong> <span class="exp-trend-toggle-sub">(prąd, woda, gaz)</span>: <strong>${fmtPln(sumMedia)}</strong></span>
+      </label>
+      <label class="exp-trend-toggle exp-trend-toggle-bills ${showBills ? "is-on" : "is-off"}" title="Pokaż lub ukryj słupek Opłaty (cykliczne i jednorazowe, bez mediów)">
         <input type="checkbox" id="exp-trend-chk-bills" data-exp-trend-series="bills" ${showBills ? "checked" : ""} />
         <span class="exp-trend-swatch" style="background:#f59e0b"></span>
-        <span class="exp-trend-toggle-txt"><strong>Opłaty</strong> <span class="exp-trend-toggle-sub">(cykliczne i jednorazowe)</span>: <strong>${fmtPln(sumBills)}</strong></span>
+        <span class="exp-trend-toggle-txt"><strong>Opłaty</strong>: <strong>${fmtPln(sumBills)}</strong></span>
       </label>
       <span class="exp-trend-visible-sum">Widoczne: <strong>${fmtPln(visibleTotal)}</strong></span>
     </div>`;
@@ -1568,10 +1585,10 @@
         ? `<div class="muted-note mt-6" style="font-size:11.5px">ℹ️ Brak zaksięgowanych opłat w tym okresie (zdefiniowane stałe opłaty: <strong>${fmtPln(an.recurring_monthly_commitment_pln)}/mies.</strong> — zaksięguj w zakładce <button type="button" class="btn btn-ghost btn-xs" style="padding:0 4px" onclick="switchTab('expenses','recurring')">🧾 Opłaty</button>).</div>`
         : "";
 
-    if (!showPurch && !showBills) {
-      trendBox.innerHTML = `${legendHtml}<div class="exp-trend-empty muted-note">Zaznacz co najmniej jedną kategorię powyżej (<strong>Zakupy</strong> lub <strong>Opłaty</strong>), aby wyświetlić słupki.</div>`;
+    if (!showPurch && !showMedia && !showBills) {
+      trendBox.innerHTML = `${legendHtml}<div class="exp-trend-empty muted-note">Zaznacz co najmniej jedną kategorię powyżej (<strong>Zakupy</strong>, <strong>Media</strong> lub <strong>Opłaty</strong>), aby wyświetlić słupki.</div>`;
     } else {
-      const maxV = Math.max(1, ...points.map((x) => x.dispVal));
+      const maxV = Math.max(1, ...points.map((x) => x.stackVal));
       const w = 480;
       const h = 152;
       const baseY = 114;
@@ -1583,16 +1600,7 @@
 
       const bars = points
         .map((item, i) => {
-          const { pt, vehVal, activePurch, activeBills, dispVal } = item;
-          let purchH = activePurch > 0 ? Math.round((activePurch / maxV) * maxH) : 0;
-          let billsH = activeBills > 0 ? Math.round((activeBills / maxV) * maxH) : 0;
-          if (activePurch > 0 && purchH < 3) purchH = 3;
-          if (activeBills > 0 && billsH < 3) billsH = 3;
-          if (purchH + billsH > maxH) {
-            const sc = maxH / (purchH + billsH);
-            purchH = Math.max(activePurch > 0 ? 2 : 0, Math.round(purchH * sc));
-            billsH = Math.max(activeBills > 0 ? 2 : 0, Math.round(billsH * sc));
-          }
+          const { pt, vehVal, activePurch, activeMedia, activeBills, dispVal, stackVal } = item;
           const x = 10 + i * bw;
           const inPeriod =
             an.period_mode === "all" ||
@@ -1600,38 +1608,48 @@
           const barW = Math.max(11, bw - (dense ? 8 : 16));
           const barX = x + Math.floor((bw - barW) / 2);
           const lbl = _fmtMonthAxis(pt.month, an.period_mode === "year");
-          const purchColor = inPeriod ? "#38bdf8" : "#475569";
-          const billsColor = inPeriod ? "#f59e0b" : "#92400e";
+
+          const segDefs = [
+            { key: "purchases", val: activePurch, color: inPeriod ? "#38bdf8" : "#475569", op: inPeriod ? "1" : "0.68" },
+            { key: "media", val: activeMedia, color: inPeriod ? "#10b981" : "#065f46", op: inPeriod ? "1" : "0.74" },
+            { key: "bills", val: activeBills, color: inPeriod ? "#f59e0b" : "#92400e", op: inPeriod ? "1" : "0.72" },
+          ].filter((s) => s.val > 0);
+
+          let heights = segDefs.map((s) => Math.max(3, Math.round((s.val / maxV) * maxH)));
+          const sumH = heights.reduce((a, b) => a + b, 0);
+          if (sumH > maxH) {
+            const sc = maxH / sumH;
+            heights = heights.map((hh) => Math.max(2, Math.round(hh * sc)));
+          }
+          const totalH = heights.reduce((a, b) => a + b, 0);
 
           const tipParts = [];
-          if (showPurch && showBills) {
-            tipParts.push(`Łącznie ${fmtPln(dispVal)}`);
-            tipParts.push(`Zakupy: ${fmtPln(activePurch)}`);
-            tipParts.push(`Opłaty: ${fmtPln(activeBills)}`);
-          } else if (showPurch) {
-            tipParts.push(`Zakupy: ${fmtPln(activePurch)}`);
-          } else {
-            tipParts.push(`Opłaty: ${fmtPln(activeBills)}`);
-          }
+          const activeCount = (showPurch ? 1 : 0) + (showMedia ? 1 : 0) + (showBills ? 1 : 0);
+          if (activeCount > 1) tipParts.push(`Łącznie ${fmtPln(dispVal)}`);
+          if (showPurch) tipParts.push(`Zakupy: ${fmtPln(item.purchVal)}`);
+          if (showMedia) tipParts.push(`Media: ${fmtPln(item.mediaVal)}`);
+          if (showBills) tipParts.push(`Opłaty: ${fmtPln(item.billsVal)}`);
           const tip = `${fmtMonthOnly(pt.month)}: ${tipParts.join(" • ")}${showPurch && vehVal > 0 ? ` (w tym Pojazdy: ${fmtPln(vehVal)})` : ""}`;
 
           let rects = "";
-          if (dispVal <= 0) {
+          if (stackVal <= 0 || !segDefs.length) {
             rects = `<rect x="${barX}" y="${baseY - 2}" width="${barW}" height="2" rx="1" fill="#334155" opacity="0.6"/>`;
-          } else if (purchH > 0 && billsH > 0) {
-            const pY = baseY - purchH;
-            const bY = pY - billsH;
-            rects = `
-              <rect x="${barX}" y="${pY}" width="${barW}" height="${purchH}" rx="2" fill="${purchColor}" opacity="${inPeriod ? "1" : "0.68"}"/>
-              <rect x="${barX}" y="${bY}" width="${barW}" height="${billsH}" rx="3" fill="${billsColor}" opacity="${inPeriod ? "1" : "0.72"}"/>
-              <line x1="${barX}" y1="${pY}" x2="${barX + barW}" y2="${pY}" stroke="#0f172a" stroke-width="1"/>
-            `;
-          } else if (billsH > 0) {
-            rects = `<rect x="${barX}" y="${baseY - billsH}" width="${barW}" height="${billsH}" rx="4" fill="${billsColor}" opacity="${inPeriod ? "1" : "0.72"}"/>`;
           } else {
-            rects = `<rect x="${barX}" y="${baseY - purchH}" width="${barW}" height="${purchH}" rx="4" fill="${purchColor}" opacity="${inPeriod ? "1" : "0.68"}"/>`;
+            let curY = baseY;
+            const parts = [];
+            segDefs.forEach((seg, sIdx) => {
+              const sh = heights[sIdx];
+              const yTop = curY - sh;
+              const isTop = sIdx === segDefs.length - 1;
+              parts.push(`<rect x="${barX}" y="${yTop}" width="${barW}" height="${sh}" rx="${isTop ? 3 : 1.5}" fill="${seg.color}" opacity="${seg.op}"/>`);
+              if (sIdx > 0) {
+                parts.push(`<line x1="${barX}" y1="${curY}" x2="${barX + barW}" y2="${curY}" stroke="#0f172a" stroke-width="1"/>`);
+              }
+              curY = yTop;
+            });
+            rects = parts.join("\n");
           }
-          const actualTopY = dispVal > 0 ? baseY - (purchH + billsH) : baseY - 2;
+          const actualTopY = stackVal > 0 ? baseY - totalH : baseY - 2;
           return `<g>
             <title>${esc(tip)}</title>
             ${rects}
@@ -1679,6 +1697,15 @@
         ? `Stałe: ${an.fixed_recurring_count ?? 0} • Zmienne: ${an.variable_recurring_count} (~${fmtPln(an.estimated_variable_monthly_pln || 0)}/mies.)${oneTimeCnt ? ` • 1× zapl.: ${oneTimeCnt}` : ""}`
         : `Aktywnych cyklicznych: ${an.recurring_active_count ?? 0}${oneTimeCnt ? ` • 1× zapl.: ${oneTimeCnt}` : ""}`;
     const vehPln = Number(an.vehicles_pln || 0);
+    const mediaPln = Number(an.media_pln || 0);
+    const mediaBr = an.media_breakdown || {};
+    const mediaBits = [];
+    if (Number(mediaBr.electricity || 0) !== 0) mediaBits.push(`⚡ ${fmtPln(mediaBr.electricity)}`);
+    if (Number(mediaBr.gas || 0) !== 0) mediaBits.push(`🔥 ${fmtPln(mediaBr.gas)}`);
+    if (Number(mediaBr.water || 0) !== 0) mediaBits.push(`💧 ${fmtPln(mediaBr.water)}`);
+    const mediaSub = mediaBits.length
+      ? mediaBits.join(" • ")
+      : "Prąd, woda, gaz w wybranym okresie";
     const purchPln = an.purchases_pln != null ? an.purchases_pln : an.one_off_pln;
     const billsPln = an.bills_pln != null ? an.bills_pln : an.recurring_actual_pln;
 
@@ -1686,9 +1713,14 @@
     if (kpi) {
       kpi.innerHTML = `
         <div class="kpi-card">
-          <div class="kpi-title">💰 Suma (${esc(periodLabel)})</div>
+          <div class="kpi-title">💰 Razem (${esc(periodLabel)})</div>
           <div class="kpi-value">${fmtPln(an.total_pln)}</div>
           <div class="kpi-sub">${momBadge}</div>
+        </div>
+        <div class="kpi-card kpi-card-media" id="exp-kpi-media-card" role="button" tabindex="0" onclick="switchTab('expenses','utilities')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();switchTab('expenses','utilities');}" title="Kliknij, aby otworzyć Analizę mediów (prąd, woda, gaz)">
+          <div class="kpi-title">⚡ Media (prąd, woda, gaz)</div>
+          <div class="kpi-value">${fmtPln(mediaPln)}</div>
+          <div class="kpi-sub">${mediaSub}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-title">🛒 Zakupy i wydatki</div>
@@ -1698,7 +1730,7 @@
         <div class="kpi-card">
           <div class="kpi-title">🧾 Opłaty zaksięgowane</div>
           <div class="kpi-value">${fmtPln(billsPln)}</div>
-          <div class="kpi-sub">Cykliczne i jednorazowe opłaty w wybranym okresie</div>
+          <div class="kpi-sub">Cykliczne i jednorazowe (bez mediów)</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-title">📅 Stałe opłaty / mies.</div>
@@ -3120,6 +3152,97 @@
     selectedMonth: "", // optional clicked month filter for invoice table
   };
 
+  const UTIL_ALLOWED_METRICS = {
+    gas: ["wear_m3", "wear_kwh", "cost_pln", "unit_price_m3", "unit_price_kwh"],
+    electricity: ["wear_kwh", "cost_pln", "unit_price_kwh"],
+    energy: ["wear_kwh", "cost_pln", "unit_price_kwh"],
+    water: ["wear_m3", "cost_pln", "unit_price_m3"],
+    heating: ["cost_pln"],
+    all: ["cost_pln"],
+  };
+
+  function _getAllowedUtilMetrics(ut, data) {
+    if (data && Array.isArray(data.allowed_metrics) && data.allowed_metrics.length && data.utility_type === ut) {
+      return data.allowed_metrics;
+    }
+    return UTIL_ALLOWED_METRICS[ut] || ["cost_pln"];
+  }
+
+  function _disabledMetricReason(ut, metric) {
+    if (ut === "all") return "Dla widoku Wszystkie sens ma wyłącznie zestawienie po koszcie (PLN)";
+    if (ut === "electricity") return "Metryka m³ nie dotyczy prądu";
+    if (ut === "energy") return "Metryka m³ nie ma sensu dla łącznej energii (Gaz + Prąd) — użyj kWh lub PLN";
+    if (ut === "water") return "Metryka kWh nie dotyczy wody — użyj m³ lub PLN";
+    return `Metryka ${metric} nie dotyczy wybranego medium`;
+  }
+
+  function _coerceUtilMetric(ut, curMetric, data) {
+    const allowed = _getAllowedUtilMetrics(ut, data);
+    if (ut === "all") return "cost_pln";
+    const months = Array.isArray(data?.months) ? data.months : [];
+    const hasM3 = !data || months.some((m) => Number(m.wear_m3 || 0) > 0 || Number(m.prev_wear_m3 || 0) > 0);
+    const hasKwh = !data || months.some((m) => Number(m.wear_kwh || 0) > 0 || Number(m.prev_wear_kwh || 0) > 0);
+    let nextM = curMetric || "cost_pln";
+    if (!allowed.includes(nextM)) {
+      if ((ut === "electricity" || ut === "energy") && nextM === "wear_m3") nextM = hasKwh ? "wear_kwh" : "cost_pln";
+      else if ((ut === "electricity" || ut === "energy") && nextM === "unit_price_m3") nextM = hasKwh ? "unit_price_kwh" : "cost_pln";
+      else if (ut === "water" && nextM === "wear_kwh") nextM = hasM3 ? "wear_m3" : "cost_pln";
+      else if (ut === "water" && nextM === "unit_price_kwh") nextM = hasM3 ? "unit_price_m3" : "cost_pln";
+      else nextM = allowed.includes("wear_kwh") && hasKwh ? "wear_kwh" : (allowed.includes("wear_m3") && hasM3 ? "wear_m3" : "cost_pln");
+    }
+    if (data) {
+      if (!hasM3 && (nextM === "wear_m3" || nextM === "unit_price_m3")) {
+        nextM = allowed.includes("wear_kwh") && hasKwh ? "wear_kwh" : "cost_pln";
+      }
+      if (!hasKwh && (nextM === "wear_kwh" || nextM === "unit_price_kwh")) {
+        nextM = allowed.includes("wear_m3") && hasM3 ? "wear_m3" : "cost_pln";
+      }
+    }
+    return allowed.includes(nextM) ? nextM : "cost_pln";
+  }
+
+  function _syncUtilTypeAndMetricPills(data) {
+    const ut = utilitiesUiState.utilityType || "gas";
+    const isEnergy = ut === "energy";
+    const frame = $("#util-energy-frame");
+    if (frame) {
+      frame.classList.toggle("is-energy-active", isEnergy);
+      frame.setAttribute("data-energy-active", isEnergy ? "1" : "0");
+    }
+    const availMap = {};
+    (data?.available_utilities || []).forEach((u) => { availMap[u.id] = u.count || 0; });
+    const hasAvail = Object.keys(availMap).length > 0;
+    document.querySelectorAll("#util-type-pills [data-util-type]").forEach((btn) => {
+      const bt = btn.getAttribute("data-util-type");
+      const isAct = bt === ut;
+      const isEnergyMember = isEnergy && (bt === "gas" || bt === "electricity");
+      btn.classList.toggle("is-active", isAct);
+      btn.classList.toggle("is-energy-member", isEnergyMember);
+      btn.setAttribute("aria-pressed", (isAct || isEnergyMember) ? "true" : "false");
+      if (hasAvail && bt !== "all" && bt !== "gas" && bt !== "energy" && (availMap[bt] || 0) === 0) {
+        btn.style.opacity = "0.52";
+        btn.title = "Brak jeszcze faktur dla tego medium w bazie";
+      } else if (bt !== "energy") {
+        btn.style.opacity = "";
+        btn.title = "";
+      }
+    });
+    const allowed = _getAllowedUtilMetrics(ut, data);
+    utilitiesUiState.metric = _coerceUtilMetric(ut, utilitiesUiState.metric, data);
+    document.querySelectorAll("#util-metric-pills [data-util-metric]").forEach((btn) => {
+      const m = btn.getAttribute("data-util-metric");
+      const ok = allowed.includes(m);
+      const on = ok && m === utilitiesUiState.metric;
+      btn.disabled = !ok;
+      btn.classList.remove("hidden");
+      btn.classList.toggle("is-disabled", !ok);
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-disabled", ok ? "false" : "true");
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.title = ok ? (UTIL_METRIC_META[m]?.label || "") : _disabledMetricReason(ut, m);
+    });
+  }
+
   const UTIL_METRIC_META = {
     wear_m3: { label: "Zużycie (m³)", unit: "m³", digits: 1, titleVerb: "zużycia gazu (m³)" },
     wear_kwh: { label: "Energia (kWh)", unit: "kWh", digits: 0, titleVerb: "zużycia energii (kWh)" },
@@ -3191,41 +3314,10 @@
         utilitiesUiState.year = yrSel.value;
         yrSel.classList.toggle("hidden", utilitiesUiState.periodMode !== "year");
       }
-      // Update utility type pills counts & disabled look when 0
-      const availMap = {};
-      (data.available_utilities || []).forEach((u) => { availMap[u.id] = u.count || 0; });
-      document.querySelectorAll("#util-type-pills [data-util-type]").forEach((btn) => {
-        const ut = btn.getAttribute("data-util-type");
-        const isAct = ut === utilitiesUiState.utilityType;
-        btn.classList.toggle("is-active", isAct);
-        btn.setAttribute("aria-pressed", isAct ? "true" : "false");
-        if (ut !== "all" && ut !== "gas" && (availMap[ut] || 0) === 0) {
-          btn.style.opacity = "0.52";
-          btn.title = "Brak jeszcze faktur dla tego medium w bazie";
-        } else {
-          btn.style.opacity = "";
-          btn.title = "";
-        }
-      });
-      // Auto-select sensible default metric per utility type
+      // Sync grouped Energia / medium pills + dynamically disable invalid metrics
+      _syncUtilTypeAndMetricPills(data);
+      // Update top sync button label contextually for Gas / Electricity / Energy / All
       const isElec = utilitiesUiState.utilityType === "electricity";
-      const hasM3 = (data.months || []).some((m) => Number(m.wear_m3 || 0) > 0 || Number(m.prev_wear_m3 || 0) > 0);
-      const hasKwh = (data.months || []).some((m) => Number(m.wear_kwh || 0) > 0 || Number(m.prev_wear_kwh || 0) > 0);
-      if (isElec) {
-        if (utilitiesUiState.metric === "wear_m3") utilitiesUiState.metric = hasKwh ? "wear_kwh" : "cost_pln";
-        if (utilitiesUiState.metric === "unit_price_m3") utilitiesUiState.metric = hasKwh ? "unit_price_kwh" : "cost_pln";
-        if (!hasKwh && ["wear_kwh", "unit_price_kwh"].includes(utilitiesUiState.metric)) utilitiesUiState.metric = "cost_pln";
-      } else if (utilitiesUiState.utilityType === "gas") {
-        if (utilitiesUiState.metric === "unit_price_kwh") utilitiesUiState.metric = "unit_price_m3";
-        if (!hasM3 && ["wear_m3", "unit_price_m3"].includes(utilitiesUiState.metric)) {
-          utilitiesUiState.metric = hasKwh ? "wear_kwh" : "cost_pln";
-        }
-      } else {
-        if (!hasM3 && ["wear_m3", "unit_price_m3"].includes(utilitiesUiState.metric)) {
-          utilitiesUiState.metric = hasKwh ? "wear_kwh" : "cost_pln";
-        }
-      }
-      // Update top sync button label contextually for Gas / Electricity / All
       const syncBtn = $("#btn-util-sync-myorlen");
       if (syncBtn) {
         if (isElec) {
@@ -3234,6 +3326,9 @@
         } else if (utilitiesUiState.utilityType === "gas") {
           syncBtn.textContent = "🔥 Synchronizuj myORLEN";
           syncBtn.title = "Odśwież faktury i daty płatności z eBOK myORLEN";
+        } else if (utilitiesUiState.utilityType === "energy") {
+          syncBtn.textContent = "⚡🔥 Synchronizuj Gaz + Prąd";
+          syncBtn.title = "Odśwież faktury z eBOK myORLEN i Mój TAURON";
         } else {
           syncBtn.textContent = "🔄 Synchronizuj media";
           syncBtn.title = "Odśwież faktury ze wszystkich podłączonych kont mediów (myORLEN + Mój TAURON)";
@@ -3248,23 +3343,14 @@
   function renderUtilitiesPanel() {
     const data = utilitiesCache;
     if (!data) return;
-    const isElec = data.utility_type === "electricity";
-    // Sync metric segmented buttons (adapt m3/zł-m3 for electricity -> kWh/zł-kWh)
-    document.querySelectorAll("#util-metric-pills [data-util-metric]").forEach((btn) => {
-      let m = btn.getAttribute("data-util-metric");
-      if (m === "wear_m3") {
-        btn.classList.toggle("hidden", isElec);
-      }
-      if (m === "unit_price_m3" || m === "unit_price_kwh") {
-        const effM = isElec ? "unit_price_kwh" : "unit_price_m3";
-        btn.setAttribute("data-util-metric", effM);
-        btn.textContent = isElec ? "⚖️ zł / kWh" : "⚖️ zł / m³";
-        m = effM;
-      }
-      const on = m === utilitiesUiState.metric;
-      btn.classList.toggle("is-active", on);
-      btn.setAttribute("aria-pressed", on ? "true" : "false");
-    });
+    const ut = data.utility_type || "gas";
+    const isElec = ut === "electricity";
+    const isEnergy = ut === "energy";
+    const isAllUt = ut === "all";
+    const isWater = ut === "water";
+    const curByUt = data.current_by_utility || {};
+
+    _syncUtilTypeAndMetricPills(data);
     document.querySelectorAll("#util-period-pills [data-util-period]").forEach((btn) => {
       const p = btn.getAttribute("data-util-period");
       const on = p === utilitiesUiState.periodMode;
@@ -3273,7 +3359,7 @@
     });
     $("#util-year-select")?.classList.toggle("hidden", utilitiesUiState.periodMode !== "year");
 
-    // 1. Render 4 KPI Cards
+    // 1. Render 4 KPI Cards tailored to selected medium
     const kpiBox = $("#util-kpi-cards");
     if (kpiBox) {
       const cur = data.kpis?.current || {};
@@ -3285,12 +3371,14 @@
         ? `vs ${del.comparable_months} wsp. mies. rok wcześniej`
         : "brak pełnego roku bazowego";
 
-      const latestVol = isElec
+      const latestVol = (isElec || isEnergy)
         ? (latest?.settlement_actual_kwh
             ? `${_fmtUtilNum(latest.settlement_actual_kwh, 0)} kWh`
             : (latest?.wear_kwh ? `${_fmtUtilNum(latest.wear_kwh, 0)} kWh` : fmtPln(latest?.amount || 0)))
-        : (latest?.wear_m3 ? `${_fmtUtilNum(latest.wear_m3, 0)} m³` : fmtPln(latest?.amount || 0));
-      const latestPlnDisp = isElec && latest?.settlement_actual_cost_pln != null ? latest.settlement_actual_cost_pln : latest?.amount;
+        : (isAllUt
+            ? fmtPln(latest?.amount || 0)
+            : (latest?.wear_m3 ? `${_fmtUtilNum(latest.wear_m3, 0)} m³` : fmtPln(latest?.amount || 0)));
+      const latestPlnDisp = (isElec || isEnergy) && latest?.settlement_actual_cost_pln != null ? latest.settlement_actual_cost_pln : latest?.amount;
       const latestSubSpan = latest?.period_start && latest?.period_end && latest?.billing_cycle === "semi_annual"
         ? `Rozl. ${fmtDateOnly(latest.period_start)}–${fmtDateOnly(latest.period_end)}`
         : `Za ${latest?.attributed_month || "—"}`;
@@ -3298,20 +3386,112 @@
         ? `<div class="kpi-value" style="font-size:18px;color:#fbbf24">⏳ ${fmtPln(nextUnpaid.amount)}</div>
            <div class="kpi-sub">Do zapłaty do <strong>${esc(fmtDateOnly(nextUnpaid.due_date || nextUnpaid.attributed_date))}</strong>${nextUnpaid.period_start ? ` (za ${esc(fmtDateOnly(nextUnpaid.period_start))}–${esc(fmtDateOnly(nextUnpaid.period_end))})` : ""}</div>`
         : (latest
-            ? `<div class="kpi-value" style="font-size:18px">${latestVol} <span style="font-size:13px;font-weight:500;color:var(--text-muted)">(${fmtPln(latestPlnDisp)})</span></div>
+            ? `<div class="kpi-value" style="font-size:18px">${latestVol}${isAllUt ? "" : ` <span style="font-size:13px;font-weight:500;color:var(--text-muted)">(${fmtPln(latestPlnDisp)})</span>`}</div>
                <div class="kpi-sub">${esc(latestSubSpan)} • ${latest.paid_date ? `✅ opł. ${esc(fmtDateOnly(latest.paid_date))}` : (latest.is_paid ? "✅ opłacona" : "⏳ do zapłaty")}</div>`
-            : `<div class="kpi-value">—</div><div class="kpi-sub">Brak faktur — podłącz ${isElec ? "Mój TAURON" : "eBOK myORLEN"}</div>`);
+            : `<div class="kpi-value">—</div><div class="kpi-sub">Brak faktur — podłącz ${isElec ? "Mój TAURON" : "eBOK myORLEN / Mój TAURON"}</div>`);
 
-      const kpi1Html = isElec
-        ? `<div class="kpi-card util-kpi-card">
+      const gTot = curByUt.gas || {};
+      const eTot = curByUt.electricity || {};
+      const wTot = curByUt.water || {};
+      const enTotKwh = Number(gTot.wear_kwh || 0) + Number(eTot.wear_kwh || 0);
+      const enTotPln = Number(gTot.cost_pln || 0) + Number(eTot.cost_pln || 0);
+
+      let kpi1Html = "";
+      let kpi2Html = `<div class="kpi-card util-kpi-card">
+          <div class="util-kpi-top">
+            <div class="kpi-title">💸 Koszt łączny</div>
+            ${_deltaBadgeHtml(del.cost_pln_pct)}
+          </div>
+          <div class="kpi-value">${fmtPln(cur.cost_pln || 0)}</div>
+          <div class="kpi-sub">Śr. ${fmtPln(cur.avg_monthly_pln || 0)}/mies. • ${cur.invoices_count || 0} faktur${prev.cost_pln ? ` (rok temu wsp.: ${fmtPln(prev.cost_pln)})` : ""}</div>
+        </div>`;
+      let kpi3Html = "";
+
+      if (isAllUt) {
+        const shareBits = [];
+        if (Number(gTot.cost_pln || 0) > 0) shareBits.push(`🔥 Gaz: ${fmtPln(gTot.cost_pln)}`);
+        if (Number(eTot.cost_pln || 0) > 0) shareBits.push(`⚡ Prąd: ${fmtPln(eTot.cost_pln)}`);
+        if (Number(wTot.cost_pln || 0) > 0) shareBits.push(`💧 Woda: ${fmtPln(wTot.cost_pln)}`);
+        kpi1Html = `<div class="kpi-card util-kpi-card">
+            <div class="util-kpi-top">
+              <div class="kpi-title">🌐 Koszt wszystkich mediów</div>
+              ${_deltaBadgeHtml(del.cost_pln_pct)}
+            </div>
+            <div class="kpi-value">${fmtPln(cur.cost_pln || 0)}</div>
+            <div class="kpi-sub">Śr. ${fmtPln(cur.avg_monthly_pln || 0)}/mies. • ${cur.invoices_count || 0} faktur (${esc(cmpNote)})</div>
+          </div>`;
+        kpi2Html = `<div class="kpi-card util-kpi-card">
+            <div class="util-kpi-top">
+              <div class="kpi-title">⚡🔥 Energia (Gaz + Prąd)</div>
+              <span class="pill pill-muted" style="font-size:10.5px">${enTotKwh > 0 ? `${_fmtUtilNum(enTotKwh, 0)} kWh` : "kWh"}</span>
+            </div>
+            <div class="kpi-value">${fmtPln(enTotPln)}</div>
+            <div class="kpi-sub">${gTot.wear_kwh ? `🔥 ${_fmtUtilNum(gTot.wear_kwh, 0)} kWh` : ""}${gTot.wear_kwh && eTot.wear_kwh ? " • " : ""}${eTot.wear_kwh ? `⚡ ${_fmtUtilNum(eTot.wear_kwh, 0)} kWh` : "Brak odczytu kWh"}</div>
+          </div>`;
+        kpi3Html = `<div class="kpi-card util-kpi-card">
+            <div class="util-kpi-top">
+              <div class="kpi-title">📊 Podział kosztów</div>
+            </div>
+            <div class="kpi-value" style="font-size:15px;line-height:1.35">${shareBits.length ? shareBits.join("<br>") : "—"}</div>
+            <div class="kpi-sub">Dla „Wszystkie” wykres pokazuje zestawienie po koszcie (PLN)</div>
+          </div>`;
+      } else if (isEnergy) {
+        const subSplit = [
+          gTot.wear_kwh ? `🔥 Gaz: ${_fmtUtilNum(gTot.wear_kwh, 0)} kWh` : "",
+          eTot.wear_kwh ? `⚡ Prąd: ${_fmtUtilNum(eTot.wear_kwh, 0)} kWh` : "",
+        ].filter(Boolean).join(" • ");
+        kpi1Html = `<div class="kpi-card util-kpi-card">
+            <div class="util-kpi-top">
+              <div class="kpi-title">⚡🔥 Energia (Gaz + Prąd)</div>
+              ${_deltaBadgeHtml(del.wear_kwh_pct)}
+            </div>
+            <div class="kpi-value">${cur.wear_kwh ? `${_fmtUtilNum(cur.wear_kwh, 0)} kWh` : "—"}</div>
+            <div class="kpi-sub">${subSplit || `śr. ${_fmtUtilNum(cur.avg_monthly_kwh, 0)} kWh/mies.`} (${esc(cmpNote)})</div>
+          </div>`;
+        kpi3Html = `<div class="kpi-card util-kpi-card">
+            <div class="util-kpi-top">
+              <div class="kpi-title">⚖️ Średnia cena energii</div>
+              ${_deltaBadgeHtml(del.unit_price_kwh_pct)}
+            </div>
+            <div class="kpi-value">${cur.unit_price_kwh != null ? `${_fmtUtilNum(cur.unit_price_kwh, 2)} zł/kWh` : "—"}</div>
+            <div class="kpi-sub">${prev.unit_price_kwh != null ? `Rok temu: ${_fmtUtilNum(prev.unit_price_kwh, 2)} zł/kWh` : "Średnia ważona (Gaz + Prąd)"}</div>
+          </div>`;
+      } else if (isElec) {
+        kpi1Html = `<div class="kpi-card util-kpi-card">
             <div class="util-kpi-top">
               <div class="kpi-title">⚡ Zużycie prądu</div>
               ${_deltaBadgeHtml(del.wear_kwh_pct)}
             </div>
             <div class="kpi-value">${cur.wear_kwh ? `${_fmtUtilNum(cur.wear_kwh, 0)} kWh` : "—"}</div>
             <div class="kpi-sub">${cur.avg_monthly_kwh ? `śr. ${_fmtUtilNum(cur.avg_monthly_kwh, 0)} kWh/mies.` : "Brak odczytu kWh"} (${esc(cmpNote)})</div>
-          </div>`
-        : `<div class="kpi-card util-kpi-card">
+          </div>`;
+        kpi3Html = `<div class="kpi-card util-kpi-card">
+            <div class="util-kpi-top">
+              <div class="kpi-title">⚖️ Efektywna cena</div>
+              ${_deltaBadgeHtml(del.unit_price_kwh_pct)}
+            </div>
+            <div class="kpi-value">${cur.unit_price_kwh != null ? `${_fmtUtilNum(cur.unit_price_kwh, 2)} zł/kWh` : "—"}</div>
+            <div class="kpi-sub">${prev.unit_price_kwh != null ? `Rok temu: ${_fmtUtilNum(prev.unit_price_kwh, 2)} zł/kWh` : (cur.unit_price_kwh != null ? "Łącznie z dystrybucją i opłatami" : "Brak odczytu kWh")}</div>
+          </div>`;
+      } else if (isWater) {
+        kpi1Html = `<div class="kpi-card util-kpi-card">
+            <div class="util-kpi-top">
+              <div class="kpi-title">💧 Zużycie wody</div>
+              ${_deltaBadgeHtml(del.wear_m3_pct)}
+            </div>
+            <div class="kpi-value">${cur.wear_m3 ? `${_fmtUtilNum(cur.wear_m3, 1)} m³` : "—"}</div>
+            <div class="kpi-sub">śr. ${_fmtUtilNum(cur.avg_monthly_m3, 1)} m³/mies. (${esc(cmpNote)})</div>
+          </div>`;
+        kpi3Html = `<div class="kpi-card util-kpi-card">
+            <div class="util-kpi-top">
+              <div class="kpi-title">⚖️ Efektywna cena</div>
+              ${_deltaBadgeHtml(del.unit_price_m3_pct)}
+            </div>
+            <div class="kpi-value">${cur.unit_price_m3 != null ? `${_fmtUtilNum(cur.unit_price_m3, 2)} zł/m³` : "—"}</div>
+            <div class="kpi-sub">${prev.unit_price_m3 != null ? `Rok temu: ${_fmtUtilNum(prev.unit_price_m3, 2)} zł/m³` : "Woda i ścieki łącznie"}</div>
+          </div>`;
+      } else {
+        kpi1Html = `<div class="kpi-card util-kpi-card">
             <div class="util-kpi-top">
               <div class="kpi-title">🔥 Zużycie gazu</div>
               ${_deltaBadgeHtml(del.wear_m3_pct)}
@@ -3319,17 +3499,7 @@
             <div class="kpi-value">${cur.wear_m3 ? `${_fmtUtilNum(cur.wear_m3, 0)} m³` : "—"}</div>
             <div class="kpi-sub">${cur.wear_kwh ? `${_fmtUtilNum(cur.wear_kwh, 0)} kWh • ` : ""}śr. ${_fmtUtilNum(cur.avg_monthly_m3, 1)} m³/mies. (${esc(cmpNote)})</div>
           </div>`;
-
-      const kpi3Html = isElec
-        ? `<div class="kpi-card util-kpi-card">
-            <div class="util-kpi-top">
-              <div class="kpi-title">⚖️ Efektywna cena</div>
-              ${_deltaBadgeHtml(del.unit_price_kwh_pct)}
-            </div>
-            <div class="kpi-value">${cur.unit_price_kwh != null ? `${_fmtUtilNum(cur.unit_price_kwh, 2)} zł/kWh` : "—"}</div>
-            <div class="kpi-sub">${prev.unit_price_kwh != null ? `Rok temu: ${_fmtUtilNum(prev.unit_price_kwh, 2)} zł/kWh` : (cur.unit_price_kwh != null ? "Łącznie z dystrybucją i opłatami" : "Brak odczytu kWh")}</div>
-          </div>`
-        : `<div class="kpi-card util-kpi-card">
+        kpi3Html = `<div class="kpi-card util-kpi-card">
             <div class="util-kpi-top">
               <div class="kpi-title">⚖️ Efektywna cena</div>
               ${_deltaBadgeHtml(del.unit_price_m3_pct)}
@@ -3337,17 +3507,11 @@
             <div class="kpi-value">${cur.unit_price_m3 != null ? `${_fmtUtilNum(cur.unit_price_m3, 2)} zł/m³` : "—"}</div>
             <div class="kpi-sub">${cur.unit_price_kwh != null ? `${_fmtUtilNum(cur.unit_price_kwh, 3)} zł/kWh` : "Brak odczytu zużycia"}${prev.unit_price_m3 != null ? ` • rok temu: ${_fmtUtilNum(prev.unit_price_m3, 2)} zł/m³` : ""}</div>
           </div>`;
+      }
 
       kpiBox.innerHTML = `
         ${kpi1Html}
-        <div class="kpi-card util-kpi-card">
-          <div class="util-kpi-top">
-            <div class="kpi-title">💸 Koszt łączny</div>
-            ${_deltaBadgeHtml(del.cost_pln_pct)}
-          </div>
-          <div class="kpi-value">${fmtPln(cur.cost_pln || 0)}</div>
-          <div class="kpi-sub">Śr. ${fmtPln(cur.avg_monthly_pln || 0)}/mies. • ${cur.invoices_count || 0} faktur${prev.cost_pln ? ` (rok temu wsp.: ${fmtPln(prev.cost_pln)})` : ""}</div>
-        </div>
+        ${kpi2Html}
         ${kpi3Html}
         <div class="kpi-card util-kpi-card">
           <div class="util-kpi-top">
@@ -3517,7 +3681,13 @@
     const titleEl = $("#util-chart-title");
     if (titleEl) {
       const uLbl = data.utility_meta?.label || "mediów";
-      const verb = data.utility_type === "gas" ? meta.titleVerb : `${meta.label} — ${uLbl}`;
+      const verb = data.utility_type === "gas"
+        ? meta.titleVerb
+        : (data.utility_type === "energy" && metric === "wear_kwh"
+            ? "zużycia energii (kWh) — Gaz + Prąd"
+            : (data.utility_type === "all"
+                ? "kosztów (PLN) — Wszystkie media"
+                : `${meta.label} — ${uLbl}`));
       titleEl.textContent = `📊 Trend ${verb} — bieżący okres vs cień rok wcześniej`;
     }
     if ($("#util-chart-period-pill")) {
@@ -3659,35 +3829,143 @@
         const cls = n <= -0.5 ? "color:#34d399" : n <= 0.5 ? "color:#94a3b8" : n <= 15 ? "color:#fbbf24" : "color:#fb7185";
         return ` <span style="${cls};font-weight:700">(${n > 0 ? "+" : ""}${_fmtUtilNum(n, 1)}%)</span>`;
       };
-      const isElecTip = data.utility_type === "electricity";
+      const utTip = data.utility_type || "gas";
+      const byU = m.by_utility || {};
       const statusBadge = m.has_forecast
         ? ' <span class="pill pill-warn" style="font-size:10px">🔮 Prognoza</span>'
         : (m.has_partial_forecast
             ? ' <span class="pill pill-blue" style="font-size:10px">🌗 Zmiana półrocza</span>'
             : (data.has_semi_annual_billing && m.has_actual ? ' <span class="pill pill-ok" style="font-size:10px">✅ Rozliczone</span>' : ""));
+
+      const fmtGasParts = (u) => {
+        if (!u) return "";
+        const ps = [];
+        if (Number(u.wear_m3 || 0) > 0) ps.push(`${_fmtUtilNum(u.wear_m3, 1)} m³`);
+        if (Number(u.wear_kwh || 0) > 0) ps.push(`${_fmtUtilNum(u.wear_kwh, 0)} kWh`);
+        if (u.cost_pln != null) ps.push(fmtPln(u.cost_pln));
+        return ps.join(" / ");
+      };
+      const fmtElecParts = (u) => {
+        if (!u) return "";
+        const ps = [];
+        if (Number(u.wear_kwh || 0) > 0) ps.push(`${_fmtUtilNum(u.wear_kwh, 0)} kWh`);
+        if (u.cost_pln != null) ps.push(fmtPln(u.cost_pln));
+        return ps.join(" / ");
+      };
+      const fmtWaterParts = (u) => {
+        if (!u) return "";
+        const ps = [];
+        if (Number(u.wear_m3 || 0) > 0) ps.push(`${_fmtUtilNum(u.wear_m3, 1)} m³`);
+        if (u.cost_pln != null) ps.push(fmtPln(u.cost_pln));
+        return ps.join(" / ");
+      };
+      const fmtEnergyParts = (u) => {
+        if (!u) return "";
+        const ps = [];
+        if (Number(u.wear_kwh || 0) > 0) ps.push(`${_fmtUtilNum(u.wear_kwh, 0)} kWh`);
+        if (u.cost_pln != null) ps.push(fmtPln(u.cost_pln));
+        return ps.join(" / ");
+      };
+
+      let mainGridHtml = "";
+      let breakdownHtml = "";
+
+      if (utTip === "gas") {
+        mainGridHtml = `
+          <span class="util-tt-lbl">🔥 Gaz (m³)</span>
+          <span class="util-tt-cur">${m.wear_m3 > 0 ? `${_fmtUtilNum(m.wear_m3, 1)} m³` : "—"}${fmtDeltaTiny(m.yoy_m3_pct)}</span>
+          <span class="util-tt-prev">${m.prev_wear_m3 > 0 ? `${_fmtUtilNum(m.prev_wear_m3, 1)} m³` : "—"}</span>
+
+          <span class="util-tt-lbl">🔥 Gaz (kWh)</span>
+          <span class="util-tt-cur">${m.wear_kwh > 0 ? `${_fmtUtilNum(m.wear_kwh, 0)} kWh` : "—"}${fmtDeltaTiny(m.yoy_kwh_pct)}</span>
+          <span class="util-tt-prev">${m.prev_wear_kwh > 0 ? `${_fmtUtilNum(m.prev_wear_kwh, 0)} kWh` : "—"}</span>
+
+          <span class="util-tt-lbl">💸 Koszt (zł)</span>
+          <span class="util-tt-cur">${m.cost_pln > 0 ? fmtPln(m.cost_pln) : "—"}${fmtDeltaTiny(m.yoy_cost_pct)}</span>
+          <span class="util-tt-prev">${m.prev_cost_pln > 0 ? fmtPln(m.prev_cost_pln) : "—"}</span>
+
+          <span class="util-tt-lbl">⚖️ Cena / m³</span>
+          <span class="util-tt-cur">${m.unit_price_m3 != null ? `${_fmtUtilNum(m.unit_price_m3, 2)} zł` : "—"}${fmtDeltaTiny(m.yoy_unit_price_pct)}</span>
+          <span class="util-tt-prev">${m.prev_unit_price_m3 != null ? `${_fmtUtilNum(m.prev_unit_price_m3, 2)} zł` : "—"}</span>
+
+          <span class="util-tt-lbl">⚖️ Cena / kWh</span>
+          <span class="util-tt-cur">${m.unit_price_kwh != null ? `${_fmtUtilNum(m.unit_price_kwh, 2)} zł` : "—"}${fmtDeltaTiny(m.yoy_unit_price_kwh_pct)}</span>
+          <span class="util-tt-prev">${m.prev_unit_price_kwh != null ? `${_fmtUtilNum(m.prev_unit_price_kwh, 2)} zł` : "—"}</span>
+        `;
+      } else if (utTip === "electricity") {
+        mainGridHtml = `
+          <span class="util-tt-lbl">⚡ Prąd (kWh)</span>
+          <span class="util-tt-cur">${m.wear_kwh > 0 ? `${_fmtUtilNum(m.wear_kwh, 0)} kWh` : "—"}${fmtDeltaTiny(m.yoy_kwh_pct)}</span>
+          <span class="util-tt-prev">${m.prev_wear_kwh > 0 ? `${_fmtUtilNum(m.prev_wear_kwh, 0)} kWh` : "—"}</span>
+
+          <span class="util-tt-lbl">💸 Koszt (zł)</span>
+          <span class="util-tt-cur">${m.cost_pln > 0 ? fmtPln(m.cost_pln) : "—"}${fmtDeltaTiny(m.yoy_cost_pct)}</span>
+          <span class="util-tt-prev">${m.prev_cost_pln > 0 ? fmtPln(m.prev_cost_pln) : "—"}</span>
+
+          <span class="util-tt-lbl">⚖️ Cena / kWh</span>
+          <span class="util-tt-cur">${m.unit_price_kwh != null ? `${_fmtUtilNum(m.unit_price_kwh, 2)} zł` : "—"}${fmtDeltaTiny(m.yoy_unit_price_kwh_pct)}</span>
+          <span class="util-tt-prev">${m.prev_unit_price_kwh != null ? `${_fmtUtilNum(m.prev_unit_price_kwh, 2)} zł` : "—"}</span>
+        `;
+      } else if (utTip === "water") {
+        mainGridHtml = `
+          <span class="util-tt-lbl">💧 Woda (m³)</span>
+          <span class="util-tt-cur">${m.wear_m3 > 0 ? `${_fmtUtilNum(m.wear_m3, 1)} m³` : "—"}${fmtDeltaTiny(m.yoy_m3_pct)}</span>
+          <span class="util-tt-prev">${m.prev_wear_m3 > 0 ? `${_fmtUtilNum(m.prev_wear_m3, 1)} m³` : "—"}</span>
+
+          <span class="util-tt-lbl">💸 Koszt (zł)</span>
+          <span class="util-tt-cur">${m.cost_pln > 0 ? fmtPln(m.cost_pln) : "—"}${fmtDeltaTiny(m.yoy_cost_pct)}</span>
+          <span class="util-tt-prev">${m.prev_cost_pln > 0 ? fmtPln(m.prev_cost_pln) : "—"}</span>
+
+          <span class="util-tt-lbl">⚖️ Cena / m³</span>
+          <span class="util-tt-cur">${m.unit_price_m3 != null ? `${_fmtUtilNum(m.unit_price_m3, 2)} zł` : "—"}${fmtDeltaTiny(m.yoy_unit_price_pct)}</span>
+          <span class="util-tt-prev">${m.prev_unit_price_m3 != null ? `${_fmtUtilNum(m.prev_unit_price_m3, 2)} zł` : "—"}</span>
+        `;
+      } else if (utTip === "energy") {
+        mainGridHtml = `
+          <span class="util-tt-lbl">⚡🔥 Energia (kWh)</span>
+          <span class="util-tt-cur">${m.wear_kwh > 0 ? `${_fmtUtilNum(m.wear_kwh, 0)} kWh` : "—"}${fmtDeltaTiny(m.yoy_kwh_pct)}</span>
+          <span class="util-tt-prev">${m.prev_wear_kwh > 0 ? `${_fmtUtilNum(m.prev_wear_kwh, 0)} kWh` : "—"}</span>
+
+          <span class="util-tt-lbl">💸 Koszt (zł)</span>
+          <span class="util-tt-cur">${m.cost_pln > 0 ? fmtPln(m.cost_pln) : "—"}${fmtDeltaTiny(m.yoy_cost_pct)}</span>
+          <span class="util-tt-prev">${m.prev_cost_pln > 0 ? fmtPln(m.prev_cost_pln) : "—"}</span>
+
+          <span class="util-tt-lbl">⚖️ Śr. cena / kWh</span>
+          <span class="util-tt-cur">${m.unit_price_kwh != null ? `${_fmtUtilNum(m.unit_price_kwh, 2)} zł` : "—"}${fmtDeltaTiny(m.yoy_unit_price_kwh_pct)}</span>
+          <span class="util-tt-prev">${m.prev_unit_price_kwh != null ? `${_fmtUtilNum(m.prev_unit_price_kwh, 2)} zł` : "—"}</span>
+        `;
+        const subRows = [];
+        if (byU.gas) subRows.push(`<div class="util-tt-sub-row"><span>🔥 Gaz</span><strong>${esc(fmtGasParts(byU.gas))}</strong></div>`);
+        if (byU.electricity) subRows.push(`<div class="util-tt-sub-row"><span>⚡ Prąd</span><strong>${esc(fmtElecParts(byU.electricity))}</strong></div>`);
+        if (subRows.length) {
+          breakdownHtml = `<div class="util-tt-sub"><div class="util-tt-sub-title">Składowe energii</div>${subRows.join("")}</div>`;
+        }
+      } else {
+        mainGridHtml = `
+          <span class="util-tt-lbl">🌐 Koszt razem</span>
+          <span class="util-tt-cur">${m.cost_pln > 0 ? fmtPln(m.cost_pln) : "—"}${fmtDeltaTiny(m.yoy_cost_pct)}</span>
+          <span class="util-tt-prev">${m.prev_cost_pln > 0 ? fmtPln(m.prev_cost_pln) : "—"}</span>
+        `;
+        const subRows = [];
+        if (byU.energy && (byU.gas || byU.electricity)) {
+          subRows.push(`<div class="util-tt-sub-row"><span>⚡🔥 Energia</span><strong>${esc(fmtEnergyParts(byU.energy))}</strong></div>`);
+        }
+        if (byU.gas) subRows.push(`<div class="util-tt-sub-row"><span>🔥 Gaz</span><strong>${esc(fmtGasParts(byU.gas))}</strong></div>`);
+        if (byU.electricity) subRows.push(`<div class="util-tt-sub-row"><span>⚡ Prąd</span><strong>${esc(fmtElecParts(byU.electricity))}</strong></div>`);
+        if (byU.water) subRows.push(`<div class="util-tt-sub-row"><span>💧 Woda</span><strong>${esc(fmtWaterParts(byU.water))}</strong></div>`);
+        if (byU.heating) subRows.push(`<div class="util-tt-sub-row"><span>🌡️ Ciepło</span><strong>${fmtPln(byU.heating.cost_pln || 0)}</strong></div>`);
+        if (subRows.length) {
+          breakdownHtml = `<div class="util-tt-sub"><div class="util-tt-sub-title">Podział wg mediów</div>${subRows.join("")}</div>`;
+        }
+      }
+
       tooltip.innerHTML = `
         <div class="util-tt-head">
           <span>${esc(m.label_full)}${statusBadge}</span>
           <span class="muted-note" style="font-size:11px;font-weight:500">vs ${esc(m.prev_label_full)}</span>
         </div>
-        <div class="util-tt-grid">
-          ${isElecTip ? "" : `
-          <span class="util-tt-lbl">🔥 Zużycie</span>
-          <span class="util-tt-cur">${m.wear_m3 > 0 ? `${_fmtUtilNum(m.wear_m3, 1)} m³` : "—"}${fmtDeltaTiny(m.yoy_m3_pct)}</span>
-          <span class="util-tt-prev">${m.prev_wear_m3 > 0 ? `${_fmtUtilNum(m.prev_wear_m3, 1)} m³` : "—"}</span>
-          `}
-          <span class="util-tt-lbl">⚡ Energia</span>
-          <span class="util-tt-cur">${m.wear_kwh > 0 ? `${_fmtUtilNum(m.wear_kwh, 0)} kWh` : "—"}${isElecTip ? fmtDeltaTiny(m.yoy_kwh_pct) : ""}</span>
-          <span class="util-tt-prev">${m.prev_wear_kwh > 0 ? `${_fmtUtilNum(m.prev_wear_kwh, 0)} kWh` : "—"}</span>
-
-          <span class="util-tt-lbl">💸 Koszt</span>
-          <span class="util-tt-cur">${m.cost_pln > 0 ? fmtPln(m.cost_pln) : "—"}${fmtDeltaTiny(m.yoy_cost_pct)}</span>
-          <span class="util-tt-prev">${m.prev_cost_pln > 0 ? fmtPln(m.prev_cost_pln) : "—"}</span>
-
-          <span class="util-tt-lbl">⚖️ ${isElecTip ? "Cena / kWh" : "Cena / m³"}</span>
-          <span class="util-tt-cur">${isElecTip ? (m.unit_price_kwh != null ? `${_fmtUtilNum(m.unit_price_kwh, 2)} zł` : "—") + fmtDeltaTiny(m.yoy_unit_price_kwh_pct) : (m.unit_price_m3 != null ? `${_fmtUtilNum(m.unit_price_m3, 2)} zł` : "—") + fmtDeltaTiny(m.yoy_unit_price_pct)}</span>
-          <span class="util-tt-prev">${isElecTip ? (m.prev_unit_price_kwh != null ? `${_fmtUtilNum(m.prev_unit_price_kwh, 2)} zł` : "—") : (m.prev_unit_price_m3 != null ? `${_fmtUtilNum(m.prev_unit_price_m3, 2)} zł` : "—")}</span>
-        </div>
+        <div class="util-tt-grid">${mainGridHtml}</div>
+        ${breakdownHtml}
         <div class="muted-note mt-4" style="font-size:10.5px;border-top:1px solid rgba(51,65,85,.5);padding-top:4px">
           Kliknij słupek, aby ${utilitiesUiState.selectedMonth === m.month ? "pokazać wszystkie faktury" : `filtrować faktury za ${m.label_full}`}
         </div>
@@ -3733,11 +4011,13 @@
     const iBox = $("#util-insights-box");
     const s = data.seasonality || {};
     if (sBox) {
-      const isElecS = data.utility_type === "electricity";
-      const hCurV = isElecS ? (s.heating_cur_kwh || s.heating_cur_pln || 0) : (s.heating_cur_m3 || 0);
-      const hPrevV = isElecS ? (s.heating_prev_kwh || s.heating_prev_pln || 0) : (s.heating_prev_m3 || 0);
-      const wCurV = isElecS ? (s.warm_cur_kwh || s.warm_cur_pln || 0) : (s.warm_cur_m3 || 0);
-      const wPrevV = isElecS ? (s.warm_prev_kwh || s.warm_prev_pln || 0) : (s.warm_prev_m3 || 0);
+      const utS = data.utility_type || "gas";
+      const isKwhMode = utS === "electricity" || utS === "energy";
+      const isCostOnly = utS === "all" || utS === "heating";
+      const hCurV = isCostOnly ? (s.heating_cur_pln || 0) : (isKwhMode ? (s.heating_cur_kwh || s.heating_cur_pln || 0) : (s.heating_cur_m3 || 0));
+      const hPrevV = isCostOnly ? (s.heating_prev_pln || 0) : (isKwhMode ? (s.heating_prev_kwh || s.heating_prev_pln || 0) : (s.heating_prev_m3 || 0));
+      const wCurV = isCostOnly ? (s.warm_cur_pln || 0) : (isKwhMode ? (s.warm_cur_kwh || s.warm_cur_pln || 0) : (s.warm_cur_m3 || 0));
+      const wPrevV = isCostOnly ? (s.warm_prev_pln || 0) : (isKwhMode ? (s.warm_prev_kwh || s.warm_prev_pln || 0) : (s.warm_prev_m3 || 0));
       const maxVol = Math.max(hCurV, hPrevV, wCurV, wPrevV, 1);
       if (hCurV + wCurV <= 0 && (s.heating_cur_pln || 0) + (s.warm_cur_pln || 0) <= 0) {
         sBox.innerHTML = `<div class="muted-note">Brak danych sezonowych dla wybranego okresu.</div>`;
@@ -3746,21 +4026,29 @@
         const hpPct = Math.min(100, (hPrevV / maxVol) * 100);
         const wcPct = Math.min(100, (wCurV / maxVol) * 100);
         const wpPct = Math.min(100, (wPrevV / maxVol) * 100);
-        const useKwh = isElecS && ((s.heating_cur_kwh || 0) + (s.warm_cur_kwh || 0) > 0);
-        const hLbl = isElecS ? "❄️ Okres jesienno-zimowy (Paź – Kwi)" : "🔥 Sezon grzewczy (Paź – Kwi)";
-        const wLbl = isElecS ? "☀️ Okres wiosenno-letni (Maj – Wrz)" : "☀️ Sezon letni / baza CWU (Maj – Wrz)";
-        const hValTxt = useKwh
-          ? `<strong>${_fmtUtilNum(s.heating_cur_kwh, 0)} kWh</strong> (${fmtPln(s.heating_cur_pln || 0)}) ${_deltaBadgeHtml(s.heating_yoy_kwh_pct, { suffix: "" })}`
-          : (isElecS ? `<strong>${fmtPln(s.heating_cur_pln || 0)}</strong>` : `<strong>${_fmtUtilNum(s.heating_cur_m3, 0)} m³</strong> (${fmtPln(s.heating_cur_pln || 0)}) ${_deltaBadgeHtml(s.heating_yoy_m3_pct, { suffix: "" })}`);
-        const wValTxt = useKwh
-          ? `<strong>${_fmtUtilNum(s.warm_cur_kwh, 0)} kWh</strong> (${fmtPln(s.warm_cur_pln || 0)}) ${_deltaBadgeHtml(s.warm_yoy_kwh_pct, { suffix: "" })}`
-          : (isElecS ? `<strong>${fmtPln(s.warm_cur_pln || 0)}</strong>` : `<strong>${_fmtUtilNum(s.warm_cur_m3, 0)} m³</strong> (${fmtPln(s.warm_cur_pln || 0)}) ${_deltaBadgeHtml(s.warm_yoy_m3_pct, { suffix: "" })}`);
-        const hPrevTxt = useKwh
-          ? `Rok wcześniej (wspólne miesiące): ${_fmtUtilNum(s.heating_prev_kwh, 0)} kWh (${fmtPln(s.heating_prev_pln || 0)})`
-          : (isElecS ? `Rok wcześniej: ${fmtPln(s.heating_prev_pln || 0)}` : `Rok wcześniej (wspólne miesiące): ${_fmtUtilNum(s.heating_prev_m3, 0)} m³ (${fmtPln(s.heating_prev_pln || 0)})`);
-        const wPrevTxt = useKwh
-          ? `Śr. letnia: <strong>${_fmtUtilNum(s.warm_avg_monthly_kwh, 0)} kWh/mies.</strong> • rok wcześniej: ${_fmtUtilNum(s.warm_prev_kwh, 0)} kWh (${fmtPln(s.warm_prev_pln || 0)})`
-          : (isElecS ? `Rok wcześniej: ${fmtPln(s.warm_prev_pln || 0)}` : `Śr. baza letnia: <strong>${_fmtUtilNum(s.warm_avg_monthly_m3, 1)} m³/mies.</strong> • rok wcześniej: ${_fmtUtilNum(s.warm_prev_m3, 0)} m³ (${fmtPln(s.warm_prev_pln || 0)})`);
+        const useKwh = isKwhMode && ((s.heating_cur_kwh || 0) + (s.warm_cur_kwh || 0) > 0);
+        const hLbl = utS === "gas" ? "🔥 Sezon grzewczy (Paź – Kwi)" : "❄️ Okres jesienno-zimowy (Paź – Kwi)";
+        const wLbl = utS === "gas" ? "☀️ Sezon letni / baza CWU (Maj – Wrz)" : "☀️ Okres wiosenno-letni (Maj – Wrz)";
+        const hValTxt = isCostOnly
+          ? `<strong>${fmtPln(s.heating_cur_pln || 0)}</strong>`
+          : (useKwh
+              ? `<strong>${_fmtUtilNum(s.heating_cur_kwh, 0)} kWh</strong> (${fmtPln(s.heating_cur_pln || 0)}) ${_deltaBadgeHtml(s.heating_yoy_kwh_pct, { suffix: "" })}`
+              : (isKwhMode ? `<strong>${fmtPln(s.heating_cur_pln || 0)}</strong>` : `<strong>${_fmtUtilNum(s.heating_cur_m3, 0)} m³</strong> (${fmtPln(s.heating_cur_pln || 0)}) ${_deltaBadgeHtml(s.heating_yoy_m3_pct, { suffix: "" })}`));
+        const wValTxt = isCostOnly
+          ? `<strong>${fmtPln(s.warm_cur_pln || 0)}</strong>`
+          : (useKwh
+              ? `<strong>${_fmtUtilNum(s.warm_cur_kwh, 0)} kWh</strong> (${fmtPln(s.warm_cur_pln || 0)}) ${_deltaBadgeHtml(s.warm_yoy_kwh_pct, { suffix: "" })}`
+              : (isKwhMode ? `<strong>${fmtPln(s.warm_cur_pln || 0)}</strong>` : `<strong>${_fmtUtilNum(s.warm_cur_m3, 0)} m³</strong> (${fmtPln(s.warm_cur_pln || 0)}) ${_deltaBadgeHtml(s.warm_yoy_m3_pct, { suffix: "" })}`));
+        const hPrevTxt = isCostOnly
+          ? `Rok wcześniej (wspólne miesiące): ${fmtPln(s.heating_prev_pln || 0)}`
+          : (useKwh
+              ? `Rok wcześniej (wspólne miesiące): ${_fmtUtilNum(s.heating_prev_kwh, 0)} kWh (${fmtPln(s.heating_prev_pln || 0)})`
+              : (isKwhMode ? `Rok wcześniej: ${fmtPln(s.heating_prev_pln || 0)}` : `Rok wcześniej (wspólne miesiące): ${_fmtUtilNum(s.heating_prev_m3, 0)} m³ (${fmtPln(s.heating_prev_pln || 0)})`));
+        const wPrevTxt = isCostOnly
+          ? `Rok wcześniej (wspólne miesiące): ${fmtPln(s.warm_prev_pln || 0)}`
+          : (useKwh
+              ? `Śr. letnia: <strong>${_fmtUtilNum(s.warm_avg_monthly_kwh, 0)} kWh/mies.</strong> • rok wcześniej: ${_fmtUtilNum(s.warm_prev_kwh, 0)} kWh (${fmtPln(s.warm_prev_pln || 0)})`
+              : (isKwhMode ? `Rok wcześniej: ${fmtPln(s.warm_prev_pln || 0)}` : `Śr. baza letnia: <strong>${_fmtUtilNum(s.warm_avg_monthly_m3, 1)} m³/mies.</strong> • rok wcześniej: ${_fmtUtilNum(s.warm_prev_m3, 0)} m³ (${fmtPln(s.warm_prev_pln || 0)})`));
         sBox.innerHTML = `
           <div class="util-season-row">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">
@@ -5180,6 +5468,7 @@
       utilitiesUiState.utilityType = btn.getAttribute("data-util-type") || "gas";
       utilitiesUiState.agreementNumber = "";
       utilitiesUiState.selectedMonth = "";
+      _syncUtilTypeAndMetricPills(null);
       loadUtilitiesPanel();
     });
     $("#util-meter-select")?.addEventListener("change", () => {
@@ -5202,8 +5491,11 @@
     });
     $("#util-metric-pills")?.addEventListener("click", (e) => {
       const btn = e.target.closest?.("[data-util-metric]");
-      if (!btn) return;
-      utilitiesUiState.metric = btn.getAttribute("data-util-metric") || "wear_m3";
+      if (!btn || btn.disabled || btn.classList.contains("is-disabled")) return;
+      const m = btn.getAttribute("data-util-metric") || "cost_pln";
+      const allowed = _getAllowedUtilMetrics(utilitiesUiState.utilityType || "gas", utilitiesCache);
+      if (!allowed.includes(m)) return;
+      utilitiesUiState.metric = m;
       renderUtilitiesPanel();
     });
     $("#util-opt-forecasts")?.addEventListener("change", () => loadUtilitiesPanel());

@@ -4169,9 +4169,18 @@ class ExpenseManager:
     _UTILITY_LABELS: dict[str, dict[str, str]] = {
         "gas": {"label": "Gaz", "icon": "🔥", "unit": "m³", "energy_unit": "kWh"},
         "electricity": {"label": "Prąd", "icon": "⚡", "unit": "kWh", "energy_unit": "kWh"},
+        "energy": {"label": "Energia (Gaz + Prąd)", "icon": "⚡🔥", "unit": "kWh", "energy_unit": "kWh"},
         "water": {"label": "Woda i ścieki", "icon": "💧", "unit": "m³", "energy_unit": ""},
         "heating": {"label": "Ogrzewanie / Ciepło", "icon": "🌡️", "unit": "GJ", "energy_unit": ""},
         "all": {"label": "Wszystkie media", "icon": "🌐", "unit": "", "energy_unit": ""},
+    }
+    _UTILITY_ALLOWED_METRICS: dict[str, tuple[str, ...]] = {
+        "gas": ("wear_m3", "wear_kwh", "cost_pln", "unit_price_m3", "unit_price_kwh"),
+        "electricity": ("wear_kwh", "cost_pln", "unit_price_kwh"),
+        "energy": ("wear_kwh", "cost_pln", "unit_price_kwh"),
+        "water": ("wear_m3", "cost_pln", "unit_price_m3"),
+        "heating": ("cost_pln",),
+        "all": ("cost_pln",),
     }
     _PL_MONTH_SHORT = ("", "Sty", "Lut", "Mar", "Kwi", "Maj", "Cze", "Lip", "Sie", "Wrz", "Paź", "Lis", "Gru")
     _PL_MONTH_FULL = (
@@ -4200,8 +4209,16 @@ class ExpenseManager:
         hay = _fold(f"{exp.get('title') or ''} {exp.get('merchant') or ''} {exp.get('notes') or ''}")
         if not hay:
             return None
-        # Exclude fuel/car expenses ("gaz LPG", "orlen paliwo") from household gas utility!
+        # Exclude fuel/car expenses ("gaz LPG", "orlen paliwo") and grocery/retail receipts ("Woda mineralna")
         if str(exp.get("expense_section") or "") == "vehicles" or exp.get("vehicle_id"):
+            return None
+        if src in ("eparagon_lidl", "eparagon_biedronka", "eparagon_rossmann"):
+            return None
+        if str(exp.get("expense_section") or "") == "purchases" and str(exp.get("category") or "").strip().lower() in (
+            "spożywcze",
+            "zdrowie",
+            "rozrywka",
+        ):
             return None
         if re.search(r"\b(?:lpg|tankowan|paliw|stacja\s+paliw)\b", hay):
             return None
@@ -5025,6 +5042,13 @@ class ExpenseManager:
             lightweight=True,
         )
 
+        def _matches_ut_req(ut_val: str) -> bool:
+            if ut_req == "all":
+                return True
+            if ut_req == "energy":
+                return ut_val in ("gas", "electricity")
+            return ut_val == ut_req
+
         # Classify all utility bills and tally available utility types
         util_counts: dict[str, int] = {"gas": 0, "electricity": 0, "water": 0, "heating": 0}
         records_unfiltered: list[dict[str, Any]] = []
@@ -5051,7 +5075,7 @@ class ExpenseManager:
                 ):
                     rec["prepaid_in_advance"] = True
             util_counts[ut] = util_counts.get(ut, 0) + 1
-            if ut_req != "all" and ut != ut_req:
+            if not _matches_ut_req(ut):
                 continue
             records_unfiltered.append(rec)
 
@@ -5066,7 +5090,7 @@ class ExpenseManager:
         for pf in pending_raw:
             ut_p = str(pf.get("utility_type") or "electricity")
             util_counts[ut_p] = util_counts.get(ut_p, 0) + 1
-            if ut_req != "all" and ut_p != ut_req:
+            if not _matches_ut_req(ut_p):
                 continue
             due_s = str(pf.get("due_date") or pf.get("expense_date") or today.isoformat())[:10]
             ps_s = str(pf.get("period_start") or "")[:10] or None
@@ -5179,9 +5203,10 @@ class ExpenseManager:
         # Sort invoices newest billing period / due date first
         records.sort(key=lambda r: (r["attributed_date"], r.get("due_date") or "", r.get("issue_date") or "", r["expense_id"] or 0), reverse=True)
 
-        # --- Semi-annual reconciliation preprocessing (per meter) ---
+        # --- Semi-annual reconciliation preprocessing (per utility + meter, preventing cross-fuel collisions) ---
         def _meter_key(r: Mapping[str, Any]) -> str:
-            return str(r.get("agreement_number") or r.get("ppe_number") or "_default")
+            ut_k = str(r.get("utility_type") or "other")
+            return f"{ut_k}:{r.get('agreement_number') or r.get('ppe_number') or '_default'}"
 
         settled_intervals_by_meter: dict[str, list[tuple[dt.date, dt.date]]] = {}
         semi_annual_settlements: list[dict[str, Any]] = []
@@ -5276,7 +5301,7 @@ class ExpenseManager:
             ref_d = dt.date.fromisoformat(r["attributed_date"])
             if s_ints and self._intervals_overlap_majority(fp_s, fp_e, ref_d, s_ints):
                 r["reconciled_by_settlement"] = True
-            else:
+            elif r["billing_cycle"] == "semi_annual" or r["source"] == "eparagon_tauron":
                 open_forecasts_by_meter.setdefault(mk_m, []).append(r)
 
         # Prepend currently open (unsettled) forecast half-year cycle(s) to `semi_annual_settlements`
@@ -5384,6 +5409,7 @@ class ExpenseManager:
                 eff_m3 = r["wear_m3"]
 
             allocs = self._allocate_record_to_months(r, allocation_mode=alloc)
+            rec_ut = str(r.get("utility_type") or "other")
             for mk, frac in allocs:
                 try:
                     available_years_set.add(int(mk[:4]))
@@ -5391,7 +5417,15 @@ class ExpenseManager:
                     pass
                 b = month_buckets.setdefault(
                     mk,
-                    {"wear_m3": 0.0, "wear_kwh": 0.0, "cost_pln": 0.0, "invoices_count": 0, "has_forecast": False, "has_actual": False},
+                    {
+                        "wear_m3": 0.0,
+                        "wear_kwh": 0.0,
+                        "cost_pln": 0.0,
+                        "invoices_count": 0,
+                        "has_forecast": False,
+                        "has_actual": False,
+                        "by_utility": {},
+                    },
                 )
                 b["cost_pln"] += eff_cost * frac
                 if eff_m3 is not None:
@@ -5403,6 +5437,16 @@ class ExpenseManager:
                     b["has_forecast"] = True
                 else:
                     b["has_actual"] = True
+                ub = b["by_utility"].setdefault(
+                    rec_ut,
+                    {"wear_m3": 0.0, "wear_kwh": 0.0, "cost_pln": 0.0, "invoices_count": 0},
+                )
+                ub["cost_pln"] += eff_cost * frac
+                if eff_m3 is not None:
+                    ub["wear_m3"] += float(eff_m3) * frac
+                if eff_kwh is not None:
+                    ub["wear_kwh"] += float(eff_kwh) * frac
+                ub["invoices_count"] += 1
 
         available_years = sorted(available_years_set, reverse=True) or [today.year]
 
@@ -5456,12 +5500,55 @@ class ExpenseManager:
         warm_cur_m3 = warm_prev_m3 = warm_cur_kwh = warm_prev_kwh = warm_cur_pln = warm_prev_pln = 0.0
         warm_cur_months = 0
 
+        def _serialize_by_utility(raw_map: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
+            out_u: dict[str, dict[str, Any]] = {}
+            if not isinstance(raw_map, Mapping):
+                return out_u
+            for k_u, v_u in raw_map.items():
+                if not isinstance(v_u, Mapping):
+                    continue
+                cnt_u = int(v_u.get("invoices_count") or 0)
+                if cnt_u <= 0:
+                    continue
+                entry_u: dict[str, Any] = {
+                    "cost_pln": round(float(v_u.get("cost_pln") or 0.0), 2),
+                    "invoices_count": cnt_u,
+                }
+                if k_u in ("gas", "water") and float(v_u.get("wear_m3") or 0.0) > 0:
+                    entry_u["wear_m3"] = round(float(v_u["wear_m3"]), 2)
+                if k_u in ("gas", "electricity") and float(v_u.get("wear_kwh") or 0.0) > 0:
+                    entry_u["wear_kwh"] = round(float(v_u["wear_kwh"]), 1)
+                out_u[str(k_u)] = entry_u
+            # Add combined `energy` (Gaz + Prąd) entry whenever either gas or electricity is present
+            g_u = out_u.get("gas")
+            e_u = out_u.get("electricity")
+            if g_u or e_u:
+                en_pln = round(float((g_u or {}).get("cost_pln") or 0.0) + float((e_u or {}).get("cost_pln") or 0.0), 2)
+                en_kwh = round(float((g_u or {}).get("wear_kwh") or 0.0) + float((e_u or {}).get("wear_kwh") or 0.0), 1)
+                out_u["energy"] = {
+                    "cost_pln": en_pln,
+                    "wear_kwh": en_kwh if en_kwh > 0 else 0.0,
+                    "invoices_count": int((g_u or {}).get("invoices_count") or 0) + int((e_u or {}).get("invoices_count") or 0),
+                }
+            return out_u
+
+        cur_by_utility_totals: dict[str, dict[str, float]] = {}
+
         for mk in target_months:
             yy, mm = int(mk[:4]), int(mk[5:7])
             pmk = _prev_year_month(mk)
             py = yy - 1
             cb = month_buckets.get(mk) or {}
             pb = month_buckets.get(pmk) or {}
+            cb_by_ut = _serialize_by_utility(cb.get("by_utility"))
+            pb_by_ut = _serialize_by_utility(pb.get("by_utility"))
+            for ut_k_t, ut_v_t in cb_by_ut.items():
+                if ut_k_t == "energy":
+                    continue
+                acc_u = cur_by_utility_totals.setdefault(ut_k_t, {"cost_pln": 0.0, "wear_kwh": 0.0, "wear_m3": 0.0})
+                acc_u["cost_pln"] = round(acc_u["cost_pln"] + float(ut_v_t.get("cost_pln") or 0.0), 2)
+                acc_u["wear_kwh"] = round(acc_u["wear_kwh"] + float(ut_v_t.get("wear_kwh") or 0.0), 1)
+                acc_u["wear_m3"] = round(acc_u["wear_m3"] + float(ut_v_t.get("wear_m3") or 0.0), 2)
 
             c_m3 = round(float(cb.get("wear_m3") or 0.0), 2)
             c_kwh = round(float(cb.get("wear_kwh") or 0.0), 1)
@@ -5547,6 +5634,8 @@ class ExpenseManager:
                     "yoy_cost_pct": self._pct_delta(c_pln, p_pln) if (c_cnt > 0 and p_cnt > 0) else None,
                     "yoy_unit_price_pct": self._pct_delta(c_up, p_up) if (c_up and p_up) else None,
                     "yoy_unit_price_kwh_pct": self._pct_delta(c_up_kwh, p_up_kwh) if (c_up_kwh and p_up_kwh) else None,
+                    "by_utility": cb_by_ut,
+                    "prev_by_utility": pb_by_ut,
                     "is_heating_season": is_heat,
                 }
             )
@@ -5595,8 +5684,11 @@ class ExpenseManager:
         }
         pending_unbooked_recs = [r for r in records if r.get("is_pending_unbooked")]
 
-        # Build concise, data-driven Polish insights (including semi-annual TAURON settlement vs forecast summary!)
+        # Build concise, data-driven Polish insights tailored to the selected medium!
         is_elec = ut_req == "electricity"
+        is_energy = ut_req == "energy"
+        is_all_ut = ut_req == "all"
+        is_water = ut_req == "water"
         insights: list[dict[str, str]] = []
         if prepaid_ahead_summary["count"] > 0:
             p_cnt = prepaid_ahead_summary["count"]
@@ -5614,7 +5706,7 @@ class ExpenseManager:
                     "text": f"Automatycznie zaksięgowano {p_cnt} opłaconych z góry prognoz{p_span} na łączną kwotę {format_pln(prepaid_ahead_summary['total_pln'])}{kwh_part_p}.",
                 }
             )
-        if is_elec and semi_annual_settlements:
+        if (is_elec or is_energy) and semi_annual_settlements:
             top_settled = next((s for s in semi_annual_settlements if s["status"] == "settled"), None)
             top_open = next((s for s in semi_annual_settlements if s["status"] == "in_progress"), None)
             parts_sa: list[str] = []
@@ -5637,11 +5729,56 @@ class ExpenseManager:
                     {
                         "icon": "⚡",
                         "tone": "info",
-                        "title": "Rozliczenie półroczne (Styczeń / Lipiec) + prognozy",
+                        "title": "Rozliczenie półroczne prądu (Styczeń / Lipiec) + prognozy",
                         "text": " ".join(parts_sa),
                     }
                 )
-        if is_elec:
+        if is_all_ut:
+            if cmp_months > 0 and cost_delta is not None:
+                cost_pct_pl = f"{abs(cost_delta):.1f}".replace(".", ",")
+                cost_phrase = (
+                    f"były wyższe o {cost_pct_pl}%"
+                    if cost_delta > 0.5
+                    else (f"były niższe o {cost_pct_pl}%" if cost_delta < -0.5 else "były zbliżone")
+                )
+                tone = "ok" if cost_delta <= 0 else ("warn" if cost_delta <= 15 else "err")
+                insights.append(
+                    {
+                        "icon": "⚖️",
+                        "tone": tone,
+                        "title": f"Porównanie r/r wszystkich mediów ({cmp_months} wspólnych mies.)",
+                        "text": f"Łączne koszty mediów {cost_phrase} r/r ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)}).",
+                    }
+                )
+            share_parts = []
+            for uk_s, lbl_s in (("gas", "🔥 Gaz"), ("electricity", "⚡ Prąd"), ("water", "💧 Woda"), ("heating", "🌡️ Ciepło")):
+                uv_s = cur_by_utility_totals.get(uk_s)
+                if uv_s and uv_s["cost_pln"] > 0:
+                    pct_s = round((uv_s["cost_pln"] / cur_pln) * 100.0) if cur_pln > 0 else 0
+                    share_parts.append(f"{lbl_s}: {format_pln(uv_s['cost_pln'])} ({pct_s}%)")
+            if share_parts:
+                insights.append(
+                    {
+                        "icon": "📊",
+                        "tone": "info",
+                        "title": "Struktura kosztów mediów",
+                        "text": " • ".join(share_parts) + ".",
+                    }
+                )
+            months_with_cost = [m for m in months_out if m["cost_pln"] > 0]
+            if months_with_cost:
+                peak_m = max(months_with_cost, key=lambda m: m["cost_pln"])
+                low_m = min(months_with_cost, key=lambda m: m["cost_pln"])
+                insights.append(
+                    {
+                        "icon": "🏔️",
+                        "tone": "info",
+                        "title": "Najwyższy i najniższy miesiąc (koszt)",
+                        "text": f"Najdroższy: {peak_m['label_full']} — {format_pln(peak_m['cost_pln'])}. Najtańszy: {low_m['label_full']} — {format_pln(low_m['cost_pln'])}.",
+                    }
+                )
+        elif is_elec or is_energy:
+            noun_k = "energii (Gaz + Prąd)" if is_energy else "prądu"
             if cmp_months > 0 and cost_delta is not None:
                 cost_pct_pl = f"{abs(cost_delta):.1f}".replace(".", ",")
                 cost_phrase = (
@@ -5664,10 +5801,29 @@ class ExpenseManager:
                         p_s = f"{cmp_prev_up_kwh:.2f}".replace(".", ",")
                         c_s = f"{cmp_cur_up_kwh:.2f}".replace(".", ",")
                         up_part = f" Efektywna cena za 1 kWh zmieniła się o {up_sign}{d_s}% ({p_s} → {c_s} zł/kWh)."
-                    txt_e = f"Zużycie prądu {kwh_phrase} ({cmp_cur_kwh:.0f} vs {cmp_prev_kwh:.0f} kWh), a koszty {cost_phrase} ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)}).{up_part}"
+                    txt_e = f"Zużycie {noun_k} {kwh_phrase} ({cmp_cur_kwh:.0f} vs {cmp_prev_kwh:.0f} kWh), a koszty {cost_phrase} ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)}).{up_part}"
                 else:
-                    txt_e = f"Koszty prądu {cost_phrase} r/r ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)})."
+                    txt_e = f"Koszty {noun_k} {cost_phrase} r/r ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)})."
                 insights.append({"icon": "⚖️", "tone": tone, "title": f"Porównanie r/r ({cmp_months} wspólnych mies.)", "text": txt_e})
+            if is_energy:
+                g_tot = cur_by_utility_totals.get("gas") or {"cost_pln": 0.0, "wear_kwh": 0.0, "wear_m3": 0.0}
+                e_tot = cur_by_utility_totals.get("electricity") or {"cost_pln": 0.0, "wear_kwh": 0.0}
+                if g_tot["cost_pln"] > 0 or e_tot["cost_pln"] > 0:
+                    g_kpct = round((g_tot["wear_kwh"] / cur_kwh) * 100.0) if cur_kwh > 0 else 0
+                    e_kpct = max(0, 100 - g_kpct) if cur_kwh > 0 else 0
+                    g_cpct = round((g_tot["cost_pln"] / cur_pln) * 100.0) if cur_pln > 0 else 0
+                    e_cpct = max(0, 100 - g_cpct) if cur_pln > 0 else 0
+                    insights.append(
+                        {
+                            "icon": "⚡🔥",
+                            "tone": "info",
+                            "title": "Udział Gazu i Prądu w energii domu",
+                            "text": (
+                                f"🔥 Gaz: {g_tot['wear_kwh']:.0f} kWh ({g_kpct}%) / {format_pln(g_tot['cost_pln'])} ({g_cpct}%)"
+                                f" • ⚡ Prąd: {e_tot['wear_kwh']:.0f} kWh ({e_kpct}%) / {format_pln(e_tot['cost_pln'])} ({e_cpct}%)."
+                            ),
+                        }
+                    )
             months_with_kwh = [m for m in months_out if m["wear_kwh"] > 0]
             months_with_cost = [m for m in months_out if m["cost_pln"] > 0]
             if months_with_kwh:
@@ -5677,7 +5833,7 @@ class ExpenseManager:
                     {
                         "icon": "🏔️",
                         "tone": "info",
-                        "title": "Szczyt i minimum zużycia prądu",
+                        "title": f"Szczyt i minimum zużycia {noun_k}",
                         "text": f"Najwyższe zużycie: {peak_m['label_full']} — {peak_m['wear_kwh']:.0f} kWh ({format_pln(peak_m['cost_pln'])}). Najniższe: {low_m['label_full']} — {low_m['wear_kwh']:.0f} kWh ({format_pln(low_m['cost_pln'])}).",
                     }
                 )
@@ -5688,11 +5844,12 @@ class ExpenseManager:
                     {
                         "icon": "🏔️",
                         "tone": "info",
-                        "title": "Najwyższy i najniższy rachunek za prąd",
+                        "title": f"Najwyższy i najniższy rachunek ({noun_k})",
                         "text": f"Najwyższy koszt: {peak_m['label_full']} — {format_pln(peak_m['cost_pln'])}. Najniższy: {low_m['label_full']} — {format_pln(low_m['cost_pln'])}.",
                     }
                 )
         else:
+            vol_noun = "wody" if is_water else "gazu"
             if cmp_months > 0 and m3_delta is not None and cost_delta is not None:
                 m3_pct_pl = f"{abs(m3_delta):.1f}".replace(".", ",")
                 cost_pct_pl = f"{abs(cost_delta):.1f}".replace(".", ",")
@@ -5716,7 +5873,7 @@ class ExpenseManager:
                         "icon": "⚖️",
                         "tone": tone,
                         "title": f"Porównanie r/r ({cmp_months} wspólnych mies.)",
-                        "text": f"Zużycie gazu {m3_phrase} ({cmp_cur_m3:.0f} vs {cmp_prev_m3:.0f} m³), a koszty {cost_phrase} ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)}).{up_part}",
+                        "text": f"Zużycie {vol_noun} {m3_phrase} ({cmp_cur_m3:.0f} vs {cmp_prev_m3:.0f} m³), a koszty {cost_phrase} ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)}).{up_part}",
                     }
                 )
             months_with_vol = [m for m in months_out if m["wear_m3"] > 0]
@@ -5731,7 +5888,7 @@ class ExpenseManager:
                         "text": f"Najwyższe zużycie: {peak_m['label_full']} — {peak_m['wear_m3']:.0f} m³ ({format_pln(peak_m['cost_pln'])}). Najniższe: {low_m['label_full']} — {low_m['wear_m3']:.0f} m³ ({format_pln(low_m['cost_pln'])}).",
                     }
                 )
-            if warm_cur_months >= 2 and heat_cur_m3 > 0:
+            if not is_water and warm_cur_months >= 2 and heat_cur_m3 > 0:
                 base_mo = round(warm_cur_m3 / warm_cur_months, 1)
                 est_annual_base = round(base_mo * max(1, cur_months_with_data), 1)
                 heating_share = max(0.0, min(100.0, round(((cur_m3 - est_annual_base) / cur_m3) * 100.0, 0))) if cur_m3 > 0 else 0.0
@@ -5752,7 +5909,7 @@ class ExpenseManager:
                 in_lbl = "drobne noty odsetkowe"
             else:
                 in_lbl = "drobnych not odsetkowych"
-            unit_lbl_in = "1 kWh" if is_elec else "1 m³"
+            unit_lbl_in = "1 kWh" if (is_elec or is_energy) else ("kosztu" if is_all_ut else "1 m³")
             insights.append(
                 {
                     "icon": "⏱️",
@@ -5769,6 +5926,7 @@ class ExpenseManager:
             "ok": True,
             "utility_type": ut_req,
             "utility_meta": self._UTILITY_LABELS[ut_req],
+            "allowed_metrics": list(self._UTILITY_ALLOWED_METRICS.get(ut_req, ("cost_pln",))),
             "period_mode": pmode,
             "year": eff_year,
             "period_label": period_label,
@@ -5787,10 +5945,15 @@ class ExpenseManager:
                 {
                     "id": uid,
                     **self._UTILITY_LABELS[uid],
-                    "count": util_counts.get(uid, 0),
+                    "count": (
+                        util_counts.get("gas", 0) + util_counts.get("electricity", 0)
+                        if uid == "energy"
+                        else util_counts.get(uid, 0)
+                    ),
                 }
-                for uid in ("gas", "electricity", "water", "heating")
+                for uid in ("gas", "electricity", "energy", "water", "heating")
             ],
+            "current_by_utility": cur_by_utility_totals,
             "kpis": {
                 "current": {
                     "wear_m3": round(cur_m3, 1),
@@ -5938,6 +6101,9 @@ class ExpenseManager:
         )
         total = round(sum(x["amount"] for x in month_items), 2)
 
+        def _is_media_item(x: Mapping[str, Any]) -> bool:
+            return self._detect_utility_type(x) in ("electricity", "water", "gas")
+
         def _is_bill_item(x: Mapping[str, Any]) -> bool:
             return bool(
                 x.get("expense_section") == "bills"
@@ -5945,8 +6111,22 @@ class ExpenseManager:
                 or str(x.get("source") or "").lower() in ("recurring", "bill", "bill_onetime")
             )
 
-        recurring_actual = round(sum(x["amount"] for x in month_items if _is_bill_item(x)), 2)
-        one_off = round(total - recurring_actual, 2)
+        media_breakdown: dict[str, float] = {"electricity": 0.0, "gas": 0.0, "water": 0.0}
+        media_count = 0
+        media_total = 0.0
+        bills_non_media = 0.0
+        for x in month_items:
+            amt_x = float(x["amount"])
+            ut_x = self._detect_utility_type(x)
+            if ut_x in ("electricity", "water", "gas"):
+                media_total += amt_x
+                media_count += 1
+                media_breakdown[ut_x] = round(media_breakdown[ut_x] + amt_x, 2)
+            elif _is_bill_item(x):
+                bills_non_media += amt_x
+        media_total = round(media_total, 2)
+        recurring_actual = round(bills_non_media, 2)
+        one_off = round(total - media_total - recurring_actual, 2)
         vehicles_total = round(
             sum(x["amount"] for x in month_items if x.get("expense_section") == "vehicles" or x.get("vehicle_id")),
             2,
@@ -6092,11 +6272,11 @@ class ExpenseManager:
             if -7 <= (parse_date_safe(r["next_due_date"]) - today).days <= 14
         ]
 
-        # Monthly trend chart adapted to the selected period (stacked: Zakupy vs Opłaty)
+        # Monthly trend chart adapted to the selected period (stacked: Zakupy, Media, Opłaty)
         trend_months: list[str] = []
         if eff_mode == "year":
             trend_months = [f"{eff_year:04d}-{tm:02d}" for tm in range(1, 13)]
-            trend_title = f"Trend miesięczny (Zakupy vs Opłaty) — Rok {eff_year} (PLN)"
+            trend_title = f"Trend miesięczny (Zakupy, Media i Opłaty) — Rok {eff_year} (PLN)"
         elif eff_mode == "range" and start_date and end_date:
             s_idx = start_date.year * 12 + (start_date.month - 1)
             e_idx = end_date.year * 12 + (end_date.month - 1)
@@ -6108,23 +6288,23 @@ class ExpenseManager:
             for idx_m in range(s_idx, e_idx + 1):
                 ty, tm = divmod(idx_m, 12)
                 trend_months.append(f"{ty:04d}-{tm + 1:02d}")
-            trend_title = f"Trend miesięczny — Zakupy vs Opłaty ({len(trend_months)} mies., PLN)"
+            trend_title = f"Trend miesięczny — Zakupy, Media i Opłaty ({len(trend_months)} mies., PLN)"
         elif eff_mode == "all":
             base_m = today.year * 12 + (today.month - 1)
             for delta in range(11, -1, -1):
                 ty, tm = divmod(base_m - delta, 12)
                 trend_months.append(f"{ty:04d}-{tm + 1:02d}")
-            trend_title = "Trend miesięczny — Zakupy vs Opłaty (ostatnie 12 mies., PLN)"
+            trend_title = "Trend miesięczny — Zakupy, Media i Opłaty (ostatnie 12 mies., PLN)"
         else:
             y_cur, m_cur = map(int, eff_month.split("-"))
             base_m = y_cur * 12 + (m_cur - 1)
             for delta in range(max(2, min(int(months_back), 12)) - 1, -1, -1):
                 ty, tm = divmod(base_m - delta, 12)
                 trend_months.append(f"{ty:04d}-{tm + 1:02d}")
-            trend_title = f"Trend miesięczny — Zakupy vs Opłaty (ostatnie {len(trend_months)} mies., PLN)"
+            trend_title = f"Trend miesięczny — Zakupy, Media i Opłaty (ostatnie {len(trend_months)} mies., PLN)"
 
         trend_map: dict[str, dict[str, float]] = {
-            mk: {"total_pln": 0.0, "purchases_pln": 0.0, "bills_pln": 0.0, "vehicles_pln": 0.0}
+            mk: {"total_pln": 0.0, "purchases_pln": 0.0, "media_pln": 0.0, "bills_pln": 0.0, "vehicles_pln": 0.0}
             for mk in trend_months
         }
         start_trend = dt.date(int(trend_months[0][:4]), int(trend_months[0][5:7]), 1)
@@ -6145,27 +6325,26 @@ class ExpenseManager:
         conds = ["expense_date BETWEEN %s AND %s", *scope_conds]
         params: list[Any] = [start_trend, end_trend, *scope_params]
         prev_total = 0.0
+        media_sql = (
+            "(COALESCE(utility_meta_json->>'utility_type', '') IN ('gas', 'electricity', 'water') "
+            "OR LOWER(source) IN ('eparagon_myorlen', 'eparagon_tauron') "
+            "OR (COALESCE(expense_section, '') <> 'vehicles' AND vehicle_id IS NULL "
+            "AND LOWER(source) NOT IN ('eparagon_lidl', 'eparagon_biedronka', 'eparagon_rossmann') "
+            "AND NOT (COALESCE(expense_section, '') = 'purchases' AND LOWER(COALESCE(category, '')) IN ('spożywcze', 'zdrowie', 'rozrywka')) "
+            "AND LOWER(CONCAT_WS(' ', title, merchant, notes)) !~* '\\m(lpg|tankowan|paliw|stacja\\s+paliw)' "
+            "AND LOWER(CONCAT_WS(' ', title, merchant, notes)) ~* '\\m(gaz|pgnig|myorlen|psg|prąd|prad|energi|tauron|pge|enea|energa|stoen|innogy|woda|wody|wodę|wodociąg|wodociag|ściek|sciek|mpwik)'))"
+        )
+        bill_sql = "(expense_section = 'bills' OR recurring_id IS NOT NULL OR LOWER(source) IN ('recurring', 'bill', 'bill_onetime'))"
         with self.pg._tx() as cur:
             cur.execute(
                 f"""
                 SELECT
                     TO_CHAR(expense_date, 'YYYY-MM') AS ym,
                     COALESCE(SUM(amount), 0) AS total_val,
-                    COALESCE(SUM(amount) FILTER (
-                        WHERE expense_section = 'bills'
-                           OR recurring_id IS NOT NULL
-                           OR LOWER(source) IN ('recurring', 'bill', 'bill_onetime')
-                    ), 0) AS bills_val,
-                    COALESCE(SUM(amount) FILTER (
-                        WHERE NOT (
-                            expense_section = 'bills'
-                            OR recurring_id IS NOT NULL
-                            OR LOWER(source) IN ('recurring', 'bill', 'bill_onetime')
-                        )
-                    ), 0) AS purchases_val,
-                    COALESCE(SUM(amount) FILTER (
-                        WHERE expense_section = 'vehicles' OR vehicle_id IS NOT NULL
-                    ), 0) AS vehicles_val
+                    COALESCE(SUM(amount) FILTER (WHERE NOT ({media_sql}) AND ({bill_sql})), 0) AS bills_val,
+                    COALESCE(SUM(amount) FILTER (WHERE NOT ({media_sql}) AND NOT ({bill_sql})), 0) AS purchases_val,
+                    COALESCE(SUM(amount) FILTER (WHERE expense_section = 'vehicles' OR vehicle_id IS NOT NULL), 0) AS vehicles_val,
+                    COALESCE(SUM(amount) FILTER (WHERE {media_sql}), 0) AS media_val
                 FROM expenses
                 WHERE {' AND '.join(conds)}
                 GROUP BY ym
@@ -6179,9 +6358,11 @@ class ExpenseManager:
                     b_val = round(float(tr_row[2] or 0), 2) if len(tr_row) > 2 else 0.0
                     p_val = round(float(tr_row[3] or 0), 2) if len(tr_row) > 3 else round(max(0.0, t_val - b_val), 2)
                     v_val = round(float(tr_row[4] or 0), 2) if len(tr_row) > 4 else 0.0
+                    m_val = round(float(tr_row[5] or 0), 2) if len(tr_row) > 5 else 0.0
                     trend_map[key] = {
                         "total_pln": t_val,
                         "purchases_pln": p_val,
+                        "media_pln": m_val,
                         "bills_pln": b_val,
                         "vehicles_pln": v_val,
                     }
@@ -6220,6 +6401,9 @@ class ExpenseManager:
             "mom_delta_pln": mom_delta,
             "mom_delta_pct": mom_pct,
             "total_pln": total,
+            "media_pln": media_total,
+            "media_count": media_count,
+            "media_breakdown": media_breakdown,
             "one_off_pln": one_off,
             "purchases_pln": one_off,
             "recurring_actual_pln": recurring_actual,
@@ -6245,6 +6429,7 @@ class ExpenseManager:
                     "month": mk,
                     "total_pln": trend_map[mk]["total_pln"],
                     "purchases_pln": trend_map[mk]["purchases_pln"],
+                    "media_pln": trend_map[mk]["media_pln"],
                     "bills_pln": trend_map[mk]["bills_pln"],
                     "vehicles_pln": trend_map[mk]["vehicles_pln"],
                 }

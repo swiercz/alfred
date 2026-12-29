@@ -606,16 +606,18 @@ class TestAdminStaticJs(unittest.TestCase):
         led_src = (STATIC_DIR / "ledger.js").read_text(encoding="utf-8")
         css_src = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
         for sym in (
-            "const expTrendSeriesFilter = { purchases: true, bills: true };",
+            "const expTrendSeriesFilter = { purchases: true, media: true, bills: true };",
             "function renderExpensesTrendChart(",
             'id="exp-trend-chk-purchases"',
+            'id="exp-trend-chk-media"',
             'id="exp-trend-chk-bills"',
             'data-exp-trend-series="purchases"',
+            'data-exp-trend-series="media"',
             'data-exp-trend-series="bills"',
             "trendBox.dataset.trendBound",
         ):
             self.assertIn(sym, led_src, f"Missing trend checkbox symbol {sym!r} in ledger.js")
-        for sel in (".exp-trend-toggle", ".exp-trend-toggle-purchases", ".exp-trend-toggle-bills", ".exp-trend-visible-sum", ".exp-trend-empty"):
+        for sel in (".exp-trend-toggle", ".exp-trend-toggle-purchases", ".exp-trend-toggle-media", ".exp-trend-toggle-bills", ".exp-trend-visible-sum", ".exp-trend-empty"):
             self.assertIn(sel, css_src, f"Missing trend checkbox CSS selector {sel!r}")
 
     def test_recurring_rate_history_and_immutability_ui_contracts(self) -> None:
@@ -740,6 +742,43 @@ class TestAdminStaticJs(unittest.TestCase):
         self.assertIn('target.matches?.(".modal-backdrop, .drawer-backdrop")', app_src)
         self.assertIn('const jobsTray = $("#jobs-tray")', app_src)
         self.assertIn("jobsTray.open = false", app_src)
+
+    def test_utilities_energy_bracket_metric_disabling_tooltips_and_overview_3way_media_split(self) -> None:
+        html_src = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        led_src = (STATIC_DIR / "ledger.js").read_text(encoding="utf-8")
+        css_src = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+
+        # 1. Enclosing "Energia" rectangle wrapping Gaz + Prąd in index.html & CSS
+        self.assertIn('id="util-energy-frame"', html_src)
+        self.assertIn('data-util-type="energy"', html_src)
+        self.assertIn('data-util-metric="unit_price_kwh"', html_src)
+        self.assertIn(".util-energy-frame.is-energy-active", css_src)
+        self.assertIn(".sent-seg-btn.is-disabled", css_src)
+        self.assertIn(".grid-5", css_src)
+        self.assertIn(".exp-trend-toggle-media", css_src)
+        self.assertIn(".util-tt-sub", css_src)
+
+        # 2. Overview: Media tile between Razem and Zakupy + 3-way stacked bar checkboxes
+        self.assertIn('class="grid-5 mt-12" id="exp-kpi-cards"', html_src)
+        idx_razem = led_src.find("💰 Razem")
+        idx_media = led_src.find('id="exp-kpi-media-card"', idx_razem)
+        idx_purch = led_src.find("🛒 Zakupy i wydatki", idx_razem)
+        self.assertTrue(0 < idx_razem < idx_media < idx_purch, "Media KPI tile must appear between Razem and Zakupy")
+        for sym in (
+            'id="exp-trend-chk-purchases"',
+            'id="exp-trend-chk-media"',
+            'id="exp-trend-chk-bills"',
+            "UTIL_ALLOWED_METRICS",
+            "_disabledMetricReason",
+            "_syncUtilTypeAndMetricPills",
+            "Składowe energii",
+            "Podział wg mediów",
+            "🔥 Gaz (m³)",
+            "⚡ Prąd (kWh)",
+            "💧 Woda (m³)",
+            "⚡🔥 Energia (kWh)",
+        ):
+            self.assertIn(sym, led_src, f"Missing utilities/overview symbol {sym!r} in ledger.js")
 
 
 if __name__ == "__main__":

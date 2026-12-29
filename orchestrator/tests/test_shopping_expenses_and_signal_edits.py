@@ -2286,6 +2286,224 @@ class TestExpensesOverviewFlexiblePeriodAndDecoupling(unittest.TestCase):
             self.assertEqual(by_d2["2026-03-04"], Decimal("610.00"))
             self.assertEqual(len(rec_state["amount_history_json"]), 3)
 
+    def test_energy_combined_medium_per_utility_tooltips_and_overview_media_3way_split(self) -> None:
+        """Verify `energy` (Gaz+Prąd), `all` cost-only allowed_metrics, `by_utility` breakdown, and 3-way Media/Zakupy/Opłaty split."""
+        import contextlib
+        from unittest.mock import patch
+        from orchestrator.household_ledger import ExpenseManager
+
+        sample_exps = [
+            {
+                "expense_id": 1,
+                "title": "Gaz — P/2026/11",
+                "merchant": "myORLEN (PGNiG)",
+                "amount": 500.0,
+                "currency": "PLN",
+                "category": "dom i rachunki",
+                "expense_section": "bills",
+                "expense_date": "2026-11-30",
+                "source": "eparagon_myorlen",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "beneficiary": "dom",
+                "recurring_id": 7,
+                "receipt_asset_uri": None,
+                "items": [],
+                "notes": "",
+                "utility_meta": {
+                    "utility_type": "gas",
+                    "period_start": "2026-11-01",
+                    "period_end": "2026-11-30",
+                    "wear_m3": 100.0,
+                    "wear_kwh": 1120.0,
+                    "is_paid": True,
+                    "is_forecast": False,
+                },
+            },
+            {
+                "expense_id": 2,
+                "title": "Prąd — TAURON Nov",
+                "merchant": "TAURON",
+                "amount": 350.0,
+                "currency": "PLN",
+                "category": "dom i rachunki",
+                "expense_section": "bills",
+                "expense_date": "2026-11-20",
+                "source": "eparagon_tauron",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "beneficiary": "dom",
+                "recurring_id": 14,
+                "receipt_asset_uri": None,
+                "items": [],
+                "notes": "",
+                "utility_meta": {
+                    "utility_type": "electricity",
+                    "period_start": "2026-11-01",
+                    "period_end": "2026-11-30",
+                    "wear_kwh": 320.0,
+                    "is_paid": True,
+                    "is_forecast": True,
+                    "billing_role": "forecast",
+                },
+            },
+            {
+                "expense_id": 3,
+                "title": "Woda i ścieki MPWiK",
+                "merchant": "MPWiK",
+                "amount": 150.0,
+                "currency": "PLN",
+                "category": "dom i rachunki",
+                "expense_section": "bills",
+                "expense_date": "2026-11-15",
+                "source": "recurring",
+                "scope": "HOUSEHOLD",
+                "paid_by": "marta",
+                "beneficiary": "dom",
+                "recurring_id": 19,
+                "receipt_asset_uri": None,
+                "items": [],
+                "notes": "Zużycie 10 m3",
+                "utility_meta": {
+                    "utility_type": "water",
+                    "period_start": "2026-11-01",
+                    "period_end": "2026-11-30",
+                    "wear_m3": 10.0,
+                    "is_paid": True,
+                    "is_forecast": False,
+                },
+            },
+            {
+                "expense_id": 4,
+                "title": "Czynsz i opłaty stałe",
+                "merchant": "Wspólnota",
+                "amount": 800.0,
+                "currency": "PLN",
+                "category": "dom i rachunki",
+                "expense_section": "bills",
+                "expense_date": "2026-11-04",
+                "source": "recurring",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "beneficiary": "dom",
+                "recurring_id": 5,
+                "receipt_asset_uri": None,
+                "items": [],
+                "notes": "",
+                "utility_meta": {},
+            },
+            {
+                "expense_id": 5,
+                "title": "Woda mineralna Żywiec 6-pak",
+                "merchant": "Lidl",
+                "amount": 200.0,
+                "currency": "PLN",
+                "category": "spożywcze",
+                "expense_section": "purchases",
+                "expense_date": "2026-11-18",
+                "source": "eparagon_lidl",
+                "scope": "HOUSEHOLD",
+                "paid_by": "marta",
+                "beneficiary": "wspolne",
+                "recurring_id": None,
+                "receipt_asset_uri": None,
+                "items": [],
+                "notes": "",
+                "utility_meta": {},
+            },
+        ]
+
+        class _Cur:
+            def __init__(self) -> None:
+                self._rows: list[tuple] = []
+
+            def execute(self, sql: str, params=()) -> None:
+                q = " ".join(sql.split()).lower()
+                if "group by ym" in q:
+                    self._rows = [("2026-11", 2000.0, 800.0, 200.0, 0.0, 1000.0)]
+                elif "select coalesce(sum(amount), 0) from expenses" in q:
+                    self._rows = [(0.0,)]
+                else:
+                    self._rows = []
+
+            def fetchall(self):
+                return list(self._rows)
+
+            def fetchone(self):
+                return self._rows[0] if self._rows else None
+
+        class _Pg:
+            @contextlib.contextmanager
+            def _tx(self):
+                yield _Cur()
+
+        mgr = ExpenseManager(_Pg())
+        # Retail grocery "Woda mineralna" MUST NOT be detected as water utility!
+        self.assertIsNone(mgr._detect_utility_type(sample_exps[4]))
+
+        with patch.object(mgr, "list_expenses", return_value=sample_exps), patch.object(
+            mgr, "list_recurring", return_value=[]
+        ):
+            # 1. Combined `energy` (Gaz + Prąd): 1120 + 320 = 1440 kWh, 500 + 350 = 850 PLN
+            an_en = mgr.get_utilities_analytics(
+                utility_type="energy",
+                period_mode="year",
+                year=2026,
+                today_override=dt.date(2026, 12, 29),
+            )
+            self.assertEqual(an_en["utility_type"], "energy")
+            self.assertEqual(an_en["allowed_metrics"], ["wear_kwh", "cost_pln", "unit_price_kwh"])
+            self.assertAlmostEqual(an_en["kpis"]["current"]["wear_kwh"], 1440.0, places=1)
+            self.assertAlmostEqual(an_en["kpis"]["current"]["cost_pln"], 850.0, places=2)
+            m11_en = next(m for m in an_en["months"] if m["month"] == "2026-11")
+            self.assertIn("gas", m11_en["by_utility"])
+            self.assertIn("electricity", m11_en["by_utility"])
+            self.assertIn("energy", m11_en["by_utility"])
+            self.assertAlmostEqual(m11_en["by_utility"]["gas"]["wear_m3"], 100.0, places=1)
+            self.assertAlmostEqual(m11_en["by_utility"]["gas"]["wear_kwh"], 1120.0, places=1)
+            self.assertAlmostEqual(m11_en["by_utility"]["electricity"]["wear_kwh"], 320.0, places=1)
+            self.assertAlmostEqual(m11_en["by_utility"]["energy"]["wear_kwh"], 1440.0, places=1)
+            self.assertAlmostEqual(m11_en["by_utility"]["energy"]["cost_pln"], 850.0, places=2)
+
+            # 2. `all` (Wszystkie): cost-only allowed_metrics + full gas/electricity/water/energy tooltip breakdown
+            an_all = mgr.get_utilities_analytics(
+                utility_type="all",
+                period_mode="year",
+                year=2026,
+                today_override=dt.date(2026, 12, 29),
+            )
+            self.assertEqual(an_all["allowed_metrics"], ["cost_pln"])
+            self.assertAlmostEqual(an_all["kpis"]["current"]["cost_pln"], 1000.0, places=2)
+            m11_all = next(m for m in an_all["months"] if m["month"] == "2026-11")
+            self.assertAlmostEqual(m11_all["by_utility"]["water"]["wear_m3"], 10.0, places=1)
+            self.assertAlmostEqual(m11_all["by_utility"]["water"]["cost_pln"], 150.0, places=2)
+            self.assertAlmostEqual(m11_all["by_utility"]["energy"]["wear_kwh"], 1440.0, places=1)
+
+            # 3. `water`: m3 + cost + unit_price_m3 only (NO kWh!)
+            an_w = mgr.get_utilities_analytics(
+                utility_type="water",
+                period_mode="year",
+                year=2026,
+                today_override=dt.date(2026, 12, 29),
+            )
+            self.assertEqual(an_w["allowed_metrics"], ["wear_m3", "cost_pln", "unit_price_m3"])
+            self.assertAlmostEqual(an_w["kpis"]["current"]["wear_m3"], 10.0, places=1)
+
+            # 4. Overview 3-way split: Total 2000 == Media 1000 (Gaz 500 + Prąd 350 + Woda 150) + Opłaty 800 + Zakupy 200
+            ov = mgr.get_analytics(month="2026-11", period_mode="month", today_override=dt.date(2026, 12, 29))
+            self.assertAlmostEqual(ov["total_pln"], 2000.0, places=2)
+            self.assertAlmostEqual(ov["media_pln"], 1000.0, places=2)
+            self.assertAlmostEqual(ov["bills_pln"], 800.0, places=2)
+            self.assertAlmostEqual(ov["purchases_pln"], 200.0, places=2)
+            self.assertEqual(ov["media_count"], 3)
+            self.assertAlmostEqual(ov["media_breakdown"]["gas"], 500.0, places=2)
+            self.assertAlmostEqual(ov["media_breakdown"]["electricity"], 350.0, places=2)
+            self.assertAlmostEqual(ov["media_breakdown"]["water"], 150.0, places=2)
+            t11 = next(t for t in ov["trend"] if t["month"] == "2026-11")
+            self.assertAlmostEqual(t11["media_pln"], 1000.0, places=2)
+            self.assertAlmostEqual(t11["bills_pln"], 800.0, places=2)
+            self.assertAlmostEqual(t11["purchases_pln"], 200.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

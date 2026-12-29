@@ -1143,7 +1143,7 @@
               <button type="button" class="btn btn-secondary btn-xs" data-exp-preset="all">Cała historia</button>
               <span class="muted-note" style="font-size:11px;margin-left:auto">Niezależny od filtrów list zakupów i pojazdów</span>
             </div>
-            <div class="grid-4 mt-12" id="exp-kpi-cards"></div>
+            <div class="grid-5 mt-12" id="exp-kpi-cards"></div>
           </div>
 
           <div class="grid-2 mt-12">
@@ -1185,7 +1185,7 @@
 
           <div class="grid-2 mt-12">
             <div class="card">
-              <h3 id="exp-trend-title">📈 Trend miesięczny — Zakupy vs Opłaty (ostatnie 6 miesięcy, PLN)</h3>
+              <h3 id="exp-trend-title">📈 Trend miesięczny — Zakupy, Media i Opłaty (ostatnie 6 miesięcy, PLN)</h3>
               <div id="exp-trend-chart" class="mt-8"></div>
             </div>
             <div class="card">
@@ -1760,11 +1760,18 @@
             <div class="util-dock mt-12">
               <div class="util-dock-group">
                 <div class="util-micro-lbl">Medium</div>
-                <div id="util-type-pills" class="sent-seg-group sent-seg-compact" role="group" aria-label="Wybór medium">
-                  <button type="button" class="sent-seg-btn is-active" data-util-type="gas" aria-pressed="true">🔥 Gaz</button>
-                  <button type="button" class="sent-seg-btn" data-util-type="electricity" aria-pressed="false">⚡ Prąd</button>
-                  <button type="button" class="sent-seg-btn" data-util-type="water" aria-pressed="false">💧 Woda</button>
-                  <button type="button" class="sent-seg-btn" data-util-type="all" aria-pressed="false">🌐 Wszystkie</button>
+                <div id="util-type-pills" class="util-type-bar" role="group" aria-label="Wybór medium">
+                  <div id="util-energy-frame" class="util-energy-frame" data-energy-active="0">
+                    <button type="button" class="util-energy-tag" data-util-type="energy" aria-pressed="false" title="Łączna analiza energii: Gaz + Prąd razem (kWh / PLN)">⚡🔥 Energia</button>
+                    <div class="util-energy-inner">
+                      <button type="button" class="sent-seg-btn is-active" data-util-type="gas" aria-pressed="true">🔥 Gaz</button>
+                      <button type="button" class="sent-seg-btn" data-util-type="electricity" aria-pressed="false">⚡ Prąd</button>
+                    </div>
+                  </div>
+                  <div class="sent-seg-group sent-seg-compact">
+                    <button type="button" class="sent-seg-btn" data-util-type="water" aria-pressed="false">💧 Woda</button>
+                    <button type="button" class="sent-seg-btn" data-util-type="all" aria-pressed="false">🌐 Wszystkie</button>
+                  </div>
                 </div>
               </div>
 
@@ -1792,6 +1799,7 @@
                   <button type="button" class="sent-seg-btn" data-util-metric="wear_kwh" aria-pressed="false">⚡ kWh</button>
                   <button type="button" class="sent-seg-btn" data-util-metric="cost_pln" aria-pressed="false">💸 PLN</button>
                   <button type="button" class="sent-seg-btn" data-util-metric="unit_price_m3" aria-pressed="false">⚖️ zł / m³</button>
+                  <button type="button" class="sent-seg-btn" data-util-metric="unit_price_kwh" aria-pressed="false">⚖️ zł / kWh</button>
                 </div>
               </div>
 
