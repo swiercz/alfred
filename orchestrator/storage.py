@@ -2693,6 +2693,7 @@ class PostgresStore:
                     merchant TEXT NOT NULL DEFAULT '',
                     scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
                     paid_by TEXT NOT NULL DEFAULT 'przemek',
+                    payer_splits_json JSONB NOT NULL DEFAULT '[]'::jsonb,
                     beneficiary TEXT NOT NULL DEFAULT 'dom',
                     cadence TEXT NOT NULL DEFAULT 'monthly',
                     interval_count INTEGER NOT NULL DEFAULT 1,
@@ -2714,6 +2715,7 @@ class PostgresStore:
                 ALTER TABLE recurring_expenses ADD COLUMN IF NOT EXISTS beneficiary TEXT NOT NULL DEFAULT 'dom';
                 ALTER TABLE recurring_expenses ADD COLUMN IF NOT EXISTS vehicle_id BIGINT REFERENCES vehicles(vehicle_id) ON DELETE SET NULL;
                 ALTER TABLE recurring_expenses ADD COLUMN IF NOT EXISTS vehicle_expense_type TEXT NOT NULL DEFAULT '';
+                ALTER TABLE recurring_expenses ADD COLUMN IF NOT EXISTS payer_splits_json JSONB NOT NULL DEFAULT '[]'::jsonb;
                 CREATE INDEX IF NOT EXISTS idx_recurring_exp_due ON recurring_expenses (active, next_due_date ASC);
 
                 -- Purchases, Bills & Vehicle Expenses (linked to local receipts/invoices/PDFs & memory_l3 category='finance')
@@ -2726,6 +2728,7 @@ class PostgresStore:
                     merchant TEXT NOT NULL DEFAULT '',
                     scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
                     paid_by TEXT NOT NULL DEFAULT 'przemek',
+                    payer_splits_json JSONB NOT NULL DEFAULT '[]'::jsonb,
                     beneficiary TEXT NOT NULL DEFAULT 'wspolne',
                     expense_date DATE NOT NULL DEFAULT CURRENT_DATE,
                     source TEXT NOT NULL DEFAULT 'manual',
@@ -2756,6 +2759,7 @@ class PostgresStore:
                 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS odometer_km INTEGER;
                 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS fuel_liters NUMERIC(10, 3);
                 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS valid_until DATE;
+                ALTER TABLE expenses ADD COLUMN IF NOT EXISTS payer_splits_json JSONB NOT NULL DEFAULT '[]'::jsonb;
                 CREATE INDEX IF NOT EXISTS idx_expenses_date_scope ON expenses (expense_date DESC, scope);
                 CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category, expense_date DESC);
                 CREATE INDEX IF NOT EXISTS idx_expenses_beneficiary ON expenses (beneficiary, expense_date DESC);

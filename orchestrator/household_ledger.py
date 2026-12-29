@@ -272,6 +272,288 @@ def normalize_payer(raw: Any, *, fallback: str = "") -> str:
     return re.sub(r"[^a-z0-9_.-]+", "_", s)[:40] or eff_fb
 
 
+def _parse_nonneg_decimal(raw: Any) -> Decimal | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, Decimal):
+        val = raw
+    elif isinstance(raw, (int, float)):
+        val = Decimal(str(raw))
+    else:
+        s = str(raw).strip()
+        s = re.sub(r"(?:pln|zł|zl|eur|usd|gbp|chf|€|\$|%)", "", s, flags=re.IGNORECASE).strip()
+        s = s.replace("\u00a0", "").replace(" ", "")
+        if "," in s and "." in s:
+            if s.rfind(",") > s.rfind("."):
+                s = s.replace(".", "").replace(",", ".")
+            else:
+                s = s.replace(",", "")
+        elif "," in s:
+            s = s.replace(",", ".")
+        m = re.search(r"-?\d+(?:\.\d+)?", s)
+        if not m:
+            return None
+        val = Decimal(m.group(0))
+    return val if val >= Decimal("0") else None
+
+
+def normalize_payer_splits(
+    raw_splits: Any,
+    *,
+    total_amount: Decimal | float | None = None,
+    currency: str = "PLN",
+    fallback_payer: str = "",
+) -> tuple[str, list[dict[str, Any]]]:
+    """Validate and normalize optional multi-payer splits (`percent` or `amount` mode).
+
+    Returns `(lead_payer, normalized_splits)`:
+    - Single payer (empty input or 1 positive payer) -> `(payer_id, [])`.
+    - 2+ distinct payers -> `(largest_share_payer, [{payer, mode, pct, amount}, ...])`.
+    """
+    hh = get_household_config()
+    eff_fb = normalize_payer(fallback_payer, fallback=hh.primary_adult_id)
+    if raw_splits is None:
+        return eff_fb, []
+    parsed = raw_splits
+    if isinstance(raw_splits, str):
+        s = raw_splits.strip()
+        if not s or s in ("[]", "null", "none"):
+            return eff_fb, []
+        try:
+            parsed = json.loads(s)
+        except Exception as exc:
+            raise ValueError(f"Nieprawidłowy format podziału płatników: {exc}") from exc
+    if not isinstance(parsed, (list, tuple)) or len(parsed) == 0:
+        return eff_fb, []
+
+    total_dec: Decimal | None = None
+    if total_amount is not None:
+        total_dec = (
+            total_amount.quantize(Decimal("0.01"))
+            if isinstance(total_amount, Decimal)
+            else Decimal(str(total_amount)).quantize(Decimal("0.01"))
+        )
+        if total_dec <= Decimal("0.00"):
+            total_dec = None
+
+    raw_dicts = [it for it in parsed if isinstance(it, Mapping)]
+    if not raw_dicts:
+        return eff_fb, []
+
+    has_amount_mode = any(
+        str(it.get("mode") or "").strip().lower() in ("amount", "fixed", "kwota", "pln")
+        for it in raw_dicts
+    )
+    has_pct_mode = any(
+        str(it.get("mode") or "").strip().lower() in ("percent", "pct", "procent", "%")
+        for it in raw_dicts
+    )
+    if has_amount_mode and not has_pct_mode:
+        eff_mode = "amount"
+    elif has_pct_mode:
+        eff_mode = "percent"
+    else:
+        any_pct = any(it.get("pct") not in (None, "") or it.get("percent") not in (None, "") for it in raw_dicts)
+        any_amt = any(it.get("amount") not in (None, "") for it in raw_dicts)
+        eff_mode = "amount" if (any_amt and not any_pct) else "percent"
+
+    if eff_mode == "amount" and total_dec is None:
+        raise ValueError("Dla opłaty o zmiennej kwocie wybierz podział procentowy (%) zamiast kwotowego.")
+
+    ordered_payers: list[str] = []
+    acc_vals: dict[str, Decimal] = {}
+    for it in raw_dicts:
+        p_raw = it.get("payer") or it.get("paid_by") or it.get("id") or ""
+        if not str(p_raw).strip():
+            continue
+        pid = normalize_payer(p_raw, fallback=eff_fb)
+        if eff_mode == "percent":
+            val = _parse_nonneg_decimal(it.get("pct") if it.get("pct") not in (None, "") else it.get("percent"))
+        else:
+            val = _parse_nonneg_decimal(it.get("amount"))
+        if val is None or val <= Decimal("0"):
+            continue
+        if pid not in acc_vals:
+            ordered_payers.append(pid)
+            acc_vals[pid] = Decimal("0")
+        acc_vals[pid] += val
+
+    if not ordered_payers:
+        raise ValueError("Podaj dodatnie udziały dla płatników (lub wyłącz podział płatności).")
+    if len(ordered_payers) == 1:
+        return ordered_payers[0], []
+
+    out: list[dict[str, Any]] = []
+    if eff_mode == "percent":
+        pct_sum = sum(acc_vals.values(), Decimal("0"))
+        if pct_sum < Decimal("99.5") or pct_sum > Decimal("100.5"):
+            raise ValueError(f"Suma udziałów procentowych płatników musi wynosić 100% (podano {float(pct_sum):.1f}%).")
+        norm_pcts: list[Decimal] = [
+            (acc_vals[pid] * Decimal("100") / pct_sum).quantize(Decimal("0.01"))
+            for pid in ordered_payers
+        ]
+        pct_diff = Decimal("100.00") - sum(norm_pcts, Decimal("0"))
+        max_idx = max(range(len(norm_pcts)), key=lambda i: norm_pcts[i])
+        norm_pcts[max_idx] = (norm_pcts[max_idx] + pct_diff).quantize(Decimal("0.01"))
+
+        norm_amts: list[Decimal | None] = [None] * len(ordered_payers)
+        if total_dec is not None:
+            amts = [(total_dec * p / Decimal("100")).quantize(Decimal("0.01")) for p in norm_pcts]
+            amt_diff = total_dec - sum(amts, Decimal("0"))
+            amts[max_idx] = (amts[max_idx] + amt_diff).quantize(Decimal("0.01"))
+            norm_amts = [a for a in amts]
+
+        for pid, pct_d, amt_d in zip(ordered_payers, norm_pcts, norm_amts):
+            out.append(
+                {
+                    "payer": pid,
+                    "mode": "percent",
+                    "pct": round(float(pct_d), 2),
+                    "amount": round(float(amt_d), 2) if amt_d is not None else None,
+                }
+            )
+    else:
+        assert total_dec is not None
+        norm_amts_d = [acc_vals[pid].quantize(Decimal("0.01")) for pid in ordered_payers]
+        amt_sum = sum(norm_amts_d, Decimal("0"))
+        amt_diff = total_dec - amt_sum
+        if abs(amt_diff) > Decimal("0.02"):
+            raise ValueError(
+                f"Suma kwot płatników ({format_pln(amt_sum, currency)}) musi być równa kwocie wydatku ({format_pln(total_dec, currency)})."
+            )
+        max_idx = max(range(len(norm_amts_d)), key=lambda i: norm_amts_d[i])
+        if amt_diff != Decimal("0.00"):
+            norm_amts_d[max_idx] = (norm_amts_d[max_idx] + amt_diff).quantize(Decimal("0.01"))
+        norm_pcts = [(a * Decimal("100") / total_dec).quantize(Decimal("0.01")) for a in norm_amts_d]
+        pct_diff = Decimal("100.00") - sum(norm_pcts, Decimal("0"))
+        norm_pcts[max_idx] = (norm_pcts[max_idx] + pct_diff).quantize(Decimal("0.01"))
+        for pid, pct_d, amt_d in zip(ordered_payers, norm_pcts, norm_amts_d):
+            out.append(
+                {
+                    "payer": pid,
+                    "mode": "amount",
+                    "pct": round(float(pct_d), 2),
+                    "amount": round(float(amt_d), 2),
+                }
+            )
+
+    lead_entry = max(out, key=lambda e: (float(e.get("pct") or 0.0), float(e.get("amount") or 0.0)))
+    return str(lead_entry["payer"]), out
+
+
+def recompute_payer_splits_for_amount(
+    payer_splits: Sequence[Mapping[str, Any]] | None,
+    *,
+    new_amount: Decimal | float | None,
+    currency: str = "PLN",
+    fallback_payer: str = "",
+) -> tuple[str, list[dict[str, Any]]]:
+    """Recalculate stored payer splits cleanly when the expense amount changes or a recurring bill is logged."""
+    hh = get_household_config()
+    eff_fb = normalize_payer(fallback_payer, fallback=hh.primary_adult_id)
+    splits = [dict(s) for s in (payer_splits or []) if isinstance(s, Mapping)]
+    if len(splits) < 2:
+        return eff_fb, []
+    mode = str(splits[0].get("mode") or "percent").strip().lower()
+    if new_amount is None:
+        pct_input = [{"payer": s.get("payer"), "mode": "percent", "pct": s.get("pct")} for s in splits]
+        return normalize_payer_splits(pct_input, total_amount=None, currency=currency, fallback_payer=eff_fb)
+    new_dec = (
+        new_amount.quantize(Decimal("0.01"))
+        if isinstance(new_amount, Decimal)
+        else Decimal(str(new_amount)).quantize(Decimal("0.01"))
+    )
+    if mode == "amount":
+        old_sum = sum((Decimal(str(s.get("amount") or 0)).quantize(Decimal("0.01")) for s in splits), Decimal("0"))
+        if abs(old_sum - new_dec) <= Decimal("0.02"):
+            return normalize_payer_splits(splits, total_amount=new_dec, currency=currency, fallback_payer=eff_fb)
+        _, pct_res = normalize_payer_splits(
+            [{"payer": s.get("payer"), "mode": "percent", "pct": s.get("pct")} for s in splits],
+            total_amount=new_dec,
+            currency=currency,
+            fallback_payer=eff_fb,
+        )
+        scaled = [{**e, "mode": "amount"} for e in pct_res]
+        lead = max(scaled, key=lambda e: (float(e.get("pct") or 0.0), float(e.get("amount") or 0.0)))["payer"] if scaled else eff_fb
+        return str(lead), scaled
+    pct_input = [{"payer": s.get("payer"), "mode": "percent", "pct": s.get("pct")} for s in splits]
+    return normalize_payer_splits(pct_input, total_amount=new_dec, currency=currency, fallback_payer=eff_fb)
+
+
+def resolve_expense_payer_shares(expense: Mapping[str, Any]) -> list[tuple[str, float]]:
+    """Return `[(payer_id, amount_float), ...]` summing accurately to `expense['amount']`."""
+    hh = get_household_config()
+    amt = round(float(expense.get("amount") or 0.0), 2)
+    splits = expense.get("payer_splits")
+    if isinstance(splits, list) and len(splits) >= 2 and amt > 0:
+        raw_shares: list[tuple[str, float]] = []
+        for s in splits:
+            if not isinstance(s, Mapping):
+                continue
+            pid = str(s.get("payer") or "").strip().lower()
+            if not pid:
+                continue
+            if s.get("amount") is not None:
+                val = round(float(s["amount"]), 2)
+            elif s.get("pct") is not None:
+                val = round(amt * float(s["pct"]) / 100.0, 2)
+            else:
+                continue
+            if val > 0:
+                raw_shares.append((pid, val))
+        if len(raw_shares) >= 2:
+            total_s = round(sum(v for _, v in raw_shares), 2)
+            if total_s > 0:
+                if abs(total_s - amt) > 0.02:
+                    raw_shares = [(pid, round(amt * (v / total_s), 2)) for pid, v in raw_shares]
+                    total_s = round(sum(v for _, v in raw_shares), 2)
+                diff = round(amt - total_s, 2)
+                if abs(diff) >= 0.01:
+                    max_i = max(range(len(raw_shares)), key=lambda i: raw_shares[i][1])
+                    p_i, v_i = raw_shares[max_i]
+                    raw_shares[max_i] = (p_i, round(v_i + diff, 2))
+                return raw_shares
+    pb = str(expense.get("paid_by") or hh.primary_adult_id).strip().lower()
+    return [(pb, amt)]
+
+
+def format_payer_splits_label(
+    paid_by: str,
+    payer_splits: Sequence[Mapping[str, Any]] | None,
+    *,
+    currency: str = "PLN",
+    include_amounts: bool = False,
+) -> str:
+    """Format a compact or detailed human-readable label for single or split payers."""
+    hh = get_household_config()
+    splits = [s for s in (payer_splits or []) if isinstance(s, Mapping) and s.get("payer")]
+    if len(splits) < 2:
+        return hh.display_name(paid_by or hh.primary_adult_id)
+    mode = str(splits[0].get("mode") or "percent").strip().lower()
+    parts: list[str] = []
+    for s in splits:
+        name = hh.display_name(str(s.get("payer") or ""))
+        pct = s.get("pct")
+        amt = s.get("amount")
+        pct_s = f"{int(round(float(pct)))}%" if (pct is not None and abs(float(pct) - round(float(pct))) < 0.05) else (f"{float(pct):.1f}%".replace(".", ",") if pct is not None else "")
+        if include_amounts:
+            if pct_s and amt is not None:
+                parts.append(f"{name} {pct_s} ({format_pln(amt, currency)})")
+            elif amt is not None:
+                parts.append(f"{name} {format_pln(amt, currency)}")
+            elif pct_s:
+                parts.append(f"{name} {pct_s}")
+            else:
+                parts.append(name)
+        elif mode == "amount" and amt is not None:
+            parts.append(f"{name} {format_pln(amt, currency)}")
+        elif pct_s:
+            parts.append(f"{name} {pct_s}")
+        else:
+            parts.append(name)
+    return " / ".join(parts) if not include_amounts else " + ".join(parts)
+
+
 def normalize_beneficiary(
     raw: Any,
     *,
@@ -1754,14 +2036,16 @@ _EXPENSE_SELECT_COLS = """
     e.items_json, e.l3_fact_id, e.notes, e.created_at, e.updated_at, e.beneficiary,
     e.expense_section, e.document_type, e.document_number, e.vehicle_id,
     e.vehicle_expense_type, e.odometer_km, e.fuel_liters, e.valid_until,
-    v.name AS vehicle_name, v.vehicle_type AS vehicle_type
+    v.name AS vehicle_name, v.vehicle_type AS vehicle_type,
+    e.payer_splits_json
 """
 
 _RECURRING_SELECT_COLS = """
     r.recurring_id, r.title, r.amount, r.currency, r.category, r.merchant, r.scope, r.paid_by,
     r.cadence, r.interval_count, r.day_of_month, r.start_date, r.end_date, r.next_due_date,
     r.auto_log, r.remind_days_before, r.active, r.notes, r.last_generated_at, r.created_at,
-    r.updated_at, r.beneficiary, r.vehicle_id, r.vehicle_expense_type, v.name AS vehicle_name
+    r.updated_at, r.beneficiary, r.vehicle_id, r.vehicle_expense_type, v.name AS vehicle_name,
+    r.payer_splits_json
 """
 
 
@@ -1806,6 +2090,7 @@ class ExpenseManager:
         merchant: str,
         scope: str,
         paid_by: str,
+        payer_splits: Sequence[Mapping[str, Any]] | None = None,
         beneficiary: str = "wspolne",
         expense_date: dt.date,
         source: str,
@@ -1827,11 +2112,16 @@ class ExpenseManager:
                     items_suffix = f" • Pozycje: {', '.join(fmt_items)}{more}"
             except Exception:
                 pass
+        if payer_splits and len(payer_splits) >= 2:
+            payer_part = f"płatnicy: {format_payer_splits_label(paid_by, payer_splits, currency=currency, include_amounts=True)}"
+        else:
+            payer_part = f"płatnik: {paid_by}"
         content = (
             f"Wydatek ({expense_date.isoformat()}): {title}{merch_s} — {format_pln(amount, currency)} "
-            f"[{category}, płatnik: {paid_by}, dotyczy: {ben_lbl}]{items_suffix}"
+            f"[{category}, {payer_part}, dotyczy: {ben_lbl}]{items_suffix}"
         )
-        owner_id = scope.split(":", 1)[1] if scope.startswith("PRIVATE:") else (paid_by if paid_by in ("przemek", "marta") else "przemek")
+        hh = get_household_config()
+        owner_id = scope.split(":", 1)[1] if scope.startswith("PRIVATE:") else (paid_by if paid_by in hh.adult_ids else hh.primary_adult_id)
         try:
             cur.execute("SAVEPOINT sp_l3_fin")
             if l3_fact_id:
@@ -1891,6 +2181,18 @@ class ExpenseManager:
         val_until = r[26].isoformat() if (len(r) > 26 and isinstance(r[26], dt.date)) else None
         veh_name = str(r[27] or "") if (len(r) > 27 and r[27]) else None
         veh_type = str(r[28] or "") if (len(r) > 28 and r[28]) else None
+        raw_splits = r[29] if len(r) > 29 else []
+        if isinstance(raw_splits, str):
+            try:
+                raw_splits = json.loads(raw_splits)
+            except Exception:
+                raw_splits = []
+        payer_splits = [dict(s) for s in raw_splits if isinstance(s, Mapping) and s.get("payer")] if isinstance(raw_splits, list) else []
+        if len(payer_splits) < 2:
+            payer_splits = []
+        paid_by_s = str(r[7] or "przemek")
+        cur_s = str(r[3] or "PLN")
+        split_mode = str(payer_splits[0].get("mode") or "percent") if payer_splits else "single"
         if lightweight:
             norm_items = r[13] if isinstance(r[13], list) else []
             item_breakdown: list[dict[str, Any]] = []
@@ -1905,11 +2207,15 @@ class ExpenseManager:
             "expense_id": int(r[0]),
             "title": str(r[1]),
             "amount": float(r[2]),
-            "currency": str(r[3] or "PLN"),
+            "currency": cur_s,
             "category": cat_s,
             "merchant": merch_s,
             "scope": str(r[6] or "HOUSEHOLD"),
-            "paid_by": str(r[7] or "przemek"),
+            "paid_by": paid_by_s,
+            "payer_splits": payer_splits,
+            "is_split_payer": len(payer_splits) >= 2,
+            "payer_split_mode": split_mode,
+            "payer_display": format_payer_splits_label(paid_by_s, payer_splits, currency=cur_s, include_amounts=False),
             "beneficiary": ben,
             "beneficiary_label": beneficiary_label(ben),
             "expense_date": r[8].isoformat() if r[8] else None,
@@ -1947,6 +2253,18 @@ class ExpenseManager:
         veh_id = int(r[22]) if (len(r) > 22 and r[22] is not None) else None
         veh_et = str(r[23] or "") if len(r) > 23 else ""
         veh_name = str(r[24] or "") if (len(r) > 24 and r[24]) else None
+        raw_splits = r[25] if len(r) > 25 else []
+        if isinstance(raw_splits, str):
+            try:
+                raw_splits = json.loads(raw_splits)
+            except Exception:
+                raw_splits = []
+        payer_splits = [dict(s) for s in raw_splits if isinstance(s, Mapping) and s.get("payer")] if isinstance(raw_splits, list) else []
+        if len(payer_splits) < 2:
+            payer_splits = []
+        paid_by_s = str(r[7] or "przemek")
+        cur_s = str(r[3] or "PLN")
+        split_mode = str(payer_splits[0].get("mode") or "percent") if payer_splits else "single"
         meq = monthly_equivalent(amt, cad, ic)
         st = dict(stats or {})
         last_act = st.get("last_actual_amount")
@@ -1966,11 +2284,15 @@ class ExpenseManager:
             "avg_actual_amount": round(float(avg_act), 2) if avg_act is not None else None,
             "paid_this_month": bool(st.get("paid_this_month", False)),
             "logged_count": int(st.get("logged_count") or 0),
-            "currency": str(r[3] or "PLN"),
+            "currency": cur_s,
             "category": str(r[4] or "dom i rachunki"),
             "merchant": str(r[5] or ""),
             "scope": str(r[6] or "HOUSEHOLD"),
-            "paid_by": str(r[7] or "przemek"),
+            "paid_by": paid_by_s,
+            "payer_splits": payer_splits,
+            "is_split_payer": len(payer_splits) >= 2,
+            "payer_split_mode": split_mode,
+            "payer_display": format_payer_splits_label(paid_by_s, payer_splits, currency=cur_s, include_amounts=False),
             "beneficiary": ben,
             "beneficiary_label": beneficiary_label(ben),
             "cadence": cad,
@@ -2067,6 +2389,7 @@ class ExpenseManager:
         scope: str | None = None,
         private: bool = False,
         paid_by: str = "przemek",
+        payer_splits: Any = None,
         beneficiary: str = "",
         expense_date: Any = None,
         source: str = "manual",
@@ -2116,7 +2439,12 @@ class ExpenseManager:
             clean_merch,
             category or ("transport i auto" if eff_sec == "vehicles" else ("dom i rachunki" if eff_sec == "bills" else "")),
         )
-        eff_payer = normalize_payer(paid_by, fallback="przemek")
+        eff_payer, eff_splits = normalize_payer_splits(
+            payer_splits,
+            total_amount=dec_amount,
+            currency=eff_cur,
+            fallback_payer=paid_by or "przemek",
+        )
         eff_scope = normalize_scope(scope, private=private, requester_id=eff_payer)
         eff_ben = normalize_beneficiary(
             beneficiary, scope=eff_scope, category=eff_cat, title=clean_title, merchant=clean_merch
@@ -2175,17 +2503,18 @@ class ExpenseManager:
             cur.execute(
                 """
                 INSERT INTO expenses (
-                    title, amount, currency, category, merchant, scope, paid_by, beneficiary,
+                    title, amount, currency, category, merchant, scope, paid_by, payer_splits_json, beneficiary,
                     expense_date, source, expense_section, document_type, document_number,
                     receipt_asset_uri, external_receipt_key, recurring_id, recurring_period_key,
                     vehicle_id, vehicle_expense_type, odometer_km, fuel_liters, valid_until,
                     items_json, notes
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
                 RETURNING expense_id
                 """,
                 (
-                    clean_title, dec_amount, eff_cur, eff_cat, clean_merch, eff_scope, eff_payer, eff_ben,
+                    clean_title, dec_amount, eff_cur, eff_cat, clean_merch, eff_scope, eff_payer,
+                    json.dumps(eff_splits, ensure_ascii=False), eff_ben,
                     eff_date, source, eff_sec, eff_doc_type, eff_doc_num,
                     receipt_asset_uri, eff_ext_key, recurring_id, recurring_period_key,
                     eff_vid, eff_vet, eff_odo, eff_liters, eff_valid_until,
@@ -2209,6 +2538,7 @@ class ExpenseManager:
                 merchant=clean_merch,
                 scope=eff_scope,
                 paid_by=eff_payer,
+                payer_splits=eff_splits,
                 beneficiary=eff_ben,
                 expense_date=eff_date,
                 source=source,
@@ -2251,6 +2581,7 @@ class ExpenseManager:
         merchant: str | None = None,
         scope: str | None = None,
         paid_by: str | None = None,
+        payer_splits: Any = _UNSET,
         beneficiary: str | None = None,
         expense_date: Any = None,
         expense_section: str | None = None,
@@ -2283,7 +2614,18 @@ class ExpenseManager:
             n_merch = merchant.strip()[:120] if merchant is not None else cur_exp["merchant"]
             n_cat = guess_expense_category(n_title, n_merch, category) if category is not None else cur_exp["category"]
             n_scope = normalize_scope(scope) if (scope and (scope in VALID_SCOPES or is_valid_scope_syntax(scope))) else cur_exp["scope"]
-            n_payer = normalize_payer(paid_by, fallback=cur_exp["paid_by"]) if paid_by else cur_exp["paid_by"]
+            base_payer = normalize_payer(paid_by, fallback=cur_exp["paid_by"]) if paid_by else cur_exp["paid_by"]
+            if payer_splits is _UNSET:
+                if cur_exp.get("payer_splits"):
+                    n_payer, n_splits = recompute_payer_splits_for_amount(
+                        cur_exp["payer_splits"], new_amount=n_amt, currency=n_cur, fallback_payer=base_payer
+                    )
+                else:
+                    n_payer, n_splits = base_payer, []
+            else:
+                n_payer, n_splits = normalize_payer_splits(
+                    payer_splits, total_amount=n_amt, currency=n_cur, fallback_payer=base_payer
+                )
             n_ben = (
                 normalize_beneficiary(beneficiary, scope=n_scope, category=n_cat, title=n_title, merchant=n_merch)
                 if beneficiary is not None
@@ -2356,6 +2698,7 @@ class ExpenseManager:
                 merchant=n_merch,
                 scope=n_scope,
                 paid_by=n_payer,
+                payer_splits=n_splits,
                 beneficiary=n_ben,
                 expense_date=n_date,
                 source=cur_exp["source"],
@@ -2366,7 +2709,7 @@ class ExpenseManager:
                 """
                 UPDATE expenses
                 SET title = %s, amount = %s, currency = %s, category = %s, merchant = %s,
-                    scope = %s, paid_by = %s, beneficiary = %s, expense_date = %s, notes = %s,
+                    scope = %s, paid_by = %s, payer_splits_json = %s::jsonb, beneficiary = %s, expense_date = %s, notes = %s,
                     expense_section = %s, document_type = %s, document_number = %s,
                     vehicle_id = %s, vehicle_expense_type = %s, odometer_km = %s,
                     fuel_liters = %s, valid_until = %s,
@@ -2374,7 +2717,8 @@ class ExpenseManager:
                 WHERE expense_id = %s
                 """,
                 (
-                    n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer, n_ben,
+                    n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer,
+                    json.dumps(n_splits, ensure_ascii=False), n_ben,
                     n_date, n_notes, n_sec, n_doc_type, n_doc_num,
                     n_vid, n_vet, n_odo, n_liters, n_valid,
                     n_rec_uri, json.dumps(n_items, ensure_ascii=False),
@@ -2468,8 +2812,20 @@ class ExpenseManager:
             params.append(cat_vals)
         payer_vals = ShoppingListManager._csv_tokens(paid_by, lower=True)
         if payer_vals:
-            conds.append("LOWER(e.paid_by) = ANY(%s)")
-            params.append(payer_vals)
+            want_split = "split" in payer_vals
+            person_vals = [p for p in payer_vals if p != "split"]
+            p_or: list[str] = []
+            if person_vals:
+                p_or.append(
+                    "(LOWER(e.paid_by) = ANY(%s) OR EXISTS ("
+                    "SELECT 1 FROM jsonb_array_elements(COALESCE(e.payer_splits_json, '[]'::jsonb)) _ps "
+                    "WHERE LOWER(_ps->>'payer') = ANY(%s)))"
+                )
+                params.extend([person_vals, person_vals])
+            if want_split:
+                p_or.append("jsonb_array_length(COALESCE(e.payer_splits_json, '[]'::jsonb)) >= 2")
+            if p_or:
+                conds.append("(" + " OR ".join(p_or) + ")")
         ben_vals = ShoppingListManager._csv_tokens(beneficiary, lower=True)
         if ben_vals:
             conds.append("LOWER(e.beneficiary) = ANY(%s)")
@@ -2554,6 +2910,7 @@ class ExpenseManager:
         scope: str | None = None,
         private: bool = False,
         paid_by: str = "przemek",
+        payer_splits: Any = None,
         beneficiary: str = "",
         cadence: str = "monthly",
         interval_count: int = 1,
@@ -2585,8 +2942,14 @@ class ExpenseManager:
                 pass
         eff_vet = normalize_vehicle_expense_type(vehicle_expense_type) if (eff_vid or vehicle_expense_type) else ""
         eff_merch = str(merchant or "").strip()[:120]
+        eff_cur = (currency or "PLN").strip().upper()[:8]
         eff_cat = guess_expense_category(clean_title, eff_merch, category or ("transport i auto" if eff_vid else "dom i rachunki"))
-        eff_payer = normalize_payer(paid_by, fallback="przemek")
+        eff_payer, eff_splits = normalize_payer_splits(
+            payer_splits,
+            total_amount=dec_amt,
+            currency=eff_cur,
+            fallback_payer=paid_by or "przemek",
+        )
         eff_scope = normalize_scope(scope, private=private, requester_id=eff_payer)
         eff_ben = normalize_beneficiary(
             beneficiary, scope=eff_scope, category=eff_cat, title=clean_title, merchant=eff_merch
@@ -2610,17 +2973,18 @@ class ExpenseManager:
             cur.execute(
                 """
                 INSERT INTO recurring_expenses (
-                    title, amount, currency, category, merchant, scope, paid_by, beneficiary,
+                    title, amount, currency, category, merchant, scope, paid_by, payer_splits_json, beneficiary,
                     cadence, interval_count, day_of_month, start_date, end_date,
                     next_due_date, auto_log, remind_days_before, active, notes,
                     vehicle_id, vehicle_expense_type
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s, %s, %s)
                 RETURNING recurring_id
                 """,
                 (
-                    clean_title, dec_amt, (currency or "PLN").strip().upper()[:8], eff_cat, eff_merch,
-                    eff_scope, eff_payer, eff_ben, cad, ic, dom, sd, ed, nd, eff_auto_log, rem_days,
+                    clean_title, dec_amt, eff_cur, eff_cat, eff_merch,
+                    eff_scope, eff_payer, json.dumps(eff_splits, ensure_ascii=False), eff_ben,
+                    cad, ic, dom, sd, ed, nd, eff_auto_log, rem_days,
                     str(notes or "").strip()[:500], eff_vid, eff_vet,
                 ),
             )
@@ -2641,6 +3005,7 @@ class ExpenseManager:
         merchant: str | None = None,
         scope: str | None = None,
         paid_by: str | None = None,
+        payer_splits: Any = _UNSET,
         beneficiary: str | None = None,
         cadence: str | None = None,
         interval_count: int | None = None,
@@ -2672,7 +3037,18 @@ class ExpenseManager:
             n_merch = merchant.strip()[:120] if merchant is not None else cur_r["merchant"]
             n_cat = guess_expense_category(n_title, n_merch, category) if category is not None else cur_r["category"]
             n_scope = normalize_scope(scope) if (scope and (scope in VALID_SCOPES or is_valid_scope_syntax(scope))) else cur_r["scope"]
-            n_payer = normalize_payer(paid_by, fallback=cur_r["paid_by"]) if paid_by else cur_r["paid_by"]
+            base_payer = normalize_payer(paid_by, fallback=cur_r["paid_by"]) if paid_by else cur_r["paid_by"]
+            if payer_splits is _UNSET:
+                if cur_r.get("payer_splits"):
+                    n_payer, n_splits = recompute_payer_splits_for_amount(
+                        cur_r["payer_splits"], new_amount=n_amt, currency=n_cur, fallback_payer=base_payer
+                    )
+                else:
+                    n_payer, n_splits = base_payer, []
+            else:
+                n_payer, n_splits = normalize_payer_splits(
+                    payer_splits, total_amount=n_amt, currency=n_cur, fallback_payer=base_payer
+                )
             n_ben = (
                 normalize_beneficiary(beneficiary, scope=n_scope, category=n_cat, title=n_title, merchant=n_merch)
                 if beneficiary is not None
@@ -2718,7 +3094,7 @@ class ExpenseManager:
                 """
                 UPDATE recurring_expenses
                 SET title = %s, amount = %s, currency = %s, category = %s, merchant = %s,
-                    scope = %s, paid_by = %s, beneficiary = %s, cadence = %s, interval_count = %s,
+                    scope = %s, paid_by = %s, payer_splits_json = %s::jsonb, beneficiary = %s, cadence = %s, interval_count = %s,
                     day_of_month = %s, start_date = %s, end_date = %s, next_due_date = %s,
                     auto_log = %s, remind_days_before = %s, active = %s, notes = %s,
                     vehicle_id = %s, vehicle_expense_type = %s,
@@ -2726,7 +3102,8 @@ class ExpenseManager:
                 WHERE recurring_id = %s
                 """,
                 (
-                    n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer, n_ben, n_cad, n_ic,
+                    n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer,
+                    json.dumps(n_splits, ensure_ascii=False), n_ben, n_cad, n_ic,
                     n_dom, n_start, n_end, n_due, n_auto, n_rem, n_act, n_notes,
                     n_vid, n_vet, int(recurring_id),
                 ),
@@ -2770,8 +3147,20 @@ class ExpenseManager:
             conds.append("r.active = TRUE")
         payer_vals = ShoppingListManager._csv_tokens(paid_by, lower=True)
         if payer_vals:
-            conds.append("LOWER(r.paid_by) = ANY(%s)")
-            params.append(payer_vals)
+            want_split = "split" in payer_vals
+            person_vals = [p for p in payer_vals if p != "split"]
+            p_or: list[str] = []
+            if person_vals:
+                p_or.append(
+                    "(LOWER(r.paid_by) = ANY(%s) OR EXISTS ("
+                    "SELECT 1 FROM jsonb_array_elements(COALESCE(r.payer_splits_json, '[]'::jsonb)) _ps "
+                    "WHERE LOWER(_ps->>'payer') = ANY(%s)))"
+                )
+                params.extend([person_vals, person_vals])
+            if want_split:
+                p_or.append("jsonb_array_length(COALESCE(r.payer_splits_json, '[]'::jsonb)) >= 2")
+            if p_or:
+                conds.append("(" + " OR ".join(p_or) + ")")
         ben_vals = ShoppingListManager._csv_tokens(beneficiary, lower=True)
         if ben_vals:
             conds.append("LOWER(r.beneficiary) = ANY(%s)")
@@ -2832,6 +3221,7 @@ class ExpenseManager:
         as_of: dt.date | None = None,
         amount: Any = None,
         paid_by: str | None = None,
+        payer_splits: Any = _UNSET,
         beneficiary: str | None = None,
         notes: str | None = None,
         include_vaults: bool = True,
@@ -2854,6 +3244,23 @@ class ExpenseManager:
         due_d = parse_date_safe(as_of, default=parse_date_safe(rec["next_due_date"])) if as_of is not None else parse_date_safe(rec["next_due_date"])
         is_once = rec["cadence"] == "once"
         pkey = f"rec:{rec['recurring_id']}:{due_d.isoformat()}"
+        if payer_splits is _UNSET:
+            if rec.get("payer_splits") and (paid_by is None or paid_by == rec["paid_by"]):
+                eff_payer, eff_splits = recompute_payer_splits_for_amount(
+                    rec["payer_splits"],
+                    new_amount=eff_amt,
+                    currency=rec["currency"],
+                    fallback_payer=paid_by or rec["paid_by"],
+                )
+            else:
+                eff_payer, eff_splits = (paid_by or rec["paid_by"]), []
+        else:
+            eff_payer, eff_splits = normalize_payer_splits(
+                payer_splits,
+                total_amount=eff_amt,
+                currency=rec["currency"],
+                fallback_payer=paid_by or rec["paid_by"],
+            )
         created = self.add_expense(
             title=rec["title"],
             amount=eff_amt,
@@ -2861,7 +3268,8 @@ class ExpenseManager:
             category=rec["category"],
             merchant=rec["merchant"],
             scope=rec["scope"],
-            paid_by=paid_by or rec["paid_by"],
+            paid_by=eff_payer,
+            payer_splits=eff_splits,
             beneficiary=beneficiary or rec["beneficiary"],
             expense_date=due_d,
             source=("bill_onetime" if is_once else "recurring"),
@@ -3066,9 +3474,6 @@ class ExpenseManager:
             entry["amount"] = round(entry["amount"] + amt, 2)
             entry["count"] += 1
 
-            pb = (x["paid_by"] or hh.primary_adult_id).lower()
-            by_payer[pb] = round(by_payer.get(pb, 0.0) + amt, 2)
-
             bn = (x.get("beneficiary") or "wspolne").lower()
             be = by_ben.setdefault(bn, {"beneficiary": bn, "label": beneficiary_label(bn), "amount": 0.0, "count": 0})
             be["amount"] = round(be["amount"] + amt, 2)
@@ -3081,11 +3486,13 @@ class ExpenseManager:
                 me["amount"] = round(me["amount"] + amt, 2)
                 me["count"] += 1
 
-            if x.get("scope") == "HOUSEHOLD" and pb in shared_paid:
-                if bn in shared_ben_set:
-                    shared_paid[pb] = round(shared_paid[pb] + amt, 2)
-                elif bn in shared_paid and bn != pb:
-                    cross_paid[(pb, bn)] = round(cross_paid.get((pb, bn), 0.0) + amt, 2)
+            for pb, share_amt in resolve_expense_payer_shares(x):
+                by_payer[pb] = round(by_payer.get(pb, 0.0) + share_amt, 2)
+                if x.get("scope") == "HOUSEHOLD" and pb in shared_paid:
+                    if bn in shared_ben_set:
+                        shared_paid[pb] = round(shared_paid[pb] + share_amt, 2)
+                    elif bn in shared_paid and bn != pb:
+                        cross_paid[(pb, bn)] = round(cross_paid.get((pb, bn), 0.0) + share_amt, 2)
 
         cat_list = sorted(by_cat.values(), key=lambda z: z["amount"], reverse=True)
         for c in cat_list:
@@ -3141,7 +3548,7 @@ class ExpenseManager:
             "shared_label": " + ".join(shared_ben_labels),
             "shared_paid_by_payer": dict(shared_paid),
             "payers_breakdown": [
-                {"id": aid, "label": hh.display_name(aid), "amount_pln": shared_paid[aid]}
+                {"id": aid, "payer_id": aid, "label": hh.display_name(aid), "amount_pln": shared_paid[aid], "paid_pln": shared_paid[aid]}
                 for aid in adult_ids
             ],
             "transfers": transfers,
@@ -4493,7 +4900,7 @@ class ExpenseManager:
             )
             if rec_exps:
                 exp_s = "; ".join(
-                    f"{e.get('expense_date', '')[5:]} {e['title']} {format_pln(e['amount'], e['currency'])} ({e['paid_by']}→{e['beneficiary_label']}"
+                    f"{e.get('expense_date', '')[5:]} {e['title']} {format_pln(e['amount'], e['currency'])} ({e.get('payer_display') or e['paid_by']}→{e['beneficiary_label']}"
                     + (f", {len(e['items'])} poz." if e.get("items") else "")
                     + ")"
                     for e in rec_exps[:6]
@@ -4528,7 +4935,7 @@ class ExpenseManager:
             for r in recent[:4]:
                 merch = f" ({r['merchant']})" if r["merchant"] else ""
                 lines.append(
-                    f"  • {r['expense_date'][5:]} {r['title']}{merch} — {format_pln(r['amount'], r['currency'])} [{r['paid_by']}→{r['beneficiary_label']}]"
+                    f"  • {r['expense_date'][5:]} {r['title']}{merch} — {format_pln(r['amount'], r['currency'])} [{r.get('payer_display') or r['paid_by']}→{r['beneficiary_label']}]"
                 )
         if an["upcoming_14d"]:
             lines.append("")

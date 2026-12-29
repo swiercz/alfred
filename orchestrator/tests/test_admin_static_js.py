@@ -549,6 +549,51 @@ class TestAdminStaticJs(unittest.TestCase):
         for sel in (".sent-filter-dock", ".sent-seg-group", ".sent-mode-switch", ".sent-scope-bar", ".sent-active-chip", "tr.sent-row-active"):
             self.assertIn(sel, css_src)
 
+    def test_split_payer_widget_ui_and_wiring_contracts(self) -> None:
+        html_src = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        led_src = (STATIC_DIR / "ledger.js").read_text(encoding="utf-8")
+        hh_src = (STATIC_DIR / "household_auth.js").read_text(encoding="utf-8")
+        css_src = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+
+        for dom_id in (
+            "exp-add-split-btn",
+            "exp-add-payer-split-panel",
+            "rec-add-split-btn",
+            "rec-add-payer-split-panel",
+            "exp-edit-split-btn",
+            "exp-edit-payer-split-panel",
+            "rec-edit-split-btn",
+            "rec-edit-payer-split-panel",
+            "rec-log-split-btn",
+            "rec-log-payer-split-panel",
+        ):
+            self.assertIn(f'id="{dom_id}"', html_src, f"Missing split-payer UI element #{dom_id}")
+
+        self.assertIn('<option value="split">', html_src)
+        self.assertIn('keepValues: ["", "all", "split"]', hh_src)
+        self.assertIn("refreshHouseholdPayers", hh_src)
+
+        for sym in (
+            "function createPayerSplitController(",
+            "function initAllPayerSplitControllers(",
+            "function payerBadgeHtml(",
+            "function payerDetailText(",
+            "function _expensePayerShares(",
+            "payer_splits:",
+            "refreshHouseholdPayers",
+        ):
+            self.assertIn(sym, led_src, f"Missing split-payer symbol {sym!r} in ledger.js")
+
+        for sel in (
+            ".payer-field-inline",
+            ".payer-split-toggle-btn",
+            ".payer-split-panel",
+            ".payer-split-bar",
+            ".payer-split-cards",
+            ".pill-split-payer",
+        ):
+            self.assertIn(sel, css_src, f"Missing split-payer CSS selector {sel!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

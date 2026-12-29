@@ -1296,10 +1296,13 @@
                   <option value="other">📎 Inny dokument</option>
                 </select>
                 <input type="text" id="exp-add-doc-number" placeholder="Nr faktury / polisy (opcj.)" style="width:160px" />
-                <select id="exp-add-payer" style="width:130px" title="Płatnik (domownik który płacił)">
-                  <option value="przemek">Płatnik: Przemek</option>
-                  <option value="marta">Płatnik: Marta</option>
-                </select>
+                <div class="payer-field-inline">
+                  <select id="exp-add-payer" style="width:130px" title="Płatnik (domownik który płacił)">
+                    <option value="przemek">Płatnik: Przemek</option>
+                    <option value="marta">Płatnik: Marta</option>
+                  </select>
+                  <button type="button" id="exp-add-split-btn" class="payer-split-toggle-btn" title="Podziel płatność między 2 domowników (% lub kwotowo)">👥 Podziel</button>
+                </div>
                 <select id="exp-add-ben" style="width:145px" title="Kogo/czego dotyczy wydatek">
                   <option value="wspolne">Dotyczy: 👥 Wspólne</option>
                   <option value="dom">Dotyczy: 🏠 Dom</option>
@@ -1315,6 +1318,8 @@
                 </select>
                 <input type="text" id="exp-add-notes" placeholder="Notatka…" style="flex:1;min-width:140px" />
               </div>
+
+              <div id="exp-add-payer-split-panel" class="payer-split-panel hidden"></div>
 
               <div id="exp-add-vehicle-fields" class="exp-ctx-subbox hidden">
                 <div class="muted-note" style="font-size:12px;margin-bottom:6px">🚗 <strong>Szczegóły kosztu pojazdu</strong> — przebieg oraz data ważności OC/AC i przeglądu automatycznie aktualizują kartę pojazdu w Garażu.</div>
@@ -1395,10 +1400,13 @@
               <select id="rec-add-vehicle-id" style="width:165px" title="Opcjonalnie powiąż opłatę z pojazdem (np. OC/AC, leasing, parking)">
                 <option value="">🚗 Bez pojazdu (opcj.)</option>
               </select>
-              <select id="rec-add-payer" style="width:125px" title="Płatnik (domownik który opłaca rachunek)">
-                <option value="przemek">Płatnik: Przemek</option>
-                <option value="marta">Płatnik: Marta</option>
-              </select>
+              <div class="payer-field-inline">
+                <select id="rec-add-payer" style="width:125px" title="Płatnik (domownik który opłaca rachunek)">
+                  <option value="przemek">Płatnik: Przemek</option>
+                  <option value="marta">Płatnik: Marta</option>
+                </select>
+                <button type="button" id="rec-add-split-btn" class="payer-split-toggle-btn" title="Podziel opłatę między 2 domowników (% lub kwotowo)">👥 Podziel</button>
+              </div>
               <select id="rec-add-ben" style="width:140px" title="Kogo/czego dotyczy opłata">
                 <option value="dom">Dotyczy: 🏠 Dom</option>
                 <option value="wspolne">Dotyczy: 👥 Wspólne</option>
@@ -1414,6 +1422,7 @@
               <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px"><input type="checkbox" id="rec-add-autolog" checked /> Auto-księguj</label>
               <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px">Przypomnij <input type="number" id="rec-add-remind" value="3" min="0" max="30" style="width:48px" /> d przed</label>
               <input type="text" id="rec-add-notes" placeholder="Notatka…" style="width:145px" />
+              <div id="rec-add-payer-split-panel" class="payer-split-panel hidden" style="flex-basis:100%"></div>
               <button type="submit" class="btn btn-primary btn-sm">➕ Dodaj opłatę</button>
             </form>
 
@@ -1471,6 +1480,7 @@
               </select>
               <select id="exp-filter-payer">
                 <option value="all">Wszyscy płatnicy</option>
+                <option value="split">👥 Podzielone (2 płatników)</option>
                 <option value="przemek">Płatnik: Przemek</option>
                 <option value="marta">Płatnik: Marta</option>
               </select>
@@ -1544,6 +1554,7 @@
             <div class="btn-row mt-12" style="flex-wrap:wrap">
               <select id="rec-filter-payer">
                 <option value="all">Wszyscy płatnicy</option>
+                <option value="split">👥 Podzielone (2 płatników)</option>
                 <option value="przemek">Płatnik: Przemek</option>
                 <option value="marta">Płatnik: Marta</option>
               </select>
@@ -1663,6 +1674,7 @@
               </select>
               <select id="veh-filter-payer">
                 <option value="all">Wszyscy płatnicy</option>
+                <option value="split">👥 Podzielone (2 płatników)</option>
                 <option value="przemek">Płatnik: Przemek</option>
                 <option value="marta">Płatnik: Marta</option>
               </select>
@@ -5942,10 +5954,13 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
           <div class="edit-field-row">
             <label>Płatnik (domownik) *</label>
-            <select id="exp-edit-payer">
-              <option value="przemek">Przemek</option>
-              <option value="marta">Marta</option>
-            </select>
+            <div class="payer-field-inline">
+              <select id="exp-edit-payer" style="flex:1">
+                <option value="przemek">Przemek</option>
+                <option value="marta">Marta</option>
+              </select>
+              <button type="button" id="exp-edit-split-btn" class="payer-split-toggle-btn" title="Podziel płatność między 2 domowników (% lub kwotowo)">👥 Podziel</button>
+            </div>
           </div>
           <div class="edit-field-row">
             <label>Dotyczy *</label>
@@ -5957,6 +5972,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <option value="marta">👤 Marta</option>
             </select>
           </div>
+          <div id="exp-edit-payer-split-panel" class="payer-split-panel hidden" style="grid-column:1/-1"></div>
           <div class="edit-field-row">
             <label>Zakres pamięci</label>
             <select id="exp-edit-scope">
@@ -6073,10 +6089,13 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
           <div class="edit-field-row">
             <label>Płatnik (domownik) *</label>
-            <select id="rec-edit-payer">
-              <option value="przemek">Przemek</option>
-              <option value="marta">Marta</option>
-            </select>
+            <div class="payer-field-inline">
+              <select id="rec-edit-payer" style="flex:1">
+                <option value="przemek">Przemek</option>
+                <option value="marta">Marta</option>
+              </select>
+              <button type="button" id="rec-edit-split-btn" class="payer-split-toggle-btn" title="Podziel opłatę między 2 domowników (% lub kwotowo)">👥 Podziel</button>
+            </div>
           </div>
           <div class="edit-field-row">
             <label>Dotyczy *</label>
@@ -6088,6 +6107,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <option value="marta">👤 Marta</option>
             </select>
           </div>
+          <div id="rec-edit-payer-split-panel" class="payer-split-panel hidden" style="grid-column:1/-1"></div>
           <div class="edit-field-row">
             <label>Częstotliwość</label>
             <select id="rec-edit-cadence">
@@ -6265,7 +6285,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
   <!-- Modal: Log Recurring Occurrence Now (Variable or Custom Amount) -->
   <div id="recurring-log-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card" style="max-width:480px">
+    <div class="modal-card" style="max-width:560px">
       <div class="card-header">
         <div>
           <h2>💸 Zaksięguj płatność cykliczną</h2>
@@ -6287,10 +6307,13 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
           <div class="edit-field-row">
             <label>Płatnik (domownik)</label>
-            <select id="rec-log-payer">
-              <option value="przemek">Przemek</option>
-              <option value="marta">Marta</option>
-            </select>
+            <div class="payer-field-inline">
+              <select id="rec-log-payer" style="flex:1">
+                <option value="przemek">Przemek</option>
+                <option value="marta">Marta</option>
+              </select>
+              <button type="button" id="rec-log-split-btn" class="payer-split-toggle-btn" title="Podziel płatność między 2 domowników (% lub kwotowo)">👥 Podziel</button>
+            </div>
           </div>
           <div class="edit-field-row">
             <label>Dotyczy</label>
@@ -6302,6 +6325,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <option value="marta">👤 Marta</option>
             </select>
           </div>
+          <div id="rec-log-payer-split-panel" class="payer-split-panel hidden" style="grid-column:1/-1"></div>
           <div class="edit-field-row" style="grid-column:1/-1">
             <label>Notatka (opcjonalnie)</label>
             <input type="text" id="rec-log-notes" />

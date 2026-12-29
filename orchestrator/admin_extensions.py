@@ -80,6 +80,7 @@ from orchestrator.household_ledger import (
     SignalHouseholdBoard,
     VehicleManager,
     classify_scanned_document,
+    format_payer_splits_label,
     guess_expense_category,
     normalize_beneficiary,
     normalize_document_type,
@@ -5210,6 +5211,7 @@ class AdminExtensions:
             merchant=str(body.get("merchant") or ""),
             scope=sc,
             paid_by=str(body.get("paid_by") or "przemek"),
+            payer_splits=body.get("payer_splits"),
             beneficiary=str(body.get("beneficiary") or ""),
             expense_date=body.get("expense_date") or None,
             source=str(body.get("source") or default_src),
@@ -5252,6 +5254,8 @@ class AdminExtensions:
         }
         if "amount" in body:
             kw["amount"] = body.get("amount")
+        if "payer_splits" in body:
+            kw["payer_splits"] = body.get("payer_splits")
         if "receipt_asset_uri" in body:
             kw["receipt_asset_uri"] = body.get("receipt_asset_uri")
         if "items" in body and isinstance(body.get("items"), list):
@@ -5523,9 +5527,10 @@ class AdminExtensions:
                     continue
         elif act == "set_payer":
             payer = str(body.get("paid_by") or "przemek")
+            p_splits = body.get("payer_splits") if "payer_splits" in body else []
             for eid in ids:
                 try:
-                    mgr.update_expense(eid, paid_by=payer, include_vaults=inc_v)
+                    mgr.update_expense(eid, paid_by=payer, payer_splits=p_splits, include_vaults=inc_v)
                     changed += 1
                 except Exception:
                     continue
@@ -5563,6 +5568,7 @@ class AdminExtensions:
             merchant=str(body.get("merchant") or ""),
             scope=sc,
             paid_by=str(body.get("paid_by") or "przemek"),
+            payer_splits=body.get("payer_splits"),
             beneficiary=str(body.get("beneficiary") or ""),
             cadence=str(body.get("cadence") or "monthly"),
             interval_count=int(body.get("interval_count") or 1),
@@ -5607,6 +5613,8 @@ class AdminExtensions:
             kw["amount"] = None
         elif "amount" in body:
             kw["amount"] = body.get("amount")
+        if "payer_splits" in body:
+            kw["payer_splits"] = body.get("payer_splits")
         for opt_k in ("day_of_month", "start_date", "end_date", "vehicle_id", "vehicle_expense_type"):
             if opt_k in body:
                 kw[opt_k] = body.get(opt_k)
@@ -5618,15 +5626,17 @@ class AdminExtensions:
         if not rid:
             raise ValueError("Wymagane recurring_id")
         mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
-        res = mgr.log_recurring_now(
-            rid,
-            amount=body.get("amount"),
-            as_of=body.get("expense_date") or body.get("as_of") or None,
-            paid_by=body.get("paid_by") or None,
-            beneficiary=body.get("beneficiary") or None,
-            notes=body.get("notes"),
-            include_vaults=bool(self.ctx.debug_mode),
-        )
+        log_kw: dict[str, Any] = {
+            "amount": body.get("amount"),
+            "as_of": body.get("expense_date") or body.get("as_of") or None,
+            "paid_by": body.get("paid_by") or None,
+            "beneficiary": body.get("beneficiary") or None,
+            "notes": body.get("notes"),
+            "include_vaults": bool(self.ctx.debug_mode),
+        }
+        if "payer_splits" in body:
+            log_kw["payer_splits"] = body.get("payer_splits")
+        res = mgr.log_recurring_now(rid, **log_kw)
         return {"ok": True, **res}
 
     def bulk_recurring_action(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -5649,9 +5659,10 @@ class AdminExtensions:
                     continue
         elif act == "set_payer":
             payer = str(body.get("paid_by") or "przemek")
+            p_splits = body.get("payer_splits") if "payer_splits" in body else []
             for rid in ids:
                 try:
-                    mgr.update_recurring(rid, paid_by=payer, include_vaults=inc_v)
+                    mgr.update_recurring(rid, paid_by=payer, payer_splits=p_splits, include_vaults=inc_v)
                     changed += 1
                 except Exception:
                     continue
@@ -5743,7 +5754,12 @@ class AdminExtensions:
                     x.get("vehicle_expense_type_label") or x.get("vehicle_expense_type") or "",
                     x.get("odometer_km") if x.get("odometer_km") is not None else "",
                     f"{float(x['fuel_liters']):.3f}".replace(".", ",") if x.get("fuel_liters") is not None else "",
-                    x.get("paid_by") or "",
+                    format_payer_splits_label(
+                        str(x.get("paid_by") or ""),
+                        x.get("payer_splits"),
+                        currency=str(x.get("currency") or "PLN"),
+                        include_amounts=True,
+                    ) if x.get("is_split_payer") else (x.get("paid_by") or ""),
                     x.get("beneficiary_label") or x.get("beneficiary") or "",
                     x.get("scope") or "",
                     x.get("source") or "",

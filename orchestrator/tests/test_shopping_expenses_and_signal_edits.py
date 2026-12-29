@@ -1280,6 +1280,205 @@ class TestExpensesOverviewFlexiblePeriodAndDecoupling(unittest.TestCase):
             self.assertAlmostEqual(res_ban["total_weight_kg"], 1.75, places=3)
             self.assertTrue(res_ban["all_weight_lines"])
 
+    def test_split_payers_percent_amount_variable_settlement_and_sql_filtering(self) -> None:
+        import contextlib
+        from decimal import Decimal
+        from orchestrator.household_ledger import (
+            ExpenseManager,
+            format_payer_splits_label,
+            normalize_payer_splits,
+            recompute_payer_splits_for_amount,
+            resolve_expense_payer_shares,
+        )
+
+        # 1. Percent mode with exact grosz conservation (100.01 split 50/50)
+        lead, splits = normalize_payer_splits(
+            [{"payer": "przemek", "mode": "percent", "pct": 70}, {"payer": "marta", "mode": "percent", "pct": 30}],
+            total_amount=Decimal("2000.00"),
+        )
+        self.assertEqual(lead, "przemek")
+        self.assertEqual(len(splits), 2)
+        self.assertEqual(splits[0]["amount"], 1400.0)
+        self.assertEqual(splits[1]["amount"], 600.0)
+        self.assertEqual(format_payer_splits_label(lead, splits), "Przemek 70% / Marta 30%")
+        self.assertIn("1 400,00 zł", format_payer_splits_label(lead, splits, include_amounts=True))
+
+        _, odd_splits = normalize_payer_splits(
+            [{"payer": "przemek", "mode": "percent", "pct": 50}, {"payer": "marta", "mode": "percent", "pct": 50}],
+            total_amount=Decimal("100.01"),
+        )
+        self.assertAlmostEqual(sum(s["amount"] for s in odd_splits), 100.01, places=2)
+
+        # 100% / 0% collapses cleanly to single payer
+        single_lead, single_splits = normalize_payer_splits(
+            [{"payer": "marta", "mode": "percent", "pct": 100}, {"payer": "przemek", "mode": "percent", "pct": 0}],
+            total_amount=Decimal("500.00"),
+        )
+        self.assertEqual(single_lead, "marta")
+        self.assertEqual(single_splits, [])
+
+        # Invalid percent sum rejected
+        with self.assertRaises(ValueError):
+            normalize_payer_splits(
+                [{"payer": "przemek", "mode": "percent", "pct": 60}, {"payer": "marta", "mode": "percent", "pct": 25}],
+                total_amount=Decimal("1000.00"),
+            )
+
+        # 2. Amount mode: exact matching + pct computation + mismatch rejection
+        lead_a, splits_a = normalize_payer_splits(
+            [{"payer": "przemek", "mode": "amount", "amount": "750,00"}, {"payer": "marta", "mode": "amount", "amount": "1250,00"}],
+            total_amount=Decimal("2000.00"),
+        )
+        self.assertEqual(lead_a, "marta")
+        self.assertEqual(splits_a[0]["pct"], 37.5)
+        self.assertEqual(splits_a[1]["pct"], 62.5)
+        self.assertIn("750,00 zł", format_payer_splits_label(lead_a, splits_a))
+
+        with self.assertRaises(ValueError):
+            normalize_payer_splits(
+                [{"payer": "przemek", "mode": "amount", "amount": "700"}, {"payer": "marta", "mode": "amount", "amount": "1000"}],
+                total_amount=Decimal("2000.00"),
+            )
+
+        # 3. Variable recurring bill (total_amount=None): allows %, rejects fixed amount
+        lead_v, splits_v = normalize_payer_splits(
+            [{"payer": "przemek", "mode": "percent", "pct": 60}, {"payer": "marta", "mode": "percent", "pct": 40}],
+            total_amount=None,
+        )
+        self.assertEqual(lead_v, "przemek")
+        self.assertIsNone(splits_v[0]["amount"])
+        self.assertIsNone(splits_v[1]["amount"])
+        with self.assertRaises(ValueError):
+            normalize_payer_splits(
+                [{"payer": "przemek", "mode": "amount", "amount": "200"}, {"payer": "marta", "mode": "amount", "amount": "100"}],
+                total_amount=None,
+            )
+
+        # Recomputing variable % split onto logged actual bill amount (350.00 zł)
+        _, logged_splits = recompute_payer_splits_for_amount(splits_v, new_amount=Decimal("350.00"), fallback_payer="przemek")
+        self.assertEqual(logged_splits[0]["amount"], 210.0)
+        self.assertEqual(logged_splits[1]["amount"], 140.0)
+
+        # 4. Analytics by_payer & 50/50 settlement math with split payers
+        sample_split_exps = [
+            {
+                "expense_id": 10,
+                "title": "Ubezpieczenie OC/AC Volvo",
+                "amount": 2000.0,
+                "currency": "PLN",
+                "category": "transport i auto",
+                "merchant": "PZU",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "payer_splits": [
+                    {"payer": "przemek", "mode": "percent", "pct": 70.0, "amount": 1400.0},
+                    {"payer": "marta", "mode": "percent", "pct": 30.0, "amount": 600.0},
+                ],
+                "beneficiary": "wspolne",
+                "expense_date": "2026-12-15",
+                "source": "manual",
+                "expense_section": "vehicles",
+                "vehicle_id": 1,
+                "receipt_asset_uri": None,
+                "recurring_id": None,
+                "items": [],
+                "notes": "",
+            },
+            {
+                "expense_id": 11,
+                "title": "Serwis 50/50",
+                "amount": 1000.0,
+                "currency": "PLN",
+                "category": "transport i auto",
+                "merchant": "Warsztat",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "payer_splits": [
+                    {"payer": "przemek", "mode": "amount", "pct": 50.0, "amount": 500.0},
+                    {"payer": "marta", "mode": "amount", "pct": 50.0, "amount": 500.0},
+                ],
+                "beneficiary": "wspolne",
+                "expense_date": "2026-12-16",
+                "source": "manual",
+                "expense_section": "vehicles",
+                "vehicle_id": 1,
+                "receipt_asset_uri": None,
+                "recurring_id": None,
+                "items": [],
+                "notes": "",
+            },
+            {
+                "expense_id": 12,
+                "title": "Prezent dla Marty (składkowy)",
+                "amount": 500.0,
+                "currency": "PLN",
+                "category": "inne",
+                "merchant": "Sklep",
+                "scope": "HOUSEHOLD",
+                "paid_by": "przemek",
+                "payer_splits": [
+                    {"payer": "przemek", "mode": "amount", "pct": 60.0, "amount": 300.0},
+                    {"payer": "marta", "mode": "amount", "pct": 40.0, "amount": 200.0},
+                ],
+                "beneficiary": "marta",
+                "expense_date": "2026-12-18",
+                "source": "manual",
+                "expense_section": "purchases",
+                "receipt_asset_uri": None,
+                "recurring_id": None,
+                "items": [],
+                "notes": "",
+            },
+        ]
+        self.assertEqual(resolve_expense_payer_shares(sample_split_exps[0]), [("przemek", 1400.0), ("marta", 600.0)])
+
+        captured_sql: list[tuple[str, tuple]] = []
+
+        class _FakeCur:
+            def execute(self, sql, params=()):
+                captured_sql.append((str(sql), tuple(params)))
+
+            def fetchall(self):
+                return []
+
+            def fetchone(self):
+                return (0,)
+
+        class _FakePg:
+            @contextlib.contextmanager
+            def _tx(self):
+                yield _FakeCur()
+
+        mgr = ExpenseManager(_FakePg())
+        # Verify SQL filtering matches split payers AND special "split" filter token
+        mgr.list_expenses(paid_by="marta", include_vaults=True)
+        sql_marta, params_marta = captured_sql[-1]
+        self.assertIn("payer_splits_json", sql_marta)
+        self.assertEqual(params_marta.count(["marta"]), 2)
+
+        mgr.list_expenses(paid_by="split", include_vaults=True)
+        sql_split, _ = captured_sql[-1]
+        self.assertIn("jsonb_array_length(COALESCE(e.payer_splits_json", sql_split)
+
+        with unittest.mock.patch.object(mgr, "list_expenses", return_value=sample_split_exps), unittest.mock.patch.object(
+            mgr, "list_recurring", return_value=[]
+        ):
+            an = mgr.get_analytics(month="2026-12", period_mode="month", today_override=dt.date(2026, 12, 29))
+
+        by_p = {p["paid_by"]: p["amount"] for p in an["by_payer"]}
+        # Przemek: 1400 + 500 + 300 = 2200; Marta: 600 + 500 + 200 = 1300 (sum = 3500)
+        self.assertAlmostEqual(by_p["przemek"], 2200.0, places=2)
+        self.assertAlmostEqual(by_p["marta"], 1300.0, places=2)
+        st = an["settlement"]
+        # Shared total = 3000 (Przemek 1900 vs Marta 1100 -> +400 balance) + Cross Przemek->Marta 300 -> Marta owes Przemek 700
+        self.assertAlmostEqual(st["shared_total_pln"], 3000.0, places=2)
+        self.assertAlmostEqual(st["shared_paid_przemek_pln"], 1900.0, places=2)
+        self.assertAlmostEqual(st["shared_paid_marta_pln"], 1100.0, places=2)
+        self.assertAlmostEqual(st["przemek_for_marta_pln"], 300.0, places=2)
+        self.assertEqual(st["transfer_from"], "marta")
+        self.assertEqual(st["transfer_to"], "przemek")
+        self.assertAlmostEqual(st["transfer_amount_pln"], 700.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

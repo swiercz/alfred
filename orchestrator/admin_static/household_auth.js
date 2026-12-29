@@ -402,8 +402,13 @@
       });
       ["#exp-filter-payer", "#rec-filter-payer", "#veh-filter-payer"].forEach((id) => {
         const el = q(id);
-        if (el) _rebuildSelect(el, _hh.adults.map((m) => ({ value: m.id, text: `Płatnik: ${m.display_name}` })), { keepValues: ["", "all"], preserveCurrent: true });
+        if (el) _rebuildSelect(el, _hh.adults.map((m) => ({ value: m.id, text: `Płatnik: ${m.display_name}` })), { keepValues: ["", "all", "split"], preserveCurrent: true });
       });
+      if (typeof window.AlfredLedger?.refreshHouseholdPayers === "function") {
+        try {
+          window.AlfredLedger.refreshHouseholdPayers();
+        } catch (_e) {}
+      }
 
       // 5. Ledger Beneficiaries
       ["#exp-add-ben", "#exp-edit-ben", "#rec-add-ben", "#rec-edit-ben", "#rec-log-ben", "#veh-edit-owner"].forEach((id) => {

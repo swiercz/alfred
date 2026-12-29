@@ -125,7 +125,840 @@
 
   function payerLbl(p) {
     const k = String(p || "przemek").toLowerCase();
+    const hhName = window.AlfredHousehold?.displayName?.(k);
+    if (hhName) return hhName;
     return PAYER_LABELS[k] || (k.charAt(0).toUpperCase() + k.slice(1));
+  }
+
+  function _getHouseholdAdults() {
+    const hhAdults = window.AlfredHousehold?.adults?.();
+    if (Array.isArray(hhAdults) && hhAdults.length >= 2) {
+      return hhAdults.map((m) => ({ id: String(m.id).toLowerCase(), display_name: m.display_name || payerLbl(m.id) }));
+    }
+    const sel = $("#exp-add-payer");
+    if (sel && sel.options && sel.options.length >= 2) {
+      const out = [];
+      for (const opt of sel.options) {
+        if (opt.value && !["all", "split"].includes(opt.value)) {
+          out.push({ id: String(opt.value).toLowerCase(), display_name: payerLbl(opt.value) });
+        }
+      }
+      if (out.length >= 2) return out;
+    }
+    return [
+      { id: "przemek", display_name: payerLbl("przemek") },
+      { id: "marta", display_name: payerLbl("marta") },
+    ];
+  }
+
+  function _parsePlNum(raw) {
+    if (raw === null || raw === undefined) return null;
+    const s = String(raw)
+      .replace(/(?:pln|zł|zl|eur|usd|gbp|chf|€|\$|%)/gi, "")
+      .replace(/[\u00a0\s]+/g, "")
+      .trim();
+    if (!s) return null;
+    let norm = s;
+    if (norm.includes(",") && norm.includes(".")) {
+      norm = norm.lastIndexOf(",") > norm.lastIndexOf(".") ? norm.replace(/\./g, "").replace(",", ".") : norm.replace(/,/g, "");
+    } else if (norm.includes(",")) {
+      norm = norm.replace(",", ".");
+    }
+    const n = Number(norm);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+
+  function _round2(n) {
+    return Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+  }
+
+  function _fmtSplitNum(n, alwaysDecimals = false) {
+    const v = _round2(n);
+    if (!alwaysDecimals && Math.abs(v - Math.round(v)) < 0.005) return String(Math.round(v));
+    return v.toFixed(alwaysDecimals ? 2 : (Math.abs(v * 10 - Math.round(v * 10)) < 0.05 ? 1 : 2)).replace(".", ",");
+  }
+
+  function _fmtPctShort(p) {
+    const v = _round2(p);
+    return Math.abs(v - Math.round(v)) < 0.05 ? `${Math.round(v)}%` : `${v.toFixed(1).replace(".", ",")}%`;
+  }
+
+  function _currencyUnit(cur) {
+    const c = String(cur || "PLN").toUpperCase();
+    return c === "PLN" ? "zł" : c;
+  }
+
+  function _expensePayerShares(ex) {
+    const amt = Number(ex?.amount || 0);
+    const splits = Array.isArray(ex?.payer_splits) ? ex.payer_splits : [];
+    if (splits.length >= 2 && amt > 0) {
+      const shares = [];
+      let sum = 0;
+      for (const s of splits) {
+        const pid = String(s?.payer || "").toLowerCase();
+        if (!pid) continue;
+        const val = s.amount != null ? Number(s.amount) : (s.pct != null ? _round2((amt * Number(s.pct)) / 100) : 0);
+        if (val > 0) {
+          shares.push({ payer: pid, amount: val });
+          sum += val;
+        }
+      }
+      if (shares.length >= 2 && sum > 0) {
+        const diff = _round2(amt - sum);
+        if (Math.abs(diff) >= 0.01 && Math.abs(diff) <= 0.05) {
+          shares[0].amount = _round2(shares[0].amount + diff);
+        }
+        return shares;
+      }
+    }
+    return [{ payer: String(ex?.paid_by || "przemek").toLowerCase(), amount: amt }];
+  }
+
+  function _payerSearchTokens(item) {
+    const parts = [payerLbl(item?.paid_by), String(item?.paid_by || "")];
+    if (Array.isArray(item?.payer_splits) && item.payer_splits.length >= 2) {
+      parts.push("podział", "split");
+      for (const s of item.payer_splits) {
+        parts.push(payerLbl(s.payer), String(s.payer || ""));
+      }
+    }
+    return parts.join(" ");
+  }
+
+  function payerBadgeHtml(item) {
+    const splits = Array.isArray(item?.payer_splits) ? item.payer_splits : [];
+    if (splits.length >= 2) {
+      const cur = item.currency || "PLN";
+      const mode = String(splits[0]?.mode || "percent").toLowerCase();
+      const shortParts = splits.map((s) => {
+        const nm = payerLbl(s.payer);
+        if (mode === "amount" && s.amount != null) return `${nm} ${fmtPln(s.amount, cur)}`;
+        return `${nm} ${_fmtPctShort(s.pct)}`;
+      });
+      const tipParts = splits.map((s) => {
+        const nm = payerLbl(s.payer);
+        const pStr = s.pct != null ? _fmtPctShort(s.pct) : "";
+        const aStr = s.amount != null ? fmtPln(s.amount, cur) : "";
+        return aStr && pStr ? `${nm}: ${pStr} (${aStr})` : (aStr || `${nm}: ${pStr}`);
+      });
+      return `<span class="pill pill-split-payer" title="Podział płatności — ${esc(tipParts.join(" + "))}">👥 ${esc(shortParts.join(" · "))}</span>`;
+    }
+    return `<span class="pill pill-blue" title="Płatnik (kto zapłacił)">👤 ${esc(payerLbl(item?.paid_by))}</span>`;
+  }
+
+  function payerDetailText(item) {
+    const splits = Array.isArray(item?.payer_splits) ? item.payer_splits : [];
+    if (splits.length >= 2) {
+      const cur = item.currency || "PLN";
+      return splits
+        .map((s) => {
+          const nm = payerLbl(s.payer);
+          const pStr = s.pct != null ? _fmtPctShort(s.pct) : "";
+          const aStr = s.amount != null ? fmtPln(s.amount, cur) : "";
+          return aStr && pStr ? `${nm} ${pStr} (${aStr})` : (aStr || `${nm} ${pStr}`);
+        })
+        .join(" + ");
+    }
+    return payerLbl(item?.paid_by);
+  }
+
+  // Reusable Interactive Split-Payer Widget Controller (mounted across all 5 expense/bill forms)
+  const payerSplitControllers = {};
+
+  function createPayerSplitController(cfg) {
+    const adultsInit = _getHouseholdAdults();
+    const st = {
+      enabled: false,
+      mode: "percent",
+      p1: adultsInit[0]?.id || "przemek",
+      p2: adultsInit[1]?.id || "marta",
+      pct1: 50,
+      pct2: 50,
+      amt1: "",
+      amt2: "",
+      currencyOverride: null,
+      mounted: false,
+    };
+
+    const getSel = () => $(cfg.payerSelectSel);
+    const getBtn = () => $(cfg.toggleBtnSel);
+    const getPanel = () => $(cfg.panelSel);
+    const getAmtEl = () => (cfg.amountInputSel ? $(cfg.amountInputSel) : null);
+    const getCurEl = () => (cfg.currencySelectSel ? $(cfg.currencySelectSel) : null);
+    const getVarEl = () => (cfg.variableCheckboxSel ? $(cfg.variableCheckboxSel) : null);
+
+    const isVariable = () => Boolean(getVarEl()?.checked);
+    const getCurrency = () => (getCurEl()?.value || st.currencyOverride || "PLN").toUpperCase();
+    const getTotalAmount = () => {
+      if (isVariable()) return null;
+      const v = _parsePlNum(getAmtEl()?.value);
+      return v !== null && v > 0 ? _round2(v) : null;
+    };
+
+    let els = null;
+
+    function populateResidentSelects() {
+      if (!els) return;
+      const adults = _getHouseholdAdults();
+      if (!adults.some((a) => a.id === st.p1) && adults[0]) st.p1 = adults[0].id;
+      if ((!adults.some((a) => a.id === st.p2) || st.p2 === st.p1) && adults.length >= 2) {
+        st.p2 = (adults.find((a) => a.id !== st.p1) || adults[1]).id;
+      }
+      const optsHtml = adults.map((a) => `<option value="${esc(a.id)}">${esc(a.display_name)}</option>`).join("");
+      els.selA.innerHTML = optsHtml;
+      els.selB.innerHTML = optsHtml;
+      els.selA.value = st.p1;
+      els.selB.value = st.p2;
+    }
+
+    function ensureMounted() {
+      const panel = getPanel();
+      if (!panel || st.mounted) return;
+      const pfx = cfg.idPrefix;
+      panel.innerHTML = `
+        <div class="payer-split-head">
+          <div class="payer-split-title-wrap">
+            <span class="payer-split-title">👥 Podział płatności (2 płatników)</span>
+            <span class="payer-split-total-pill" data-ps="total-pill"></span>
+          </div>
+          <div class="payer-split-head-right">
+            <div class="payer-split-seg" role="group" aria-label="Tryb podziału">
+              <button type="button" class="payer-split-seg-btn active" data-ps-mode="percent">% Procentowo</button>
+              <button type="button" class="payer-split-seg-btn" data-ps-mode="amount">zł Kwotowo</button>
+            </div>
+            <button type="button" class="payer-split-close-btn" data-ps="close" title="Wróć do jednego płatnika">✕ 1 płatnik</button>
+          </div>
+        </div>
+        <div class="payer-split-presets">
+          <span class="payer-split-preset-lbl">Szybki podział:</span>
+          <button type="button" class="payer-split-preset-btn" data-ps-preset="50">50 / 50</button>
+          <button type="button" class="payer-split-preset-btn" data-ps-preset="60">60 / 40</button>
+          <button type="button" class="payer-split-preset-btn" data-ps-preset="70">70 / 30</button>
+          <button type="button" class="payer-split-preset-btn" data-ps-preset="80">80 / 20</button>
+          <button type="button" class="payer-split-swap-btn" data-ps="swap" title="Zamień proporcje między płatnikami">⇄ Zamień</button>
+        </div>
+        <div class="payer-split-bar-wrap">
+          <div class="payer-split-bar" aria-hidden="true">
+            <div class="payer-split-seg-a" data-ps="bar-a" style="width:50%"></div>
+            <div class="payer-split-seg-b" data-ps="bar-b" style="width:50%"></div>
+          </div>
+          <input type="range" class="payer-split-range" data-ps="slider" min="0" max="100" step="1" value="50" aria-label="Proporcja podziału płatności" />
+        </div>
+        <div class="payer-split-cards">
+          <div class="payer-split-card payer-split-card-a">
+            <div class="payer-split-card-top">
+              <span class="payer-split-dot payer-split-dot-a"></span>
+              <select class="payer-split-resident-sel" id="${pfx}-ps-res-a" data-ps="res-a" aria-label="Pierwszy płatnik"></select>
+            </div>
+            <div class="payer-split-input-wrap">
+              <input type="text" inputmode="decimal" class="payer-split-input" id="${pfx}-ps-val-a" data-ps="val-a" placeholder="50" />
+              <span class="payer-split-unit" data-ps="unit-a">%</span>
+            </div>
+            <div class="payer-split-mirror" data-ps="mirror-a"></div>
+          </div>
+          <div class="payer-split-card payer-split-card-b">
+            <div class="payer-split-card-top">
+              <span class="payer-split-dot payer-split-dot-b"></span>
+              <select class="payer-split-resident-sel" id="${pfx}-ps-res-b" data-ps="res-b" aria-label="Drugi płatnik"></select>
+            </div>
+            <div class="payer-split-input-wrap">
+              <input type="text" inputmode="decimal" class="payer-split-input" id="${pfx}-ps-val-b" data-ps="val-b" placeholder="50" />
+              <span class="payer-split-unit" data-ps="unit-b">%</span>
+            </div>
+            <div class="payer-split-mirror" data-ps="mirror-b"></div>
+          </div>
+        </div>
+        <div class="payer-split-status ok" data-ps="status"></div>
+      `;
+      els = {
+        panel,
+        totalPill: panel.querySelector('[data-ps="total-pill"]'),
+        modePctBtn: panel.querySelector('[data-ps-mode="percent"]'),
+        modeAmtBtn: panel.querySelector('[data-ps-mode="amount"]'),
+        closeBtn: panel.querySelector('[data-ps="close"]'),
+        presetBtns: Array.from(panel.querySelectorAll("[data-ps-preset]")),
+        swapBtn: panel.querySelector('[data-ps="swap"]'),
+        barA: panel.querySelector('[data-ps="bar-a"]'),
+        barB: panel.querySelector('[data-ps="bar-b"]'),
+        slider: panel.querySelector('[data-ps="slider"]'),
+        selA: panel.querySelector('[data-ps="res-a"]'),
+        selB: panel.querySelector('[data-ps="res-b"]'),
+        valA: panel.querySelector('[data-ps="val-a"]'),
+        valB: panel.querySelector('[data-ps="val-b"]'),
+        unitA: panel.querySelector('[data-ps="unit-a"]'),
+        unitB: panel.querySelector('[data-ps="unit-b"]'),
+        mirrorA: panel.querySelector('[data-ps="mirror-a"]'),
+        mirrorB: panel.querySelector('[data-ps="mirror-b"]'),
+        status: panel.querySelector('[data-ps="status"]'),
+      };
+      populateResidentSelects();
+
+      els.closeBtn.addEventListener("click", () => setEnabled(false));
+      els.modePctBtn.addEventListener("click", () => setMode("percent"));
+      els.modeAmtBtn.addEventListener("click", () => setMode("amount"));
+
+      els.presetBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const p = Number(btn.getAttribute("data-ps-preset") || 50);
+          applyPercentPair(p, 100 - p);
+        });
+      });
+
+      els.swapBtn.addEventListener("click", () => {
+        const prevP1 = st.pct1;
+        st.pct1 = st.pct2;
+        st.pct2 = prevP1;
+        const prevA1 = st.amt1;
+        st.amt1 = st.amt2;
+        st.amt2 = prevA1;
+        refreshView();
+      });
+
+      els.selA.addEventListener("change", () => {
+        const nextA = els.selA.value;
+        if (nextA === st.p2) st.p2 = st.p1;
+        st.p1 = nextA;
+        els.selB.value = st.p2;
+        refreshView();
+      });
+      els.selB.addEventListener("change", () => {
+        const nextB = els.selB.value;
+        if (nextB === st.p1) st.p1 = st.p2;
+        st.p2 = nextB;
+        els.selA.value = st.p1;
+        refreshView();
+      });
+
+      els.slider.addEventListener("input", () => {
+        const p1 = Math.max(0, Math.min(100, Number(els.slider.value || 50)));
+        applyPercentPair(p1, 100 - p1);
+      });
+
+      els.valA.addEventListener("input", () => onShareInput("a"));
+      els.valB.addEventListener("input", () => onShareInput("b"));
+
+      els.status.addEventListener("click", (ev) => {
+        const actBtn = ev.target.closest("[data-ps-fix]");
+        if (!actBtn) return;
+        const act = actBtn.getAttribute("data-ps-fix");
+        const tot = getTotalAmount();
+        if (act === "scale" && tot !== null) {
+          const a1 = _round2((tot * st.pct1) / 100);
+          const a2 = _round2(tot - a1);
+          st.amt1 = _fmtSplitNum(a1, true);
+          st.amt2 = _fmtSplitNum(a2, true);
+          refreshView();
+        } else if (act === "bal-b" && tot !== null) {
+          const a1 = _parsePlNum(st.amt1) ?? 0;
+          const clamped1 = Math.min(tot, Math.max(0, _round2(a1)));
+          const a2 = _round2(tot - clamped1);
+          st.amt1 = _fmtSplitNum(clamped1, true);
+          st.amt2 = _fmtSplitNum(a2, true);
+          st.pct1 = tot > 0 ? _round2((clamped1 / tot) * 100) : 50;
+          st.pct2 = _round2(100 - st.pct1);
+          refreshView();
+        } else if (act === "set-total") {
+          const a1 = _parsePlNum(st.amt1) ?? 0;
+          const a2 = _parsePlNum(st.amt2) ?? 0;
+          const sum = _round2(a1 + a2);
+          const amtEl = getAmtEl();
+          if (amtEl && sum > 0) {
+            amtEl.value = _fmtSplitNum(sum, true);
+            amtEl.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          refreshView();
+        }
+      });
+
+      st.mounted = true;
+    }
+
+    function applyPercentPair(p1, p2) {
+      st.pct1 = _round2(Math.max(0, Math.min(100, p1)));
+      st.pct2 = _round2(100 - st.pct1);
+      const tot = getTotalAmount();
+      if (st.mode === "amount" && tot !== null) {
+        const a1 = _round2((tot * st.pct1) / 100);
+        const a2 = _round2(tot - a1);
+        st.amt1 = _fmtSplitNum(a1, true);
+        st.amt2 = _fmtSplitNum(a2, true);
+      }
+      refreshView();
+    }
+
+    function onShareInput(which) {
+      if (!els) return;
+      if (st.mode === "percent") {
+        const raw = which === "a" ? els.valA.value : els.valB.value;
+        const n = _parsePlNum(raw);
+        if (n === null) {
+          refreshView({ skipInput: which });
+          return;
+        }
+        const clamped = _round2(Math.max(0, Math.min(100, n)));
+        if (which === "a") {
+          st.pct1 = clamped;
+          st.pct2 = _round2(100 - clamped);
+        } else {
+          st.pct2 = clamped;
+          st.pct1 = _round2(100 - clamped);
+        }
+        refreshView({ skipInput: which });
+      } else {
+        const rawA = els.valA.value;
+        const rawB = els.valB.value;
+        if (which === "a") st.amt1 = rawA;
+        else st.amt2 = rawB;
+        const tot = getTotalAmount();
+        const nCur = _parsePlNum(which === "a" ? rawA : rawB);
+        if (tot !== null && nCur !== null) {
+          const other = _round2(Math.max(0, tot - nCur));
+          if (which === "a") {
+            st.amt2 = _fmtSplitNum(other, true);
+          } else {
+            st.amt1 = _fmtSplitNum(other, true);
+          }
+        }
+        const a1 = _parsePlNum(st.amt1) ?? 0;
+        const a2 = _parsePlNum(st.amt2) ?? 0;
+        const base = tot !== null && Math.abs(a1 + a2 - tot) <= 0.02 ? tot : (a1 + a2);
+        if (base > 0) {
+          st.pct1 = _round2(Math.min(100, (a1 / base) * 100));
+          st.pct2 = _round2(100 - st.pct1);
+        }
+        refreshView({ skipInput: which });
+      }
+    }
+
+    function setMode(nextMode) {
+      if (nextMode === "amount" && isVariable()) {
+        showToast("Dla opłaty o zmiennej kwocie użyj podziału procentowego (%).", true);
+        return;
+      }
+      if (st.mode === nextMode) return;
+      const tot = getTotalAmount();
+      if (nextMode === "amount") {
+        st.mode = "amount";
+        if (tot !== null) {
+          const a1 = _round2((tot * st.pct1) / 100);
+          const a2 = _round2(tot - a1);
+          st.amt1 = _fmtSplitNum(a1, true);
+          st.amt2 = _fmtSplitNum(a2, true);
+        } else if (!st.amt1 && !st.amt2) {
+          st.amt1 = "";
+          st.amt2 = "";
+        }
+      } else {
+        const a1 = _parsePlNum(st.amt1) ?? 0;
+        const a2 = _parsePlNum(st.amt2) ?? 0;
+        if (a1 + a2 > 0) {
+          st.pct1 = _round2((a1 / (a1 + a2)) * 100);
+          st.pct2 = _round2(100 - st.pct1);
+        }
+        st.mode = "percent";
+      }
+      refreshView();
+    }
+
+    function updateToggleButton() {
+      const btn = getBtn();
+      const sel = getSel();
+      if (sel) {
+        sel.classList.toggle("is-split-dimmed", st.enabled);
+        sel.title = st.enabled ? "Aktywny podział na 2 płatników (poniżej)" : "Płatnik (domownik)";
+      }
+      if (!btn) return;
+      btn.classList.toggle("active", st.enabled);
+      if (!st.enabled) {
+        btn.textContent = "👥 Podziel";
+        return;
+      }
+      const curUnit = _currencyUnit(getCurrency());
+      if (st.mode === "amount") {
+        const a1 = _parsePlNum(st.amt1);
+        const a2 = _parsePlNum(st.amt2);
+        if (a1 !== null && a2 !== null && (a1 > 0 || a2 > 0)) {
+          btn.textContent = `👥 ${_fmtSplitNum(a1)} / ${_fmtSplitNum(a2)} ${curUnit}`;
+          return;
+        }
+      }
+      btn.textContent = `👥 ${_fmtPctShort(st.pct1)} / ${_fmtPctShort(st.pct2)}`;
+    }
+
+    function refreshView(opts = {}) {
+      const panel = getPanel();
+      if (!panel) return;
+      if (!st.enabled) {
+        panel.classList.add("hidden");
+        updateToggleButton();
+        return;
+      }
+      ensureMounted();
+      panel.classList.remove("hidden");
+
+      const varMode = isVariable();
+      if (varMode && st.mode === "amount") {
+        st.mode = "percent";
+      }
+
+      const cur = getCurrency();
+      const unitLbl = _currencyUnit(cur);
+      const tot = getTotalAmount();
+
+      els.modePctBtn.classList.toggle("active", st.mode === "percent");
+      els.modeAmtBtn.classList.toggle("active", st.mode === "amount");
+      els.modeAmtBtn.textContent = `${unitLbl} Kwotowo`;
+      els.modeAmtBtn.disabled = varMode;
+      els.modeAmtBtn.title = varMode ? "Dla opłaty zmiennej dostępny jest podział procentowy (%)" : `Podaj dokładne kwoty w ${unitLbl}`;
+
+      if (varMode) {
+        els.totalPill.textContent = "〰️ Kwota zmienna — podział %";
+      } else if (tot !== null) {
+        els.totalPill.textContent = `Kwota: ${fmtPln(tot, cur)}`;
+      } else {
+        els.totalPill.textContent = st.mode === "amount" ? "Wpisz kwoty płatników" : "Podaj kwotę wydatku";
+      }
+
+      els.unitA.textContent = st.mode === "percent" ? "%" : unitLbl;
+      els.unitB.textContent = st.mode === "percent" ? "%" : unitLbl;
+
+      if (st.mode === "percent") {
+        if (opts.skipInput !== "a") els.valA.value = _fmtSplitNum(st.pct1);
+        if (opts.skipInput !== "b") els.valB.value = _fmtSplitNum(st.pct2);
+      } else {
+        if (opts.skipInput !== "a") els.valA.value = st.amt1;
+        if (opts.skipInput !== "b") els.valB.value = st.amt2;
+      }
+
+      // Compute display percentages & amounts for bar, mirrors, status
+      let dispPct1 = st.pct1;
+      let dispPct2 = st.pct2;
+      let dispAmt1 = tot !== null ? _round2((tot * st.pct1) / 100) : null;
+      let dispAmt2 = tot !== null ? _round2(tot - (dispAmt1 ?? 0)) : null;
+
+      if (st.mode === "amount") {
+        const a1 = _parsePlNum(st.amt1);
+        const a2 = _parsePlNum(st.amt2);
+        dispAmt1 = a1;
+        dispAmt2 = a2;
+        const sumA = _round2((a1 ?? 0) + (a2 ?? 0));
+        if (sumA > 0) {
+          dispPct1 = _round2(((a1 ?? 0) / sumA) * 100);
+          dispPct2 = _round2(100 - dispPct1);
+        }
+      }
+
+      const nameA = payerLbl(st.p1);
+      const nameB = payerLbl(st.p2);
+      els.barA.style.width = `${Math.max(0, Math.min(100, dispPct1))}%`;
+      els.barB.style.width = `${Math.max(0, Math.min(100, dispPct2))}%`;
+      els.barA.textContent = dispPct1 >= 18 ? `${nameA} ${_fmtPctShort(dispPct1)}` : (dispPct1 >= 9 ? _fmtPctShort(dispPct1) : "");
+      els.barB.textContent = dispPct2 >= 18 ? `${nameB} ${_fmtPctShort(dispPct2)}` : (dispPct2 >= 9 ? _fmtPctShort(dispPct2) : "");
+      els.slider.value = String(Math.round(Math.max(0, Math.min(100, dispPct1))));
+
+      els.presetBtns.forEach((btn) => {
+        const pv = Number(btn.getAttribute("data-ps-preset") || 0);
+        btn.classList.toggle("active", Math.abs(dispPct1 - pv) < 0.25);
+      });
+
+      if (st.mode === "percent") {
+        if (varMode) {
+          els.mirrorA.innerHTML = `Wyliczane z faktury przy księgowaniu`;
+          els.mirrorB.innerHTML = `Wyliczane z faktury przy księgowaniu`;
+        } else if (tot !== null) {
+          els.mirrorA.innerHTML = `= <strong>${esc(fmtPln(dispAmt1, cur))}</strong>`;
+          els.mirrorB.innerHTML = `= <strong>${esc(fmtPln(dispAmt2, cur))}</strong>`;
+        } else {
+          els.mirrorA.innerHTML = `Udział: <strong>${esc(_fmtPctShort(dispPct1))}</strong>`;
+          els.mirrorB.innerHTML = `Udział: <strong>${esc(_fmtPctShort(dispPct2))}</strong>`;
+        }
+      } else {
+        els.mirrorA.innerHTML = dispAmt1 !== null ? `= <strong>${esc(_fmtPctShort(dispPct1))}</strong> udziału` : `Podaj kwotę (${esc(unitLbl)})`;
+        els.mirrorB.innerHTML = dispAmt2 !== null ? `= <strong>${esc(_fmtPctShort(dispPct2))}</strong> udziału` : `Podaj kwotę (${esc(unitLbl)})`;
+      }
+
+      // Status strip + 1-click balance helpers
+      if (st.mode === "percent") {
+        const pctSum = _round2(st.pct1 + st.pct2);
+        if (Math.abs(pctSum - 100) > 0.5) {
+          els.status.className = "payer-split-status warn";
+          els.status.innerHTML = `<span>⚠️ Suma udziałów wynosi <strong>${esc(_fmtPctShort(pctSum))}</strong> (wymagane 100%).</span>`;
+        } else if (varMode) {
+          els.status.className = "payer-split-status info";
+          els.status.innerHTML = `<span>💡 Zapisany podział <strong>${esc(nameA)} ${_fmtPctShort(st.pct1)} / ${esc(nameB)} ${_fmtPctShort(st.pct2)}</strong> — przy księgowaniu rachunku kwoty przeliczą się automatycznie.</span>`;
+        } else if (tot !== null) {
+          els.status.className = "payer-split-status ok";
+          els.status.innerHTML = `<span>✅ ${esc(nameA)}: <strong>${esc(fmtPln(dispAmt1, cur))}</strong> (${esc(_fmtPctShort(st.pct1))}) + ${esc(nameB)}: <strong>${esc(fmtPln(dispAmt2, cur))}</strong> (${esc(_fmtPctShort(st.pct2))}) = <strong>${esc(fmtPln(tot, cur))}</strong></span>`;
+        } else {
+          els.status.className = "payer-split-status info";
+          els.status.innerHTML = `<span>ℹ️ Proporcja <strong>${esc(nameA)} ${_fmtPctShort(st.pct1)} / ${esc(nameB)} ${_fmtPctShort(st.pct2)}</strong> — wpisz kwotę powyżej, aby zobaczyć dokładny podział w ${esc(unitLbl)}.</span>`;
+        }
+      } else {
+        const a1 = _parsePlNum(st.amt1) ?? 0;
+        const a2 = _parsePlNum(st.amt2) ?? 0;
+        const sumA = _round2(a1 + a2);
+        if (tot === null) {
+          if (sumA > 0) {
+            els.status.className = "payer-split-status info";
+            els.status.innerHTML = `<span>💡 Suma podziału: <strong>${esc(fmtPln(sumA, cur))}</strong> (${esc(_fmtPctShort(dispPct1))} / ${esc(_fmtPctShort(dispPct2))})</span>
+              <span class="payer-split-status-actions"><button type="button" class="btn btn-primary btn-xs" data-ps-fix="set-total">✨ Ustaw kwotę: ${esc(fmtPln(sumA, cur))}</button></span>`;
+          } else {
+            els.status.className = "payer-split-status info";
+            els.status.innerHTML = `<span>ℹ️ Wpisz kwoty dla ${esc(nameA)} i ${esc(nameB)} albo podaj łączną kwotę wydatku powyżej.</span>`;
+          }
+        } else {
+          const diff = _round2(tot - sumA);
+          if (Math.abs(diff) <= 0.02) {
+            els.status.className = "payer-split-status ok";
+            els.status.innerHTML = `<span>✅ Suma zgodna: <strong>${esc(fmtPln(sumA, cur))}</strong> (${esc(nameA)} ${esc(_fmtPctShort(dispPct1))} · ${esc(nameB)} ${esc(_fmtPctShort(dispPct2))})</span>`;
+          } else {
+            const diffLbl = diff > 0 ? `brakuje ${fmtPln(diff, cur)}` : `nadwyżka ${fmtPln(Math.abs(diff), cur)}`;
+            els.status.className = "payer-split-status warn";
+            els.status.innerHTML = `<span>⚠️ Suma: <strong>${esc(fmtPln(sumA, cur))}</strong> ≠ ${esc(fmtPln(tot, cur))} (${esc(diffLbl)})</span>
+              <span class="payer-split-status-actions">
+                <button type="button" class="btn btn-secondary btn-xs" data-ps-fix="scale">⚖️ Przelicz (${esc(_fmtPctShort(st.pct1))}/${esc(_fmtPctShort(st.pct2))})</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-ps-fix="bal-b">✨ Wyrównaj ${esc(nameB)}</button>
+                ${sumA > 0 ? `<button type="button" class="btn btn-ghost btn-xs" data-ps-fix="set-total">Ustaw sumę ${esc(fmtPln(sumA, cur))}</button>` : ""}
+              </span>`;
+          }
+        }
+      }
+
+      updateToggleButton();
+    }
+
+    function setEnabled(next) {
+      const want = Boolean(next);
+      if (want && !st.enabled) {
+        const selVal = String(getSel()?.value || "").toLowerCase();
+        const adults = _getHouseholdAdults();
+        if (selVal && adults.some((a) => a.id === selVal)) {
+          st.p1 = selVal;
+          const other = adults.find((a) => a.id !== selVal);
+          if (other) st.p2 = other.id;
+        }
+        ensureMounted();
+        populateResidentSelects();
+        if (st.mode === "amount") {
+          const tot = getTotalAmount();
+          if (tot !== null && !st.amt1 && !st.amt2) {
+            const a1 = _round2((tot * st.pct1) / 100);
+            st.amt1 = _fmtSplitNum(a1, true);
+            st.amt2 = _fmtSplitNum(_round2(tot - a1), true);
+          }
+        }
+      }
+      st.enabled = want;
+      refreshView();
+    }
+
+    function reset(defaultPayer = null) {
+      const adults = _getHouseholdAdults();
+      st.enabled = false;
+      st.mode = "percent";
+      st.p1 = defaultPayer && adults.some((a) => a.id === defaultPayer) ? defaultPayer : (adults[0]?.id || "przemek");
+      st.p2 = (adults.find((a) => a.id !== st.p1) || adults[1] || { id: "marta" }).id;
+      st.pct1 = 50;
+      st.pct2 = 50;
+      st.amt1 = "";
+      st.amt2 = "";
+      st.currencyOverride = null;
+      if (els) populateResidentSelects();
+      refreshView();
+    }
+
+    function loadFromItem(item) {
+      st.currencyOverride = item?.currency || null;
+      const splits = Array.isArray(item?.payer_splits) ? item.payer_splits : [];
+      if (splits.length >= 2) {
+        const s0 = splits[0];
+        const s1 = splits[1];
+        st.p1 = String(s0.payer || "przemek").toLowerCase();
+        st.p2 = String(s1.payer || "marta").toLowerCase();
+        const savedMode = String(s0.mode || "percent").toLowerCase();
+        st.mode = savedMode === "amount" && !isVariable() ? "amount" : "percent";
+        st.pct1 = s0.pct != null ? _round2(Number(s0.pct)) : 50;
+        st.pct2 = _round2(100 - st.pct1);
+        const tot = getTotalAmount();
+        if (s0.amount != null && s1.amount != null) {
+          st.amt1 = _fmtSplitNum(Number(s0.amount), true);
+          st.amt2 = _fmtSplitNum(Number(s1.amount), true);
+        } else if (tot !== null) {
+          const a1 = _round2((tot * st.pct1) / 100);
+          st.amt1 = _fmtSplitNum(a1, true);
+          st.amt2 = _fmtSplitNum(_round2(tot - a1), true);
+        } else {
+          st.amt1 = "";
+          st.amt2 = "";
+        }
+        st.enabled = true;
+        ensureMounted();
+        populateResidentSelects();
+        refreshView();
+      } else {
+        reset(item?.paid_by || null);
+      }
+    }
+
+    function getPayload() {
+      const selVal = getSel()?.value || _getHouseholdAdults()[0]?.id || "przemek";
+      if (!st.enabled) {
+        return { ok: true, paid_by: selVal, payer_splits: [] };
+      }
+      if (st.mode === "percent") {
+        const p1 = _round2(st.pct1);
+        const p2 = _round2(st.pct2);
+        if (Math.abs(p1 + p2 - 100) > 0.5) {
+          return { ok: false, error: `Suma udziałów procentowych musi wynosić 100% (aktualnie ${_fmtPctShort(p1 + p2)}).` };
+        }
+        if (p1 <= 0 && p2 > 0) return { ok: true, paid_by: st.p2, payer_splits: [] };
+        if (p2 <= 0 && p1 > 0) return { ok: true, paid_by: st.p1, payer_splits: [] };
+        const lead = p1 >= p2 ? st.p1 : st.p2;
+        return {
+          ok: true,
+          paid_by: lead,
+          payer_splits: [
+            { payer: st.p1, mode: "percent", pct: p1 },
+            { payer: st.p2, mode: "percent", pct: p2 },
+          ],
+        };
+      }
+      // Amount mode
+      const a1 = _parsePlNum(st.amt1);
+      const a2 = _parsePlNum(st.amt2);
+      if (a1 === null || a2 === null) {
+        return { ok: false, error: "Podaj obie kwoty w podziale płatników (albo przełącz na %)." };
+      }
+      const sumA = _round2(a1 + a2);
+      let tot = getTotalAmount();
+      if (tot === null && sumA > 0) {
+        const amtEl = getAmtEl();
+        if (amtEl) amtEl.value = _fmtSplitNum(sumA, true);
+        tot = sumA;
+      }
+      if (tot === null || sumA <= 0) {
+        return { ok: false, error: "Kwota podziału musi być większa od 0." };
+      }
+      if (Math.abs(tot - sumA) > 0.02) {
+        return {
+          ok: false,
+          error: `Suma kwot podziału (${fmtPln(sumA, getCurrency())}) nie zgadza się z kwotą wydatku (${fmtPln(tot, getCurrency())}). Kliknij „Przelicz” lub „Wyrównaj”.`,
+        };
+      }
+      if (a1 <= 0 && a2 > 0) return { ok: true, paid_by: st.p2, payer_splits: [] };
+      if (a2 <= 0 && a1 > 0) return { ok: true, paid_by: st.p1, payer_splits: [] };
+      const lead = a1 >= a2 ? st.p1 : st.p2;
+      return {
+        ok: true,
+        paid_by: lead,
+        payer_splits: [
+          { payer: st.p1, mode: "amount", amount: _round2(a1) },
+          { payer: st.p2, mode: "amount", amount: _round2(a2) },
+        ],
+      };
+    }
+
+    function bindExternalListeners() {
+      const btn = getBtn();
+      if (btn && !btn.dataset.psBound) {
+        btn.dataset.psBound = "1";
+        btn.addEventListener("click", () => setEnabled(!st.enabled));
+      }
+      const amtEl = getAmtEl();
+      if (amtEl && !amtEl.dataset[`psBound_${cfg.idPrefix}`]) {
+        amtEl.dataset[`psBound_${cfg.idPrefix}`] = "1";
+        amtEl.addEventListener("input", () => { if (st.enabled) refreshView(); });
+        amtEl.addEventListener("change", () => { if (st.enabled) refreshView(); });
+      }
+      const curEl = getCurEl();
+      if (curEl && !curEl.dataset[`psBound_${cfg.idPrefix}`]) {
+        curEl.dataset[`psBound_${cfg.idPrefix}`] = "1";
+        curEl.addEventListener("change", () => { if (st.enabled) refreshView(); });
+      }
+      const varEl = getVarEl();
+      if (varEl && !varEl.dataset[`psBound_${cfg.idPrefix}`]) {
+        varEl.dataset[`psBound_${cfg.idPrefix}`] = "1";
+        varEl.addEventListener("change", () => { if (st.enabled) refreshView(); });
+      }
+    }
+
+    function refreshAdults() {
+      if (els) {
+        populateResidentSelects();
+        if (st.enabled) refreshView();
+      }
+    }
+
+    bindExternalListeners();
+    return {
+      setEnabled,
+      reset,
+      loadFromItem,
+      getPayload,
+      refreshAdults,
+      syncExternal: () => { if (st.enabled) refreshView(); },
+      isEnabled: () => st.enabled,
+    };
+  }
+
+  function initAllPayerSplitControllers() {
+    if (!payerSplitControllers.expAdd && $("#exp-add-split-btn")) {
+      payerSplitControllers.expAdd = createPayerSplitController({
+        idPrefix: "exp-add",
+        payerSelectSel: "#exp-add-payer",
+        toggleBtnSel: "#exp-add-split-btn",
+        panelSel: "#exp-add-payer-split-panel",
+        amountInputSel: "#exp-add-amount",
+        currencySelectSel: "#exp-add-currency",
+      });
+    }
+    if (!payerSplitControllers.recAdd && $("#rec-add-split-btn")) {
+      payerSplitControllers.recAdd = createPayerSplitController({
+        idPrefix: "rec-add",
+        payerSelectSel: "#rec-add-payer",
+        toggleBtnSel: "#rec-add-split-btn",
+        panelSel: "#rec-add-payer-split-panel",
+        amountInputSel: "#rec-add-amount",
+        currencySelectSel: "#rec-add-currency",
+        variableCheckboxSel: "#rec-add-variable",
+      });
+    }
+    if (!payerSplitControllers.expEdit && $("#exp-edit-split-btn")) {
+      payerSplitControllers.expEdit = createPayerSplitController({
+        idPrefix: "exp-edit",
+        payerSelectSel: "#exp-edit-payer",
+        toggleBtnSel: "#exp-edit-split-btn",
+        panelSel: "#exp-edit-payer-split-panel",
+        amountInputSel: "#exp-edit-amount",
+        currencySelectSel: "#exp-edit-currency",
+      });
+    }
+    if (!payerSplitControllers.recEdit && $("#rec-edit-split-btn")) {
+      payerSplitControllers.recEdit = createPayerSplitController({
+        idPrefix: "rec-edit",
+        payerSelectSel: "#rec-edit-payer",
+        toggleBtnSel: "#rec-edit-split-btn",
+        panelSel: "#rec-edit-payer-split-panel",
+        amountInputSel: "#rec-edit-amount",
+        currencySelectSel: "#rec-edit-currency",
+        variableCheckboxSel: "#rec-edit-variable",
+      });
+    }
+    if (!payerSplitControllers.recLog && $("#rec-log-split-btn")) {
+      payerSplitControllers.recLog = createPayerSplitController({
+        idPrefix: "rec-log",
+        payerSelectSel: "#rec-log-payer",
+        toggleBtnSel: "#rec-log-split-btn",
+        panelSel: "#rec-log-payer-split-panel",
+        amountInputSel: "#rec-log-amount",
+      });
+    }
+  }
+
+  function refreshHouseholdPayers() {
+    Object.values(payerSplitControllers).forEach((ctrl) => {
+      try { ctrl?.refreshAdults?.(); } catch (_e) {}
+    });
   }
 
   function benLbl(b, fallbackLabel) {
@@ -766,7 +1599,7 @@
         settleBox.innerHTML = `<div class="muted-note" style="font-size:12px">Brak wspólnych wydatków (${esc(sharedLabel)}) do rozliczenia w wybranym okresie.</div>`;
       } else {
         const breakdown = Array.isArray(st.payers_breakdown) && st.payers_breakdown.length
-          ? st.payers_breakdown.map((pb) => `${esc(pb.label || payerLbl(pb.payer_id))}: ${fmtPln(pb.paid_pln || 0)}`).join(", ")
+          ? st.payers_breakdown.map((pb) => `${esc(pb.label || payerLbl(pb.id || pb.payer_id))}: ${fmtPln(pb.amount_pln ?? pb.paid_pln ?? 0)}`).join(", ")
           : (hh?.adults?.() || []).map((m) => `${esc(m.display_name)}: ${fmtPln((st.shared_paid_by_payer || {})[m.id] ?? st[`shared_paid_${m.id}_pln`] ?? 0)}`).join(", ");
         const transfers = Array.isArray(st.transfers) && st.transfers.length
           ? st.transfers
@@ -1725,7 +2558,7 @@
       <td style="white-space:nowrap"><strong>${fmtPln(ex.amount, ex.currency)}</strong></td>
       <td><span class="pill pill-muted">${esc(ex.category)}</span></td>
       <td style="white-space:nowrap">
-        <span class="pill pill-blue" title="Płatnik (kto zapłacił)">👤 ${esc(payerLbl(ex.paid_by))}</span>
+        ${payerBadgeHtml(ex)}
         <span class="muted-note" style="margin:0 2px">→</span>
         <span class="pill pill-purple" title="Kogo / czego dotyczy wydatek">${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</span>
       </td>
@@ -1780,11 +2613,13 @@
       if (isReceipt) receiptsCnt += 1;
       totalLineItems += itemsLen;
 
-      const pb = String(ex.paid_by || "").toLowerCase() || "inne";
-      const pe = byPayer.get(pb) || { sum: 0, cnt: 0 };
-      pe.sum += amt;
-      pe.cnt += 1;
-      byPayer.set(pb, pe);
+      for (const sh of _expensePayerShares(ex)) {
+        const pb = sh.payer || "inne";
+        const pe = byPayer.get(pb) || { sum: 0, cnt: 0 };
+        pe.sum += sh.amount;
+        pe.cnt += 1;
+        byPayer.set(pb, pe);
+      }
 
       const d = String(ex.expense_date || "").slice(0, 10);
       if (/^\d{4}-\d{2}-\d{2}$/.test(d)) {
@@ -1837,7 +2672,7 @@
     const allRows = expensesSingleRowsCache || [];
     const matched = allRows.filter((ex) => {
       if (q) {
-        const hay = `${ex.title || ""} ${ex.merchant || ""} ${ex.notes || ""} ${ex.category || ""} ${payerLbl(ex.paid_by)} ${benLbl(ex.beneficiary, ex.beneficiary_label)} ${ex.expense_date || ""} ${ex.expense_date ? fmtDateOnly(ex.expense_date) : ""} ${ex.amount || ""}`.toLowerCase();
+        const hay = `${ex.title || ""} ${ex.merchant || ""} ${ex.notes || ""} ${ex.category || ""} ${_payerSearchTokens(ex)} ${benLbl(ex.beneficiary, ex.beneficiary_label)} ${ex.expense_date || ""} ${ex.expense_date ? fmtDateOnly(ex.expense_date) : ""} ${ex.amount || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (f.dateFrom || f.dateTo) {
@@ -1941,7 +2776,17 @@
     const fPayer = $("#rec-filter-payer")?.value || "all";
     const fBen = $("#rec-filter-ben")?.value || "all";
     const fType = $("#rec-filter-type")?.value || "all";
-    if (fPayer !== "all") rows = rows.filter((r) => _mfMatch(r.paid_by || "", fPayer));
+    if (fPayer !== "all") {
+      rows = rows.filter((r) =>
+        _mfMatch(r, fPayer, {
+          test: (row, tok) => {
+            if (tok === "split") return Boolean(row.is_split_payer || (Array.isArray(row.payer_splits) && row.payer_splits.length >= 2));
+            if (String(row.paid_by || "").toLowerCase() === tok) return true;
+            return Array.isArray(row.payer_splits) && row.payer_splits.some((s) => String(s?.payer || "").toLowerCase() === tok);
+          },
+        })
+      );
+    }
     if (fBen !== "all") rows = rows.filter((r) => _mfMatch(r.beneficiary || "", fBen));
     if (fType !== "all") {
       rows = rows.filter((r) =>
@@ -2011,7 +2856,7 @@
           <td>
             <div><span class="pill pill-muted">${esc(r.category)}</span></div>
             <div class="mt-4" style="white-space:nowrap">
-              <span class="pill pill-blue" title="Płatnik">👤 ${esc(payerLbl(r.paid_by))}</span>
+              ${payerBadgeHtml(r)}
               <span class="muted-note">→</span>
               <span class="pill pill-purple" title="Dotyczy">${esc(benLbl(r.beneficiary, r.beneficiary_label))}</span>
             </div>
@@ -2178,6 +3023,7 @@
     let fuelPln = 0;
     let fuelLiters = 0;
     const byType = new Map();
+    const byPayer = new Map();
     for (const ex of rows) {
       const amt = Number(ex.amount || 0);
       sumPln += amt;
@@ -2185,19 +3031,27 @@
       byType.set(vt, (byType.get(vt) || 0) + amt);
       if (vt === "fuel") fuelPln += amt;
       if (ex.fuel_liters != null && Number(ex.fuel_liters) > 0) fuelLiters += Number(ex.fuel_liters);
+      for (const sh of _expensePayerShares(ex)) {
+        const pb = sh.payer || "inne";
+        byPayer.set(pb, (byPayer.get(pb) || 0) + sh.amount);
+      }
     }
     const avgL = fuelLiters > 0 && fuelPln > 0 ? ` (śr. ${(fuelPln / fuelLiters).toFixed(2)} zł/L)` : "";
     const typePills = Array.from(byType.entries())
       .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
+      .slice(0, 4)
       .map(([k, v]) => `<span class="pill pill-muted" style="font-size:11.5px">${esc(VEH_EXP_LABELS[k] || k)}: <strong>${fmtPln(v)}</strong></span>`)
+      .join("");
+    const payerPills = Array.from(byPayer.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([pb, v]) => `<span class="pill pill-blue" style="font-size:11.5px">👤 ${esc(payerLbl(pb))}: <strong>${fmtPln(v)}</strong></span>`)
       .join("");
     const countNote = totalLoaded > rows.length ? ` <span class="exp-single-stat-lbl">/ ${totalLoaded}</span>` : "";
     box.innerHTML = `
       <span class="exp-single-stat exp-single-stat-primary"><span class="exp-single-stat-lbl">💰 Łącznie:</span><strong>${fmtPln(sumPln)}</strong></span>
       <span class="exp-single-stat"><span class="exp-single-stat-lbl">🚗 Wpisów:</span><strong>${rows.length}</strong>${countNote}</span>
       ${fuelLiters > 0 ? `<span class="exp-single-stat"><span class="exp-single-stat-lbl">⛽ Paliwo:</span><strong>${fuelLiters.toFixed(1)} L</strong><span class="exp-single-stat-lbl">${esc(avgL)}</span></span>` : ""}
-      <span class="exp-single-stats-payers">${typePills}</span>
+      <span class="exp-single-stats-payers">${payerPills}${typePills}</span>
     `;
   }
 
@@ -2231,7 +3085,7 @@
         ${metaBits.length ? `<div class="muted-note" style="font-size:11px;margin-top:2px">${esc(metaBits.join(" • "))}</div>` : ""}
       </td>
       <td style="white-space:nowrap">
-        <span class="pill pill-blue">👤 ${esc(payerLbl(ex.paid_by))}</span>
+        ${payerBadgeHtml(ex)}
         <span class="muted-note" style="margin:0 2px">→</span>
         <span class="pill pill-purple">${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</span>
       </td>
@@ -2256,7 +3110,7 @@
     const allRows = vehicleExpensesRowsCache || [];
     const matched = allRows.filter((ex) => {
       if (q) {
-        const hay = `${ex.title || ""} ${ex.merchant || ""} ${ex.vehicle_name || ""} ${ex.vehicle_expense_type || ""} ${VEH_EXP_LABELS[ex.vehicle_expense_type] || ""} ${ex.document_number || ""} ${ex.notes || ""} ${payerLbl(ex.paid_by)} ${ex.expense_date || ""} ${ex.expense_date ? fmtDateOnly(ex.expense_date) : ""}`.toLowerCase();
+        const hay = `${ex.title || ""} ${ex.merchant || ""} ${ex.vehicle_name || ""} ${ex.vehicle_expense_type || ""} ${VEH_EXP_LABELS[ex.vehicle_expense_type] || ""} ${ex.document_number || ""} ${ex.notes || ""} ${_payerSearchTokens(ex)} ${ex.expense_date || ""} ${ex.expense_date ? fmtDateOnly(ex.expense_date) : ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (f.dateFrom || f.dateTo) {
@@ -2322,7 +3176,7 @@
     card.classList.remove("hidden");
     list.innerHTML = recurring
       .map((r) => `<div class="kv-row">
-        <span><strong>${esc(r.title)}</strong>${r.vehicle_name ? ` <span class="pill pill-warn" style="font-size:10.5px">🚗 ${esc(r.vehicle_name)}</span>` : ""} <span class="pill pill-muted">${esc(CADENCE_LABELS[r.cadence] || r.cadence)} • termin ${esc(fmtDateOnly(r.next_due_date))}</span></span>
+        <span><strong>${esc(r.title)}</strong>${r.vehicle_name ? ` <span class="pill pill-warn" style="font-size:10.5px">🚗 ${esc(r.vehicle_name)}</span>` : ""} ${payerBadgeHtml(r)} <span class="pill pill-muted">${esc(CADENCE_LABELS[r.cadence] || r.cadence)} • termin ${esc(fmtDateOnly(r.next_due_date))}</span></span>
         <span><strong>${fmtPln(r.amount, r.currency)}</strong> <button type="button" class="btn btn-secondary btn-xs" data-rec-log-now="${r.recurring_id}" style="margin-left:6px">💸 Zaksięguj</button></span>
       </div>`)
       .join("");
@@ -2369,6 +3223,7 @@
       if ($("#rec-add-scope") && sug.scope) $("#rec-add-scope").value = sug.scope;
       if ($("#rec-add-vehicle-id") && sug.vehicle_id) $("#rec-add-vehicle-id").value = String(sug.vehicle_id);
       if ($("#rec-add-notes")) $("#rec-add-notes").value = sug.notes || "";
+      payerSplitControllers.recAdd?.syncExternal?.();
       return;
     }
 
@@ -2392,6 +3247,7 @@
     if ($("#exp-add-valid-until")) $("#exp-add-valid-until").value = sug.valid_until || "";
     pendingReceiptItems = Array.isArray(sug.items) ? sug.items : [];
     if (sug.receipt_asset_uri) $("#exp-add-receipt-badge")?.classList.remove("hidden");
+    payerSplitControllers.expAdd?.syncExternal?.();
   }
 
   function clearPendingReceiptAttachment() {
@@ -2697,6 +3553,8 @@
     syncEditExpenseVehicleFieldsVisibility();
     updateEditReceiptInfo(ex.receipt_asset_uri || "");
     renderEditExpenseItemsRows(ex.items || []);
+    initAllPayerSplitControllers();
+    payerSplitControllers.expEdit?.loadFromItem(ex);
     $("#exp-edit-modal-title").textContent = `✏️ Edycja wydatku #${ex.expense_id}`;
     $("#expense-edit-modal")?.classList.remove("hidden");
   }
@@ -2735,6 +3593,8 @@
     }
     if (intEl) intEl.disabled = isOnce;
     if (domEl) domEl.disabled = isOnce;
+    if (prefix === "rec-add") payerSplitControllers.recAdd?.syncExternal?.();
+    if (prefix === "rec-edit") payerSplitControllers.recEdit?.syncExternal?.();
   }
 
   function openRecurringEditModal(recurringId) {
@@ -2764,6 +3624,8 @@
     $("#rec-edit-active").checked = !!r.active;
     $("#rec-edit-notes").value = r.notes || "";
     syncRecVariableInputs("rec-edit");
+    initAllPayerSplitControllers();
+    payerSplitControllers.recEdit?.loadFromItem(r);
     $("#rec-edit-modal-title").textContent = `✏️ Edycja opłaty #${r.recurring_id}`;
     $("#recurring-edit-modal")?.classList.remove("hidden");
   }
@@ -2793,6 +3655,8 @@
         hint.innerHTML = `Stała kwota reguły: <strong>${fmtPln(r.amount, r.currency)}</strong> (możesz ją skorygować dla tej jednej płatności).`;
       }
     }
+    initAllPayerSplitControllers();
+    payerSplitControllers.recLog?.loadFromItem(r);
     $("#recurring-log-modal")?.classList.remove("hidden");
     setTimeout(() => $("#rec-log-amount")?.focus(), 40);
   }
@@ -2881,7 +3745,7 @@
             <button type="button" class="btn btn-secondary btn-sm" data-close-preview-box="${esc(boxSelector)}">✕ Zamknij</button>
           </div>
         </div>
-        <div class="muted-note mt-4">Płatnik: <strong>${esc(payerLbl(ex.paid_by))}</strong> • Dotyczy: <strong>${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</strong>${metaExtra.length ? ` • ${esc(metaExtra.join(" • "))}` : ""}${hasAsset ? ` • Plik: <code>${esc(ex.receipt_asset_uri)}</code>` : ""}</div>
+        <div class="muted-note mt-4">Płatnik: <strong>${esc(payerDetailText(ex))}</strong> • Dotyczy: <strong>${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</strong>${metaExtra.length ? ` • ${esc(metaExtra.join(" • "))}` : ""}${hasAsset ? ` • Plik: <code>${esc(ex.receipt_asset_uri)}</code>` : ""}</div>
         ${catChipsHtml}
         ${itemsHtml || '<div class="muted-note mt-4">Brak rozpisanych pozycji towarowych na dokumencie.</div>'}
       </div>
@@ -2894,6 +3758,7 @@
   // =========================================================================
 
   document.addEventListener("DOMContentLoaded", () => {
+    initAllPayerSplitControllers();
     // Shopping form submit
     $("#shop-add-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -3157,6 +4022,14 @@
         const docNum = ($("#exp-add-doc-number")?.value || "").trim();
         const isScheduledOnceBill = activeAddMode === "bill_onetime" && !!$("#exp-add-bill-schedule")?.checked;
 
+        const splitRes = payerSplitControllers.expAdd
+          ? payerSplitControllers.expAdd.getPayload()
+          : { ok: true, paid_by: $("#exp-add-payer")?.value || "przemek", payer_splits: [] };
+        if (!splitRes.ok) {
+          showToast(splitRes.error || "Sprawdź podział płatników", true);
+          return;
+        }
+
         if (isScheduledOnceBill) {
           const res = await apiJson("/api/expenses/recurring/add", {
             method: "POST",
@@ -3169,7 +4042,8 @@
               merchant: ($("#exp-add-merchant")?.value || "").trim(),
               cadence: "once",
               next_due_date: $("#exp-add-date")?.value || todayIso(),
-              paid_by: $("#exp-add-payer")?.value || "przemek",
+              paid_by: splitRes.paid_by,
+              payer_splits: splitRes.payer_splits,
               beneficiary: $("#exp-add-ben")?.value || "dom",
               scope: $("#exp-add-scope")?.value || "HOUSEHOLD",
               auto_log: false,
@@ -3197,7 +4071,8 @@
             currency: $("#exp-add-currency")?.value || "PLN",
             category: $("#exp-add-cat")?.value || "",
             merchant: ($("#exp-add-merchant")?.value || "").trim(),
-            paid_by: $("#exp-add-payer")?.value || "przemek",
+            paid_by: splitRes.paid_by,
+            payer_splits: splitRes.payer_splits,
             beneficiary: $("#exp-add-ben")?.value || "wspolne",
             expense_date: $("#exp-add-date")?.value || todayIso(),
             scope: $("#exp-add-scope")?.value || "HOUSEHOLD",
@@ -3237,6 +4112,7 @@
         if ($("#exp-add-fuel-liters")) $("#exp-add-fuel-liters").value = "";
         if ($("#exp-add-valid-until")) $("#exp-add-valid-until").value = "";
         clearPendingReceiptAttachment();
+        payerSplitControllers.expAdd?.reset($("#exp-add-payer")?.value || null);
         await loadExpensesTab();
       } catch (err) {
         showToast(err.message, true);
@@ -3251,8 +4127,15 @@
     $("#rec-add-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
-        const isVar = !!$("#rec-add-variable")?.checked || !($("#rec-add-amount")?.value || "").trim();
         const cad = $("#rec-add-cadence")?.value || "monthly";
+        const splitRes = payerSplitControllers.recAdd
+          ? payerSplitControllers.recAdd.getPayload()
+          : { ok: true, paid_by: $("#rec-add-payer")?.value || "przemek", payer_splits: [] };
+        if (!splitRes.ok) {
+          showToast(splitRes.error || "Sprawdź podział płatników", true);
+          return;
+        }
+        const isVar = !!$("#rec-add-variable")?.checked || !($("#rec-add-amount")?.value || "").trim();
         const res = await apiJson("/api/expenses/recurring/add", {
           method: "POST",
           body: JSON.stringify({
@@ -3267,7 +4150,8 @@
             day_of_month: ($("#rec-add-dom")?.value || "").trim() || null,
             next_due_date: ($("#rec-add-due-date")?.value || "").trim() || null,
             vehicle_id: ($("#rec-add-vehicle-id")?.value || "").trim() || null,
-            paid_by: $("#rec-add-payer")?.value || "przemek",
+            paid_by: splitRes.paid_by,
+            payer_splits: splitRes.payer_splits,
             beneficiary: $("#rec-add-ben")?.value || "dom",
             scope: $("#rec-add-scope")?.value || "HOUSEHOLD",
             auto_log: (isVar || cad === "once") ? false : !!$("#rec-add-autolog")?.checked,
@@ -3281,6 +4165,7 @@
         syncRecVariableInputs("rec-add");
         if ($("#rec-add-merchant")) $("#rec-add-merchant").value = "";
         if ($("#rec-add-notes")) $("#rec-add-notes").value = "";
+        payerSplitControllers.recAdd?.reset($("#rec-add-payer")?.value || null);
         showToast(cad === "once" ? "1️⃣ Dodano jednorazową opłatę do harmonogramu" : "🔁 Dodano opłatę cykliczną");
         const ls = $("#exp-add-last-saved");
         if (ls && res.recurring) {
@@ -3351,6 +4236,13 @@
     $("#expense-edit-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
+        const splitRes = payerSplitControllers.expEdit
+          ? payerSplitControllers.expEdit.getPayload()
+          : { ok: true, paid_by: $("#exp-edit-payer").value || "przemek", payer_splits: [] };
+        if (!splitRes.ok) {
+          showToast(splitRes.error || "Sprawdź podział płatników", true);
+          return;
+        }
         await apiJson("/api/expenses/update", {
           method: "POST",
           body: JSON.stringify({
@@ -3363,7 +4255,8 @@
             currency: $("#exp-edit-currency").value || "PLN",
             category: $("#exp-edit-cat").value || "inne",
             merchant: ($("#exp-edit-merchant").value || "").trim(),
-            paid_by: $("#exp-edit-payer").value || "przemek",
+            paid_by: splitRes.paid_by,
+            payer_splits: splitRes.payer_splits,
             beneficiary: $("#exp-edit-ben").value || "wspolne",
             expense_date: $("#exp-edit-date").value || todayIso(),
             scope: $("#exp-edit-scope").value || "HOUSEHOLD",
@@ -3395,8 +4288,15 @@
     $("#recurring-edit-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
-        const isVar = !!$("#rec-edit-variable").checked || !($("#rec-edit-amount").value || "").trim();
         const cad = $("#rec-edit-cadence").value || "monthly";
+        const splitRes = payerSplitControllers.recEdit
+          ? payerSplitControllers.recEdit.getPayload()
+          : { ok: true, paid_by: $("#rec-edit-payer").value || "przemek", payer_splits: [] };
+        if (!splitRes.ok) {
+          showToast(splitRes.error || "Sprawdź podział płatników", true);
+          return;
+        }
+        const isVar = !!$("#rec-edit-variable").checked || !($("#rec-edit-amount").value || "").trim();
         await apiJson("/api/expenses/recurring/update", {
           method: "POST",
           body: JSON.stringify({
@@ -3407,7 +4307,8 @@
             currency: $("#rec-edit-currency").value || "PLN",
             category: $("#rec-edit-cat").value || "dom i rachunki",
             merchant: ($("#rec-edit-merchant").value || "").trim(),
-            paid_by: $("#rec-edit-payer").value || "przemek",
+            paid_by: splitRes.paid_by,
+            payer_splits: splitRes.payer_splits,
             beneficiary: $("#rec-edit-ben").value || "dom",
             cadence: cad,
             interval_count: Number($("#rec-edit-interval").value || 1),
@@ -3483,13 +4384,21 @@
     $("#recurring-log-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
+        const splitRes = payerSplitControllers.recLog
+          ? payerSplitControllers.recLog.getPayload()
+          : { ok: true, paid_by: $("#rec-log-payer").value || "przemek", payer_splits: [] };
+        if (!splitRes.ok) {
+          showToast(splitRes.error || "Sprawdź podział płatników", true);
+          return;
+        }
         const res = await apiJson("/api/expenses/recurring/log-now", {
           method: "POST",
           body: JSON.stringify({
             recurring_id: Number($("#rec-log-id").value),
             amount: ($("#rec-log-amount").value || "").trim(),
             expense_date: $("#rec-log-date").value || todayIso(),
-            paid_by: $("#rec-log-payer").value || "przemek",
+            paid_by: splitRes.paid_by,
+            payer_splits: splitRes.payer_splits,
             beneficiary: $("#rec-log-ben").value || "dom",
             notes: ($("#rec-log-notes").value || "").trim(),
           }),
@@ -3720,6 +4629,7 @@
               category: cur.category,
               merchant: cur.merchant,
               paid_by: cur.paid_by,
+              payer_splits: Array.isArray(cur.payer_splits) && cur.payer_splits.length >= 2 ? cur.payer_splits : [],
               beneficiary: cur.beneficiary,
               expense_date: todayIso(),
               scope: cur.scope,
@@ -5267,5 +6177,6 @@
     loadVehiclesPanel,
     setAddExpenseMode,
     loadEReceiptsPanel,
+    refreshHouseholdPayers,
   };
 })();

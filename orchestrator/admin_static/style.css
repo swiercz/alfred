@@ -4439,6 +4439,356 @@ tr.uni-sort-group-hidden {
   background: rgba(15, 23, 42, 0.55);
   border: 1px solid rgba(56, 189, 248, 0.25);
 }
+
+/* =========================================================================
+   Split Payer Widget (2 Payers — % or Fixed Amount)
+   ========================================================================= */
+.payer-field-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+}
+.payer-field-inline select.is-split-dimmed {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.payer-split-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(30, 41, 59, 0.72);
+  color: var(--text-muted);
+  font-size: 11.8px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.payer-split-toggle-btn:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #e2e8f0;
+  background: rgba(30, 41, 59, 0.96);
+}
+.payer-split-toggle-btn.active {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(167, 139, 250, 0.22));
+  border-color: rgba(96, 165, 250, 0.65);
+  color: #e0f2fe;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.18);
+}
+
+.payer-split-panel {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.86), rgba(15, 23, 42, 0.72));
+  border: 1px solid rgba(96, 165, 250, 0.36);
+  box-shadow: inset 0 1px 0 rgba(148, 163, 184, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.payer-split-panel.hidden {
+  display: none;
+}
+
+.payer-split-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+}
+.payer-split-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.payer-split-title {
+  font-size: 12.8px;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+.payer-split-total-pill {
+  font-size: 11.4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #bae6fd;
+  font-variant-numeric: tabular-nums;
+}
+.payer-split-head-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.payer-split-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid var(--border);
+}
+.payer-split-seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.payer-split-seg-btn.active {
+  background: rgba(56, 189, 248, 0.22);
+  color: #f0f9ff;
+}
+.payer-split-seg-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.payer-split-close-btn {
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(30, 41, 59, 0.65);
+  color: var(--text-muted);
+  font-size: 11.3px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.payer-split-close-btn:hover {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+.payer-split-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.payer-split-preset-lbl {
+  font-size: 11.2px;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+.payer-split-preset-btn {
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(30, 41, 59, 0.62);
+  color: #cbd5e1;
+  font-size: 11.3px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.payer-split-preset-btn:hover {
+  border-color: rgba(96, 165, 250, 0.6);
+  color: #f8fafc;
+}
+.payer-split-preset-btn.active {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #e0f2fe;
+}
+.payer-split-swap-btn {
+  margin-left: auto;
+  border: 1px solid rgba(167, 139, 250, 0.35);
+  background: rgba(139, 92, 246, 0.12);
+  color: #ddd6fe;
+  font-size: 11.3px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.payer-split-swap-btn:hover {
+  background: rgba(139, 92, 246, 0.24);
+  border-color: rgba(167, 139, 250, 0.65);
+}
+
+.payer-split-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.payer-split-bar {
+  display: flex;
+  width: 100%;
+  height: 22px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+.payer-split-seg-a {
+  background: linear-gradient(90deg, #0284c7, #38bdf8);
+  color: #082f49;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: width 0.12s ease;
+}
+.payer-split-seg-b {
+  background: linear-gradient(90deg, #8b5cf6, #a78bfa);
+  color: #1e1b4b;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: width 0.12s ease;
+}
+.payer-split-range {
+  width: 100%;
+  accent-color: #38bdf8;
+  cursor: pointer;
+  margin: 0;
+  height: 18px;
+}
+
+.payer-split-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.payer-split-card {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(30, 41, 59, 0.65);
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.payer-split-card-a {
+  border-left-color: #38bdf8;
+}
+.payer-split-card-b {
+  border-left-color: #a78bfa;
+}
+.payer-split-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.payer-split-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.payer-split-dot-a { background: #38bdf8; }
+.payer-split-dot-b { background: #a78bfa; }
+.payer-split-resident-sel {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px !important;
+  font-size: 12.2px !important;
+  font-weight: 600;
+  background: rgba(15, 23, 42, 0.72) !important;
+}
+.payer-split-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.payer-split-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px !important;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 6px 9px !important;
+}
+.payer-split-unit {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+  min-width: 22px;
+  text-align: center;
+}
+.payer-split-mirror {
+  font-size: 11.4px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+.payer-split-mirror strong {
+  color: #e2e8f0;
+}
+
+.payer-split-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 11.8px;
+  font-variant-numeric: tabular-nums;
+}
+.payer-split-status.ok {
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  color: #a7f3d0;
+}
+.payer-split-status.warn {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  color: #fde68a;
+}
+.payer-split-status.info {
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  color: #bae6fd;
+}
+.payer-split-status-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+/* Split Payer Pill in Tables */
+.pill-split-payer {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.18), rgba(167, 139, 250, 0.2));
+  border: 1px solid rgba(129, 140, 248, 0.42);
+  color: #e0e7ff;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .payer-split-cards {
+    grid-template-columns: 1fr;
+  }
+  .payer-split-swap-btn {
+    margin-left: 0;
+  }
+}
 .scan-clf-banner {
   display: flex;
   flex-wrap: wrap;
