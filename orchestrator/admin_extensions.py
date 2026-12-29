@@ -7081,6 +7081,16 @@ class AdminExtensions:
                     "supports_file_import": True,
                     "redirect_uri": "app://cma20.biedronka.pl",
                 },
+                {
+                    "id": "rossmann",
+                    "name": "Rossmann PL",
+                    "icon": "💄",
+                    "supports_oauth_pkce": False,
+                    "supports_credentials_login": True,
+                    "supports_imap": True,
+                    "supports_file_import": True,
+                    "redirect_uri": "",
+                },
             ],
         }
 
@@ -7167,13 +7177,58 @@ class AdminExtensions:
                 sync_res = {"ok": False, "error": str(exc)[:220]}
         return {"ok": True, "account": self.ctx.pg.get_receipt_provider_account(int(acc["account_id"])), "sync": sync_res}
 
+    def login_rossmann_ereceipt_account(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Log in to Rossmann PL Auth V5, persist ONLY the rotating JWT session (never password), and optionally sync."""
+        from orchestrator.ereceipts import ROSSMANN_DEFAULT_BASE_URL, login_rossmann_account  # noqa: PLC0415
+
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        api_base = str(body.get("api_base_url") or ROSSMANN_DEFAULT_BASE_URL).strip() or ROSSMANN_DEFAULT_BASE_URL
+        if not username or not password:
+            raise ValueError("Podaj login (e-mail) i hasło do konta Rossmann PL")
+
+        tokens = login_rossmann_account(username, password, base_url=api_base)
+        aid_raw = body.get("account_id")
+        aid = int(aid_raw) if aid_raw not in (None, "", 0, "0") else None
+        acc = self.ctx.pg.upsert_receipt_provider_account(
+            account_id=aid,
+            provider="rossmann",
+            label=str(body.get("label") or ""),
+            owner_id=str(body.get("owner_id") or "przemek"),
+            default_scope=str(body.get("default_scope") or "HOUSEHOLD"),
+            default_beneficiary=str(body.get("default_beneficiary") or "wspolne"),
+            country="PL",
+            language="pl",
+            auth_mode="credentials",
+            credentials=tokens,
+            enabled=bool(body.get("enabled", True)),
+            auto_sync_interval_minutes=int(body.get("auto_sync_interval_minutes") or 60),
+            auto_mark_shopping=bool(body.get("auto_mark_shopping", False)),
+            status="connected",
+            last_error="",
+        )
+        sync_res = None
+        if bool(body.get("sync_now", True)):
+            try:
+                sync_res = self.sync_ereceipt_account(int(acc["account_id"]), max_pages=6, days=60)
+            except Exception as exc:
+                sync_res = {"ok": False, "error": str(exc)[:220]}
+        return {"ok": True, "account": self.ctx.pg.get_receipt_provider_account(int(acc["account_id"])), "sync": sync_res}
+
     def save_ereceipt_account(self, body: dict[str, Any]) -> dict[str, Any]:
+        prov = str(body.get("provider") or "lidl").strip().lower()
+        mode = str(body.get("auth_mode") or ("credentials" if prov == "rossmann" else "oauth_token")).strip().lower()
+        # If Rossmann credentials (username + password) were submitted through the generic save form,
+        # exchange them immediately for a JWT session instead of persisting the raw password.
+        if prov == "rossmann" and mode == "credentials" and str(body.get("password") or ""):
+            return self.login_rossmann_ereceipt_account({**body, "sync_now": bool(body.get("sync_now", False))})
         aid_raw = body.get("account_id")
         aid = int(aid_raw) if aid_raw not in (None, "", 0, "0") else None
         creds: dict[str, Any] = {}
         for k in (
             "refresh_token",
             "access_token",
+            "username",
             "cookie",
             "app_version",
             "api_base_url",
@@ -7189,14 +7244,14 @@ class AdminExtensions:
                 creds[k] = body[k]
         acc = self.ctx.pg.upsert_receipt_provider_account(
             account_id=aid,
-            provider=str(body.get("provider") or "lidl"),
+            provider=prov,
             label=str(body.get("label") or ""),
             owner_id=str(body.get("owner_id") or "przemek"),
             default_scope=str(body.get("default_scope") or "HOUSEHOLD"),
             default_beneficiary=str(body.get("default_beneficiary") or "wspolne"),
             country=str(body.get("country") or "PL"),
             language=str(body.get("language") or "pl"),
-            auth_mode=str(body.get("auth_mode") or "oauth_token"),
+            auth_mode=mode,
             credentials=creds or None,
             enabled=bool(body.get("enabled", True)),
             auto_sync_interval_minutes=int(body.get("auto_sync_interval_minutes") or 60),

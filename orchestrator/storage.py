@@ -2832,17 +2832,17 @@ class PostgresStore:
                     END LOOP;
                 END $$;
 
-                -- E-Receipts Provider Accounts (Lidl Plus / Moja Biedronka: OAuth2 PKCE, Bearer/Refresh Token, or IMAP Email)
+                -- E-Receipts Provider Accounts (Lidl Plus / Moja Biedronka / Rossmann PL)
                 CREATE TABLE IF NOT EXISTS receipt_provider_accounts (
                     account_id SERIAL PRIMARY KEY,
-                    provider TEXT NOT NULL CHECK (provider IN ('lidl', 'biedronka')),
+                    provider TEXT NOT NULL CHECK (provider IN ('lidl', 'biedronka', 'rossmann')),
                     label TEXT NOT NULL,
                     owner_id TEXT NOT NULL DEFAULT 'przemek' CHECK (owner_id <> ''),
                     default_scope TEXT NOT NULL DEFAULT 'HOUSEHOLD' CHECK (default_scope = 'HOUSEHOLD' OR default_scope ~ '^PRIVATE:[a-z0-9_]+$'),
                     default_beneficiary TEXT NOT NULL DEFAULT 'wspolne',
                     country TEXT NOT NULL DEFAULT 'PL',
                     language TEXT NOT NULL DEFAULT 'pl',
-                    auth_mode TEXT NOT NULL DEFAULT 'oauth_token' CHECK (auth_mode IN ('oauth_token', 'session_token', 'imap_email')),
+                    auth_mode TEXT NOT NULL DEFAULT 'oauth_token' CHECK (auth_mode IN ('oauth_token', 'session_token', 'imap_email', 'credentials')),
                     credentials_json TEXT NOT NULL DEFAULT '{}',
                     enabled BOOLEAN NOT NULL DEFAULT TRUE,
                     auto_sync_interval_minutes INTEGER NOT NULL DEFAULT 60,
@@ -2854,6 +2854,30 @@ class PostgresStore:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+                -- Live migration: widen provider & auth_mode CHECK constraints to include Rossmann PL
+                DO $$
+                DECLARE
+                    rec RECORD;
+                BEGIN
+                    FOR rec IN
+                        SELECT conname, pg_get_constraintdef(oid) AS def
+                        FROM pg_constraint
+                        WHERE conrelid = 'receipt_provider_accounts'::regclass
+                          AND contype = 'c'
+                    LOOP
+                        IF rec.def ILIKE '%provider%' AND rec.def NOT ILIKE '%rossmann%' THEN
+                            EXECUTE format('ALTER TABLE receipt_provider_accounts DROP CONSTRAINT %I', rec.conname);
+                            ALTER TABLE receipt_provider_accounts
+                                ADD CONSTRAINT receipt_provider_accounts_provider_check
+                                CHECK (provider IN ('lidl', 'biedronka', 'rossmann'));
+                        ELSIF rec.def ILIKE '%auth_mode%' AND rec.def NOT ILIKE '%credentials%' THEN
+                            EXECUTE format('ALTER TABLE receipt_provider_accounts DROP CONSTRAINT %I', rec.conname);
+                            ALTER TABLE receipt_provider_accounts
+                                ADD CONSTRAINT receipt_provider_accounts_auth_mode_check
+                                CHECK (auth_mode IN ('oauth_token', 'session_token', 'imap_email', 'credentials'));
+                        END IF;
+                    END LOOP;
+                END $$;
                 UPDATE expenses
                 SET beneficiary = CASE
                     WHEN scope = 'PRIVATE:przemek' THEN 'przemek'
@@ -14643,7 +14667,7 @@ class PostgresStore:
         return acc
 
     # ------------------------------------------------------------------
-    # E-Receipt Provider Accounts (Lidl Plus / Moja Biedronka)
+    # E-Receipt Provider Accounts (Lidl Plus / Moja Biedronka / Rossmann PL)
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -14659,6 +14683,8 @@ class PostgresStore:
             "has_refresh_token": bool(str(data.get("refresh_token") or "").strip()),
             "has_access_token": bool(str(data.get("access_token") or "").strip()),
             "has_cookie": bool(str(data.get("cookie") or "").strip()),
+            "username": str(data.get("username") or ""),
+            "has_password": bool(str(data.get("password") or "").strip()),
             "expires_at": int(data.get("expires_at") or 0) or None,
             "app_version": str(data.get("app_version") or ""),
             "api_base_url": str(data.get("api_base_url") or ""),
@@ -14681,7 +14707,7 @@ class PostgresStore:
         params: list[Any] = []
         if enabled_only:
             conds.append("enabled = TRUE")
-        if provider and provider.strip().lower() in ("lidl", "biedronka"):
+        if provider and provider.strip().lower() in ("lidl", "biedronka", "rossmann"):
             conds.append("provider = %s")
             params.append(provider.strip().lower())
         where_sql = f"WHERE {' AND '.join(conds)}" if conds else ""
@@ -14758,19 +14784,25 @@ class PostgresStore:
         last_error: str | None = None,
     ) -> dict[str, Any]:
         prov = str(provider or "").strip().lower()
-        if prov not in ("lidl", "biedronka"):
-            raise ValueError(f"Nieobsługiwany dostawca e-paragonów: {provider!r} (dozwolone: lidl, biedronka)")
-        own = str(owner_id or "przemek").strip().lower()
-        if own not in ("przemek", "marta"):
-            own = "przemek"
+        if prov not in ("lidl", "biedronka", "rossmann"):
+            raise ValueError(f"Nieobsługiwany dostawca e-paragonów: {provider!r} (dozwolone: lidl, biedronka, rossmann)")
+        from .household import get_household_config  # noqa: PLC0415
+
+        hh = get_household_config()
+        adult_ids = tuple(hh.adult_ids) or ("przemek", "marta")
+        own = str(owner_id or adult_ids[0]).strip().lower()
+        if own not in adult_ids:
+            own = adult_ids[0]
         sc = str(default_scope or "HOUSEHOLD").strip()
-        if sc not in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+        valid_scopes = {"HOUSEHOLD", *(f"PRIVATE:{aid}" for aid in adult_ids)}
+        if sc not in valid_scopes:
             sc = "HOUSEHOLD"
         ben = str(default_beneficiary or "wspolne").strip().lower() or "wspolne"
         amode = str(auth_mode or "oauth_token").strip().lower()
-        if amode not in ("oauth_token", "session_token", "imap_email"):
-            amode = "oauth_token"
-        lbl = (label or "").strip() or (f"{'Lidl Plus' if prov == 'lidl' else 'Moja Biedronka'} ({own.capitalize()})")
+        if amode not in ("oauth_token", "session_token", "imap_email", "credentials"):
+            amode = "credentials" if prov == "rossmann" else "oauth_token"
+        prov_names = {"lidl": "Lidl Plus", "biedronka": "Moja Biedronka", "rossmann": "Rossmann PL"}
+        lbl = (label or "").strip() or f"{prov_names[prov]} ({hh.display_name(own)})"
         cc = (country or "PL").strip().upper()[:2] or "PL"
         lang = (language or "pl").strip().lower()[:2] or "pl"
         iv = max(5, min(1440, int(auto_sync_interval_minutes or 60)))

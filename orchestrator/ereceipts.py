@@ -1,16 +1,19 @@
-"""Automatic E-Receipt (E-Paragony) integrations for Lidl Plus & Moja Biedronka (Poland).
+"""Automatic E-Receipt (E-Paragony) integrations for Lidl Plus, Moja Biedronka & Rossmann PL (Poland).
 
 Design & security guarantees:
 - 100% Python standard library (zero extra container packages required).
-- Supports multiple household accounts (e.g. separate Przemek & Marta Lidl Plus / Biedronka accounts).
+- Supports multiple household accounts (e.g. separate Przemek & Marta Lidl Plus / Biedronka / Rossmann accounts).
 - Strictly sanctioned user authentication (ZERO CAPTCHA/Cloudflare/anti-bot bypass):
   1. Lidl Plus: Official OAuth2 PKCE login link opened in the user's own browser + automatic
      refresh_token rotation (`accounts.lidl.com/connect/token`) + `tickets.lidlplus.com` v2/v3/v1 API.
   2. Moja Biedronka: Official Keycloak OAuth2 PKCE link (`konto.biedronka.pl/realms/loyalty`),
      direct refresh/bearer token paste + customizable API endpoint path, OR zero-breakage
-     automatic IMAP e-mail e-paragon ingestion (works for both Biedronka & Lidl!).
-  3. Instant multi-file import for official `.json` / `.html` e-paragon exports (Moja Biedronka,
-     Lidl Plus, Polish MF e-Paragony HUB format).
+     automatic IMAP e-mail e-paragon ingestion (works for Biedronka, Lidl & Rossmann!).
+  3. Rossmann PL: Powered by the standalone `libs/rossmann-client` library (`POST /auth/token`
+     Auth V5 login storing ONLY the rotating JWT session, never plaintext password +
+     `GET /orders/order/grouped-history`, `/orders/order/offline/{id}`, `/orders/order/online/{id}`).
+  4. Instant multi-file import for official `.json` / `.html` e-paragon exports (Moja Biedronka,
+     Lidl Plus, Rossmann PL, Polish MF e-Paragony HUB format).
 - Preserves exact line-item quantities, weights (`kg`/`g`/`l`/`szt`), unit prices, and discounts.
 - Strict idempotency: deduplicates by unique `external_receipt_key` AND soft-deduplicates against
   already-logged OCR/manual receipts (same date + store chain + identical total ±0.01 PLN).
@@ -30,9 +33,11 @@ import imaplib
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import secrets
 import ssl
+import sys
 import threading
 import time
 import unicodedata
@@ -56,8 +61,8 @@ from .household_ledger import (
 
 log = logging.getLogger("alfred.ereceipts")
 
-VALID_ERECEIPT_PROVIDERS: tuple[str, ...] = ("lidl", "biedronka")
-VALID_ERECEIPT_AUTH_MODES: tuple[str, ...] = ("oauth_token", "session_token", "imap_email")
+VALID_ERECEIPT_PROVIDERS: tuple[str, ...] = ("lidl", "biedronka", "rossmann")
+VALID_ERECEIPT_AUTH_MODES: tuple[str, ...] = ("oauth_token", "session_token", "imap_email", "credentials")
 
 ERECEIPTS_SYNC_LOCK_KEY = "alfred:ereceipts:sync_lock"
 ERECEIPTS_LAST_SYNC_KEY = "alfred:ereceipts:last_sync"
@@ -95,7 +100,218 @@ PROVIDER_DISPLAY: dict[str, dict[str, str]] = {
         "source_key": "eparagon_biedronka",
         "icon": "🐞",
     },
+    "rossmann": {
+        "name": "Rossmann PL",
+        "merchant_prefix": "Rossmann",
+        "source_key": "eparagon_rossmann",
+        "icon": "💄",
+    },
 }
+
+ROSSMANN_DEFAULT_BASE_URL = "https://www.rossmann.pl"
+
+
+def _import_rossmann_client() -> Any:
+    """Import the standalone `rossmann_client` library (installed package or bundled `libs/rossmann-client/src`)."""
+    try:
+        import rossmann_client  # type: ignore[import-not-found]  # noqa: PLC0415
+
+        return rossmann_client
+    except ImportError:
+        lib_src = Path(__file__).resolve().parent.parent / "libs" / "rossmann-client" / "src"
+        if lib_src.is_dir() and str(lib_src) not in sys.path:
+            sys.path.insert(0, str(lib_src))
+        import rossmann_client  # type: ignore[import-not-found]  # noqa: PLC0415
+
+        return rossmann_client
+
+
+def login_rossmann_account(
+    username: str,
+    password: str,
+    *,
+    base_url: str = ROSSMANN_DEFAULT_BASE_URL,
+) -> dict[str, Any]:
+    """Authenticate against Rossmann PL Auth V5 and return a JWT-only credential dict (never stores password)."""
+    rc = _import_rossmann_client()
+    eff_base = (base_url or ROSSMANN_DEFAULT_BASE_URL).strip().rstrip("/") or ROSSMANN_DEFAULT_BASE_URL
+    try:
+        with rc.RossmannClient(base_url=eff_base) as client:
+            sess = client.login(username, password)
+            email_val = sess.username or (username or "").strip()
+            user_id = ""
+            try:
+                prof = client.get_user()
+                email_val = prof.email or email_val
+                user_id = prof.user_id or ""
+            except Exception as exc:
+                log.debug("Rossmann profile fetch after login skipped: %s", exc)
+    except rc.RossmannAuthError as exc:
+        raise EReceiptAuthError(str(exc)) from exc
+    except rc.RossmannError as exc:
+        raise EReceiptError(str(exc)) from exc
+
+    exp_ts = int(sess.expires_at.timestamp()) if sess.expires_at else 0
+    out: dict[str, Any] = {
+        "access_token": sess.access_token,
+        "expires_at": exp_ts,
+        "username": email_val,
+        "api_base_url": eff_base,
+    }
+    if user_id:
+        out["user_id"] = user_id
+    return out
+
+
+def convert_rossmann_receipt(
+    norm_rec: Any,
+    *,
+    raw_bytes: bytes | None = None,
+) -> NormalizedEReceipt | None:
+    """Convert a `rossmann_client.NormalizedReceipt` into Alfred's `NormalizedEReceipt`."""
+    if norm_rec is None:
+        return None
+    total_dec = _to_decimal(getattr(norm_rec, "total_amount", None), Decimal("0.00"))
+    items_out: list[dict[str, Any]] = []
+    for it in getattr(norm_rec, "items", ()) or ():
+        nm = str(getattr(it, "full_name", "") or getattr(it, "name", "") or "").strip()
+        if not nm:
+            continue
+        qty_v = getattr(it, "quantity", 1)
+        up_v = getattr(it, "unit_price", None)
+        tot_v = getattr(it, "total_price", None)
+        # Package size (e.g. "400 ml", "100 szt.") is already part of `full_name`;
+        # Rossmann `quantity` is always the purchased piece/pack count.
+        norm_it = _normalize_line_item(
+            name=nm,
+            quantity=qty_v,
+            unit="szt.",
+            unit_price=up_v,
+            price=tot_v,
+        )
+        if norm_it:
+            items_out.append(norm_it)
+
+    if total_dec <= 0 and items_out:
+        total_dec = sum((_to_decimal(it.get("price"), Decimal("0.00")) for it in items_out), Decimal("0.00"))
+    if total_dec <= 0:
+        return None
+
+    p_date = getattr(norm_rec, "purchase_date", None)
+    p_iso = str(getattr(norm_rec, "purchase_datetime", "") or "")
+    if not isinstance(p_date, dt.date):
+        p_date, p_iso = _parse_receipt_date(p_iso)
+
+    ext_id = str(getattr(norm_rec, "external_id", "") or "").strip()
+    ext_key = str(getattr(norm_rec, "external_key", "") or "").strip()
+    kind = str(getattr(norm_rec, "kind", "offline") or "offline")
+    if not ext_id:
+        ext_id = hashlib.sha256(f"rossmann|{p_iso or p_date.isoformat()}|{total_dec:.2f}|{len(items_out)}".encode("utf-8")).hexdigest()[:24]
+    if not ext_key:
+        ext_key = f"rossmann:{kind}:{ext_id}"
+
+    merchant = str(getattr(norm_rec, "merchant", "") or "Rossmann").strip()
+    disc = _to_decimal(getattr(norm_rec, "discount_total", None), Decimal("0.00")).quantize(Decimal("0.01"))
+    kind_lbl = {"offline": "stacjonarne", "online": "online", "rossmann_go": "Rossmann GO", "gift_card": "karta podarunkowa"}.get(kind, kind)
+    note_parts = [f"Rossmann PL ({kind_lbl}) #{ext_id[:18]}"]
+    ticket_no = str(getattr(norm_rec, "ticket_number", "") or "").strip()
+    if ticket_no:
+        note_parts.append(f"paragon #{ticket_no}")
+    if disc > 0:
+        note_parts.append(f"rabat: -{disc:.2f} PLN")
+
+    raw_obj = getattr(norm_rec, "raw", None)
+    if raw_bytes is None:
+        try:
+            dump_src = raw_obj if isinstance(raw_obj, Mapping) and raw_obj else norm_rec.to_dict()
+            raw_bytes = json.dumps(dump_src, ensure_ascii=False).encode("utf-8")
+        except Exception:
+            raw_bytes = b"{}"
+
+    return NormalizedEReceipt(
+        provider="rossmann",
+        external_id=ext_id,
+        external_key=ext_key,
+        merchant=merchant[:120],
+        purchase_date=p_date,
+        purchase_datetime=p_iso,
+        total_amount=total_dec.quantize(Decimal("0.01")),
+        currency=str(getattr(norm_rec, "currency", "") or "PLN"),
+        items=items_out,
+        discount_total=disc,
+        raw_payload=raw_bytes,
+        raw_mime="application/json",
+        notes=" • ".join(note_parts),
+    )
+
+
+def parse_rossmann_receipt_json(
+    raw_obj: Mapping[str, Any],
+    *,
+    raw_bytes: bytes | None = None,
+) -> NormalizedEReceipt | None:
+    """Parse raw Rossmann offline/online JSON OR `rossmann-client export` normalized JSON into `NormalizedEReceipt`."""
+    if not isinstance(raw_obj, Mapping):
+        return None
+    rc = _import_rossmann_client()
+
+    # 1. Raw offline transaction detail (from GET /orders/order/offline/{id})
+    if "transactionId" in raw_obj and ("productsSummary" in raw_obj or "paymentSummary" in raw_obj):
+        det = rc.OfflineOrderDetail.from_api(raw_obj)
+        norm = rc.RossmannClient.normalize_order(detail=det)
+        return convert_rossmann_receipt(norm, raw_bytes=raw_bytes)
+
+    # 2. Raw online / Rossmann GO order detail (from GET /orders/order/online/{id})
+    if "orderDetails" in raw_obj and ("productsSummary" in raw_obj or "paymentSummary" in raw_obj):
+        det = rc.OnlineOrderDetail.from_api(raw_obj)
+        norm = rc.RossmannClient.normalize_order(detail=det)
+        return convert_rossmann_receipt(norm, raw_bytes=raw_bytes)
+
+    # 3. `rossmann-client export` normalized receipt dict
+    if str(raw_obj.get("provider") or "").strip().lower() == "rossmann" or str(raw_obj.get("external_key") or "").startswith("rossmann:"):
+        p_date, p_iso = _parse_receipt_date(raw_obj.get("purchase_datetime") or raw_obj.get("purchase_date"))
+        total_dec = _to_decimal(raw_obj.get("total_amount"), Decimal("0.00"))
+        items_out: list[dict[str, Any]] = []
+        for it in raw_obj.get("items") or []:
+            if not isinstance(it, Mapping):
+                continue
+            nm = str(it.get("full_name") or it.get("name") or "").strip()
+            norm_it = _normalize_line_item(
+                name=nm,
+                quantity=it.get("quantity", 1),
+                unit="szt.",
+                unit_price=it.get("unit_price"),
+                price=it.get("total_price") if it.get("total_price") is not None else it.get("price"),
+            )
+            if norm_it:
+                items_out.append(norm_it)
+        if total_dec <= 0 and items_out:
+            total_dec = sum((_to_decimal(x.get("price"), Decimal("0.00")) for x in items_out), Decimal("0.00"))
+        if total_dec <= 0:
+            return None
+        kind = str(raw_obj.get("kind") or "offline")
+        ext_id = str(raw_obj.get("external_id") or "").strip() or hashlib.sha256(
+            f"rossmann|{p_iso or p_date.isoformat()}|{total_dec:.2f}|{len(items_out)}".encode("utf-8")
+        ).hexdigest()[:24]
+        ext_key = str(raw_obj.get("external_key") or f"rossmann:{kind}:{ext_id}")
+        disc = _to_decimal(raw_obj.get("discount_total"), Decimal("0.00")).quantize(Decimal("0.01"))
+        return NormalizedEReceipt(
+            provider="rossmann",
+            external_id=ext_id,
+            external_key=ext_key,
+            merchant=str(raw_obj.get("merchant") or "Rossmann")[:120],
+            purchase_date=p_date,
+            purchase_datetime=p_iso,
+            total_amount=total_dec.quantize(Decimal("0.01")),
+            currency=str(raw_obj.get("currency") or "PLN"),
+            items=items_out,
+            discount_total=disc,
+            raw_payload=raw_bytes or json.dumps(raw_obj, ensure_ascii=False).encode("utf-8"),
+            raw_mime="application/json",
+            notes=f"Rossmann PL ({kind}) #{ext_id[:18]}" + (f" • rabat: -{disc:.2f} PLN" if disc > 0 else ""),
+        )
+
+    return None
 
 
 class EReceiptError(RuntimeError):
@@ -1741,6 +1957,8 @@ def parse_eparagon_file(
             hint = "lidl"
         elif "biedronk" in fname_low:
             hint = "biedronka"
+        elif "rossmann" in fname_low:
+            hint = "rossmann"
 
     txt = raw_bytes.decode("utf-8", errors="replace").strip()
     if not txt:
@@ -1753,9 +1971,11 @@ def parse_eparagon_file(
         except json.JSONDecodeError:
             parsed = None
         if parsed is not None:
+            if isinstance(parsed, dict) and str(parsed.get("provider") or "").strip().lower() == "rossmann" and not hint:
+                hint = "rossmann"
             objs = parsed if isinstance(parsed, list) else [parsed]
             if isinstance(parsed, dict):
-                for list_k in ("tickets", "receipts", "transactions", "paragony"):
+                for list_k in ("tickets", "receipts", "transactions", "paragony", "orders"):
                     if isinstance(parsed.get(list_k), list):
                         objs = parsed[list_k]
                         break
@@ -1763,11 +1983,18 @@ def parse_eparagon_file(
             for obj in objs:
                 if not isinstance(obj, Mapping):
                     continue
-                rec = (
-                    parse_lidl_ticket(obj, raw_bytes=raw_bytes if len(objs) == 1 else None)
-                    if (hint == "lidl" or "itemsLine" in obj or (isinstance(obj.get("ticket"), Mapping) and "itemsLine" in obj["ticket"]))
-                    else parse_biedronka_receipt(obj, provider_hint=hint or "biedronka", raw_bytes=raw_bytes if len(objs) == 1 else None)
+                is_rossmann_obj = (
+                    hint == "rossmann"
+                    or str(obj.get("provider") or "").strip().lower() == "rossmann"
+                    or str(obj.get("external_key") or "").startswith("rossmann:")
+                    or ("productsSummary" in obj and ("transactionId" in obj or "orderDetails" in obj))
                 )
+                if is_rossmann_obj:
+                    rec = parse_rossmann_receipt_json(obj, raw_bytes=raw_bytes if len(objs) == 1 else None)
+                elif hint == "lidl" or "itemsLine" in obj or (isinstance(obj.get("ticket"), Mapping) and "itemsLine" in obj["ticket"]):
+                    rec = parse_lidl_ticket(obj, raw_bytes=raw_bytes if len(objs) == 1 else None)
+                else:
+                    rec = parse_biedronka_receipt(obj, provider_hint=hint or "biedronka", raw_bytes=raw_bytes if len(objs) == 1 else None)
                 if rec is not None:
                     out.append(rec)
             return out
@@ -1852,7 +2079,12 @@ class ImapEReceiptClient:
         if not self.host or not self.username or not self.password:
             raise EReceiptAuthError("Uzupełnij dane serwera IMAP (host, login, hasło aplikacji)")
         prov = provider.strip().lower()
-        keywords = ("lidl", "lidlplus") if prov == "lidl" else ("biedronka", "eparagon", "e-paragon", "jeronimo")
+        if prov == "lidl":
+            keywords = ("lidl", "lidlplus")
+        elif prov == "rossmann":
+            keywords = ("rossmann", "rossmann.pl")
+        else:
+            keywords = ("biedronka", "eparagon", "e-paragon", "jeronimo")
         eff_imap_days = 3650 if int(days or 0) == 0 else max(1, min(3650, int(days)))
         since_str = (dt.date.today() - dt.timedelta(days=eff_imap_days)).strftime("%d-%b-%Y")
 
@@ -1984,7 +2216,12 @@ class EReceiptSyncService:
         """Detect an already-recorded OCR/manual receipt for the same store chain, date, and amount (±0.01 PLN)."""
         if self.pg is None or not hasattr(self.pg, "_tx"):
             return None
-        chain_kw = "%lidl%" if provider == "lidl" else "%biedronk%"
+        if provider == "lidl":
+            chain_kw = "%lidl%"
+        elif provider == "rossmann":
+            chain_kw = "%rossmann%"
+        else:
+            chain_kw = "%biedronk%"
         try:
             with self.pg._tx() as cur:
                 cur.execute(
@@ -2294,6 +2531,96 @@ class EReceiptSyncService:
                         progress_cb({"stage": "Pobieranie paragonów Lidl", "done": idx, "total": tot_s, "unit": "paragonów", "detail": f"Pobrano {idx}/{tot_s} paragonów Lidl Plus"})
                 if not receipts and preflight_skipped == 0 and detail_errors:
                     raise EReceiptError(detail_errors[0])
+            elif provider == "rossmann":
+                rc = _import_rossmann_client()
+                access_token = str(creds.get("access_token") or "").strip()
+                expires_at_raw = int(creds.get("expires_at") or 0) or None
+                api_base = str(creds.get("api_base_url") or ROSSMANN_DEFAULT_BASE_URL).strip() or ROSSMANN_DEFAULT_BASE_URL
+                if not access_token:
+                    raise EReceiptAuthError("Brak aktywnej sesji JWT Rossmann PL — zaloguj się ponownie w panelu E-Paragony")
+
+                def _persist_rossmann_session(new_sess: Any) -> None:
+                    exp_ts = int(new_sess.expires_at.timestamp()) if getattr(new_sess, "expires_at", None) else 0
+                    updated = {
+                        **creds,
+                        "access_token": new_sess.access_token,
+                        "expires_at": exp_ts,
+                    }
+                    if getattr(new_sess, "username", ""):
+                        updated["username"] = new_sess.username
+                    if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+                        try:
+                            self.pg.update_receipt_provider_account_tokens(int(account_id), updated)
+                        except Exception as exc:
+                            log.debug("Could not persist rotated Rossmann JWT for account #%s: %s", account_id, exc)
+
+                try:
+                    with rc.RossmannClient.from_token(
+                        access_token,
+                        expires_at=expires_at_raw,
+                        username=str(creds.get("username") or ""),
+                        base_url=api_base,
+                        on_session_update=_persist_rossmann_session,
+                    ) as rcli:
+                        if progress_cb:
+                            progress_cb({"stage": "Pobieranie historii Rossmann", "done": 0, "total": 1, "unit": "stron", "detail": "Pobieram listę zakupów z Rossmann PL…"})
+                        summaries = list(
+                            rcli.iter_history(
+                                since=cutoff_date if raw_days > 0 else None,
+                                rows_count=10,
+                                max_pages=eff_max_pages,
+                            )
+                        )
+                        tot_r = len(summaries)
+                        if progress_cb:
+                            progress_cb({"stage": "Pobieranie paragonów Rossmann", "done": 0, "total": tot_r, "unit": "paragonów", "detail": f"Znaleziono {tot_r} zakupów Rossmann PL…"})
+                        detail_errors: list[str] = []
+                        for idx, sm in enumerate(summaries, start=1):
+                            check_current_job_cancelled()
+                            did = sm.detail_id
+                            kind = "offline" if sm.is_offline else (
+                                "rossmann_go" if sm.order_type == rc.OrderType.ROSSMANN_GO else (
+                                    "gift_card" if sm.order_type == rc.OrderType.GIFT_CARDS else "online"
+                                )
+                            )
+                            ext_probe = f"rossmann:{kind}:{did}" if did else ""
+                            already = False
+                            if ext_probe and hasattr(self.pg, "_tx"):
+                                try:
+                                    with self.pg._tx() as cur:
+                                        cur.execute("SELECT 1 FROM expenses WHERE external_receipt_key = %s LIMIT 1", (ext_probe,))
+                                        already = cur.fetchone() is not None
+                                except Exception:
+                                    already = False
+                            if already:
+                                preflight_skipped += 1
+                                if progress_cb:
+                                    progress_cb({"stage": "Pobieranie paragonów Rossmann", "done": idx, "total": tot_r, "unit": "paragonów", "detail": f"Zakup {idx}/{tot_r} już w bazie"})
+                                continue
+                            rec: NormalizedEReceipt | None = None
+                            if did:
+                                try:
+                                    det = rcli.get_order_detail(sm)
+                                    norm_r = rcli.normalize_order(summary=sm, detail=det)
+                                    rec = convert_rossmann_receipt(norm_r)
+                                except rc.RossmannAuthError:
+                                    raise
+                                except Exception as det_exc:
+                                    log.warning("Failed to fetch Rossmann detail %s (%s): %s", did, kind, det_exc)
+                                    detail_errors.append(f"#{did}: {det_exc}")
+                                    rec = convert_rossmann_receipt(rcli.normalize_order(summary=sm))
+                            else:
+                                rec = convert_rossmann_receipt(rcli.normalize_order(summary=sm))
+                            if rec is not None and rec.purchase_date >= cutoff_date:
+                                receipts.append(rec)
+                            if progress_cb:
+                                progress_cb({"stage": "Pobieranie paragonów Rossmann", "done": idx, "total": tot_r, "unit": "paragonów", "detail": f"Pobrano {idx}/{tot_r} zakupów Rossmann PL"})
+                        if not receipts and preflight_skipped == 0 and detail_errors:
+                            raise EReceiptError(detail_errors[0])
+                except rc.RossmannAuthError as exc:
+                    raise EReceiptAuthError(str(exc)) from exc
+                except rc.RossmannError as exc:
+                    raise EReceiptError(str(exc)) from exc
             else:  # biedronka v8 API (modeled on home-assistant-mojabiedronka)
                 token, creds = self._ensure_account_access_token(acc)
 

@@ -13397,6 +13397,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.start_ereceipt_oauth(body))
                 elif path == "/api/expenses/ereceipts/oauth/complete":
                     self._send_json(ctx.ext.complete_ereceipt_oauth(body))
+                elif path == "/api/expenses/ereceipts/rossmann/login":
+                    self._send_json(ctx.ext.login_rossmann_ereceipt_account(body))
                 elif path == "/api/expenses/ereceipts/accounts/save":
                     self._send_json(ctx.ext.save_ereceipt_account(body))
                 elif path == "/api/expenses/ereceipts/accounts/delete":

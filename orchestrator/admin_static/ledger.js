@@ -67,6 +67,7 @@
   const SOURCE_LABELS = {
     eparagon_lidl: "🟡 Lidl Plus (e-paragon)",
     eparagon_biedronka: "🐞 Biedronka (e-paragon)",
+    eparagon_rossmann: "💄 Rossmann PL (e-paragon)",
     receipt: "🧾 Paragon",
     invoice: "📄 Faktura",
     payment_confirmation: "🏦 Potw. płatności",
@@ -4763,7 +4764,18 @@
 
     // E-Paragony UI form bindings
     $("#er-auth-mode")?.addEventListener("change", syncEReceiptModeVisibility);
-    $("#er-provider")?.addEventListener("change", syncEReceiptModeVisibility);
+    $("#er-provider")?.addEventListener("change", () => {
+      const prov = $("#er-provider")?.value || "lidl";
+      const modeSel = $("#er-auth-mode");
+      if (modeSel && !$("#er-acc-id")?.value) {
+        if (prov === "rossmann" && modeSel.value === "oauth_token") {
+          modeSel.value = "credentials";
+        } else if (prov !== "rossmann" && modeSel.value === "credentials") {
+          modeSel.value = "oauth_token";
+        }
+      }
+      syncEReceiptModeVisibility();
+    });
     $("#btn-ereceipts-refresh")?.addEventListener("click", () => loadEReceiptsPanel());
     $("#btn-er-form-reset")?.addEventListener("click", () => resetEReceiptForm());
 
@@ -4777,7 +4789,7 @@
         if (st && !_mfMatch(a, st, { test: (acc, tok) => (tok === "disabled" ? acc.enabled === false : acc.status === tok) })) return false;
         if (q) {
           const cm = a.credentials_meta || {};
-          const hay = `${a.label || ""} ${a.provider || ""} ${a.owner_id || ""} ${payerLbl(a.owner_id)} ${a.auth_mode || ""} ${cm.imap_user || ""} ${a.status || ""}`.toLowerCase();
+          const hay = `${a.label || ""} ${a.provider || ""} ${a.owner_id || ""} ${payerLbl(a.owner_id)} ${a.auth_mode || ""} ${cm.imap_user || ""} ${cm.username || ""} ${a.status || ""}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -4796,7 +4808,7 @@
         cntEl.className = `pill ${isFilt ? (filtered.length ? "pill-blue" : "pill-warn") : "pill-muted"}`;
       }
       if (!all.length) {
-        listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak podłączonych kont e-paragonów. Dodaj konto <strong>Lidl Plus</strong> lub <strong>Moja Biedronka</strong> w formularzu poniżej albo zaimportuj pliki JSON/HTML.</div>';
+        listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak podłączonych kont e-paragonów. Dodaj konto <strong>Lidl Plus</strong>, <strong>Moja Biedronka</strong> lub <strong>Rossmann PL</strong> w formularzu poniżej albo zaimportuj pliki JSON/HTML.</div>';
         syncEReceiptSelectionUi();
         return;
       }
@@ -4805,18 +4817,27 @@
         syncEReceiptSelectionUi();
         return;
       }
-      const modeLbl = { oauth_token: "🔐 OAuth2 / Token", session_token: "🔑 Sesja API", imap_email: "📧 IMAP E-mail" };
+      const modeLbl = {
+        oauth_token: "🔐 OAuth2 / Token",
+        credentials: "💄 Rossmann PL (JWT)",
+        session_token: "🔑 Sesja API",
+        imap_email: "📧 IMAP E-mail",
+      };
       listBox.innerHTML = filtered
         .map((a) => {
           const aid = Number(a.account_id);
           const isChecked = eReceiptSelectedIds.has(aid);
-          const ico = a.provider === "lidl" ? "🟡" : "🐞";
+          const ico = a.provider === "lidl" ? "🟡" : (a.provider === "rossmann" ? "💄" : "🐞");
           const stCls = a.status === "connected" ? "pill-ok" : (a.status === "needs_reauth" ? "pill-warn" : (a.status === "error" ? "pill-err" : "pill-muted"));
           const stTxt = a.status === "connected" ? "🟢 Połączono" : (a.status === "needs_reauth" ? "🟡 Wymaga odnowienia" : (a.status === "error" ? "🔴 Błąd" : "⏳ Oczekuje"));
           const cm = a.credentials_meta || {};
           const authDetail = a.auth_mode === "imap_email"
             ? `${cm.imap_user || "?"} @ ${cm.imap_host || "?"} (${cm.imap_folder || "INBOX"})`
-            : (cm.has_refresh_token ? "refresh_token zapisany" : (cm.has_access_token ? "access_token zapisany" : "brak tokenu"));
+            : (cm.has_refresh_token
+                ? "refresh_token zapisany"
+                : (cm.has_access_token
+                    ? (cm.username ? `JWT zapisany (${cm.username})` : "access_token zapisany")
+                    : "brak tokenu"));
           return `<div class="subcard er-acc-card uni-card-item" style="display:flex;flex-direction:column;gap:6px;${isChecked ? "border-color:rgba(56,189,248,0.65)" : ""}">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
               <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;flex:1;min-width:0">
@@ -4912,6 +4933,7 @@
         if (preset === "all") eReceiptSelectedIds.add(aid);
         else if (preset === "lidl" && a.provider === "lidl") eReceiptSelectedIds.add(aid);
         else if (preset === "biedronka" && a.provider === "biedronka") eReceiptSelectedIds.add(aid);
+        else if (preset === "rossmann" && a.provider === "rossmann") eReceiptSelectedIds.add(aid);
       }
       syncEReceiptSelectionUi();
     });
@@ -5060,13 +5082,57 @@
       }
     });
 
+    $("#btn-er-rossmann-login")?.addEventListener("click", async () => {
+      const st = $("#er-form-status");
+      const btn = $("#btn-er-rossmann-login");
+      const username = ($("#er-rossmann-user")?.value || "").trim();
+      const password = $("#er-rossmann-pass")?.value || "";
+      if (!username || !password) {
+        if (st) st.innerHTML = '<div class="alert alert-err">❌ Podaj login (e-mail) oraz hasło do konta Rossmann PL.</div>';
+        return;
+      }
+      if (btn) btn.disabled = true;
+      if (st) st.innerHTML = '<div class="muted-note">⏳ Loguję do Rossmann PL i pobieram początkową historię zakupów…</div>';
+      try {
+        const r = await apiJson("/api/expenses/ereceipts/rossmann/login", {
+          method: "POST",
+          body: JSON.stringify({
+            account_id: $("#er-acc-id")?.value ? Number($("#er-acc-id").value) : null,
+            username,
+            password,
+            api_base_url: ($("#er-rossmann-base")?.value || "").trim(),
+            label: ($("#er-label")?.value || "").trim(),
+            owner_id: $("#er-owner")?.value || "przemek",
+            default_scope: $("#er-scope")?.value || "HOUSEHOLD",
+            default_beneficiary: $("#er-beneficiary")?.value || "wspolne",
+            auto_sync_interval_minutes: Number($("#er-interval")?.value || 60),
+            enabled: !!$("#er-enabled")?.checked,
+            auto_mark_shopping: !!$("#er-auto-shop")?.checked,
+            sync_now: true,
+          }),
+        });
+        const syncNote = r.sync?.ok
+          ? ` Pobrano ${r.sync.saved_new || 0} nowych zakupów (duplikatów: ${r.sync.skipped_duplicate || 0}).`
+          : (r.sync?.error ? ` Uwaga przy pierwszym syncu: ${r.sync.error}` : "");
+        if (st) st.innerHTML = `<div class="alert alert-ok">✅ Połączono konto Rossmann PL <strong>${esc(r.account?.label || "")}</strong> (zapisano wyłącznie odświeżany JWT)!${esc(syncNote)}</div>`;
+        showToast("💄 Konto Rossmann PL połączone!");
+        resetEReceiptForm();
+        await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
+      } catch (err) {
+        if (st) st.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
     $("#er-account-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const st = $("#er-form-status");
       const mode = $("#er-auth-mode")?.value || "oauth_token";
+      const prov = $("#er-provider")?.value || "lidl";
       const payload = {
         account_id: $("#er-acc-id")?.value ? Number($("#er-acc-id").value) : null,
-        provider: $("#er-provider")?.value || "lidl",
+        provider: prov,
         auth_mode: mode,
         label: ($("#er-label")?.value || "").trim(),
         owner_id: $("#er-owner")?.value || "przemek",
@@ -5076,7 +5142,14 @@
         enabled: !!$("#er-enabled")?.checked,
         auto_mark_shopping: !!$("#er-auto-shop")?.checked,
       };
-      if (mode === "oauth_token") {
+      if (mode === "credentials") {
+        const ru = ($("#er-rossmann-user")?.value || "").trim();
+        const rp = $("#er-rossmann-pass")?.value || "";
+        const rb = ($("#er-rossmann-base")?.value || "").trim();
+        if (ru) payload.username = ru;
+        if (rp) payload.password = rp;
+        if (rb) payload.api_base_url = rb;
+      } else if (mode === "oauth_token") {
         const rt = ($("#er-refresh-token")?.value || "").trim();
         if (rt) payload.refresh_token = rt;
       } else if (mode === "session_token") {
@@ -5206,28 +5279,36 @@
     const mode = $("#er-auth-mode")?.value || "oauth_token";
     const prov = $("#er-provider")?.value || "lidl";
     $("#er-mode-oauth")?.classList.toggle("hidden", mode !== "oauth_token");
+    $("#er-mode-rossmann")?.classList.toggle("hidden", mode !== "credentials");
     $("#er-mode-session")?.classList.toggle("hidden", mode !== "session_token");
     $("#er-mode-imap")?.classList.toggle("hidden", mode !== "imap_email");
     const help = $("#er-oauth-help");
     if (help) {
-      help.innerHTML = prov === "lidl"
-        ? "Wygeneruj link logowania <strong>Lidl Plus</strong>, zaloguj się w swojej przeglądarce (przejdź ew. SMS) i wklej końcowy adres <code>com.lidlplus.app://callback?code=…</code> albo gotowy <code>refresh_token</code> (np. z <code>lidl-plus auth</code>)."
-        : "Wygeneruj link logowania <strong>Moja Biedronka (API v8)</strong>, otwórz go w przeglądarce, wpisz numer telefonu i rozwiąż captchę. <strong>Przed wpisaniem kodu SMS</strong> otwórz Narzędzia deweloperskie (<code>F12</code> → Konsola lub Sieć). Po kodzie SMS skopiuj adres <code>app://cma20.biedronka.pl?code=…</code> (lub cały komunikat <code>Failed to launch…</code> / nagłówek <code>Location:</code>) i wklej poniżej w ciągu ~60 s. Alternatywnie użyj trybu <strong>IMAP</strong> lub importu plików JSON.";
+      if (prov === "lidl") {
+        help.innerHTML = "Wygeneruj link logowania <strong>Lidl Plus</strong>, zaloguj się w swojej przeglądarce (przejdź ew. SMS) i wklej końcowy adres <code>com.lidlplus.app://callback?code=…</code> albo gotowy <code>refresh_token</code> (np. z <code>lidl-plus auth</code>).";
+      } else if (prov === "rossmann") {
+        help.innerHTML = "Dla <strong>Rossmann PL</strong> wybierz tryb <strong>💄 Logowanie Rossmann PL (e-mail + hasło → sesja JWT)</strong> powyżej (nie wymaga PKCE) albo wklej sam token Bearer w trybie <em>Token sesyjny</em>.";
+      } else {
+        help.innerHTML = "Wygeneruj link logowania <strong>Moja Biedronka (API v8)</strong>, otwórz go w przeglądarce, wpisz numer telefonu i rozwiąż captchę. <strong>Przed wpisaniem kodu SMS</strong> otwórz Narzędzia deweloperskie (<code>F12</code> → Konsola lub Sieć). Po kodzie SMS skopiuj adres <code>app://cma20.biedronka.pl?code=…</code> (lub cały komunikat <code>Failed to launch…</code> / nagłówek <code>Location:</code>) i wklej poniżej w ciągu ~60 s. Alternatywnie użyj trybu <strong>IMAP</strong> lub importu plików JSON.";
+      }
     }
     const lblInp = $("#er-label");
     if (lblInp && !$("#er-acc-id")?.value && !lblInp.value.trim()) {
-      lblInp.placeholder = prov === "lidl" ? "np. Lidl Plus — Przemek" : "np. Moja Biedronka — Przemek";
+      const ownName = payerLbl($("#er-owner")?.value || "przemek");
+      lblInp.placeholder = prov === "lidl"
+        ? `np. Lidl Plus — ${ownName}`
+        : (prov === "rossmann" ? `np. Rossmann PL — ${ownName}` : `np. Moja Biedronka — ${ownName}`);
     }
   }
 
   function resetEReceiptForm() {
     if ($("#er-acc-id")) $("#er-acc-id").value = "";
     if ($("#er-oauth-state")) $("#er-oauth-state").value = "";
-    if ($("#er-form-heading")) $("#er-form-heading").textContent = "➕ Podłącz lub edytuj konto Lidl Plus / Moja Biedronka";
+    if ($("#er-form-heading")) $("#er-form-heading").textContent = "➕ Podłącz lub edytuj konto Lidl Plus / Moja Biedronka / Rossmann PL";
     $("#btn-er-form-reset")?.classList.add("hidden");
     $("#er-oauth-link")?.classList.add("hidden");
     $("#btn-er-oauth-copy")?.classList.add("hidden");
-    ["#er-label", "#er-oauth-code", "#er-refresh-token", "#er-access-token", "#er-sess-refresh-token", "#er-cookie", "#er-imap-pass"].forEach((s) => {
+    ["#er-label", "#er-oauth-code", "#er-refresh-token", "#er-access-token", "#er-sess-refresh-token", "#er-cookie", "#er-imap-pass", "#er-rossmann-user", "#er-rossmann-pass", "#er-rossmann-base"].forEach((s) => {
       if ($(s)) $(s).value = "";
     });
     syncEReceiptModeVisibility();
@@ -5238,7 +5319,7 @@
     if (!acc) return;
     if ($("#er-acc-id")) $("#er-acc-id").value = String(acc.account_id);
     if ($("#er-provider")) $("#er-provider").value = acc.provider || "lidl";
-    if ($("#er-auth-mode")) $("#er-auth-mode").value = acc.auth_mode || "oauth_token";
+    if ($("#er-auth-mode")) $("#er-auth-mode").value = acc.auth_mode || (acc.provider === "rossmann" ? "credentials" : "oauth_token");
     if ($("#er-label")) $("#er-label").value = acc.label || "";
     if ($("#er-owner")) $("#er-owner").value = acc.owner_id || "przemek";
     if ($("#er-beneficiary")) $("#er-beneficiary").value = acc.default_beneficiary || "wspolne";
@@ -5247,6 +5328,9 @@
     if ($("#er-enabled")) $("#er-enabled").checked = acc.enabled !== false;
     if ($("#er-auto-shop")) $("#er-auto-shop").checked = !!acc.auto_mark_shopping;
     const cm = acc.credentials_meta || {};
+    if ($("#er-rossmann-user")) $("#er-rossmann-user").value = cm.username || "";
+    if ($("#er-rossmann-pass")) $("#er-rossmann-pass").value = "";
+    if ($("#er-rossmann-base")) $("#er-rossmann-base").value = cm.api_base_url || "";
     if ($("#er-api-base")) $("#er-api-base").value = cm.api_base_url || "";
     if ($("#er-receipts-ep")) $("#er-receipts-ep").value = cm.receipts_endpoint || "";
     if ($("#er-app-version")) $("#er-app-version").value = cm.app_version || "";

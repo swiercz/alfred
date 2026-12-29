@@ -180,6 +180,7 @@ class UserProfile:
 
     user_id: str
     email: str = ""
+    nick: str = ""
     first_name: str = ""
     last_name: str = ""
     phone: str = ""
@@ -193,9 +194,10 @@ class UserProfile:
         return cls(
             user_id=_str_or_empty(data.get("id") or data.get("userId")),
             email=_str_or_empty(data.get("email") or data.get("Email") or data.get("userName")),
+            nick=_str_or_empty(data.get("nick")),
             first_name=_str_or_empty(data.get("firstName") or data.get("name")),
             last_name=_str_or_empty(data.get("lastName") or data.get("surname")),
-            phone=_str_or_empty(data.get("phoneNumber") or data.get("phone")),
+            phone=_str_or_empty(data.get("mobilePhone") or data.get("phoneNumber") or data.get("phone")),
             phone_confirmed=bool(data.get("phoneConfirmed", False)),
             loyalty_card_number=_str_or_empty(data.get("cardNumber") or data.get("loyaltyCardNumber")),
             raw=dict(data),
@@ -341,6 +343,23 @@ class PickingAdjustment:
         )
 
 
+def extract_category_slug(navigate_url: str) -> str:
+    """Extract Rossmann product category slug from `navigateUrl` (e.g. `.../Produkt/Szampony-w-plynie/...`)."""
+    url = (navigate_url or "").strip()
+    if not url:
+        return ""
+    lower = url.lower()
+    marker = "/produkt/"
+    pos = lower.find(marker)
+    if pos < 0:
+        return ""
+    rest = url[pos + len(marker) :].strip("/")
+    parts = rest.split("/")
+    if len(parts) >= 2 and parts[0]:
+        return parts[0].strip()
+    return ""
+
+
 @dataclass(frozen=True)
 class OrderProduct:
     """Single line item inside `productsSummary.products` (both offline and online orders)."""
@@ -355,6 +374,8 @@ class OrderProduct:
     total_price: Decimal
     navigate_url: str = ""
     picture: str = ""
+    is_food: bool | None = None
+    category_slug: str = ""
     picking_details: PickingAdjustment | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -391,6 +412,8 @@ class OrderProduct:
         total_price = parse_decimal(total_price_raw) if total_price_raw is not None else (unit_price * qty)
         pic = data.get("picture")
         pic_url = _str_or_empty(pic.get("url") if isinstance(pic, Mapping) else pic)
+        nav_url = _str_or_empty(data.get("navigateUrl"))
+        is_food_raw = data.get("isFood")
         return cls(
             product_id=_str_or_empty(data.get("id") or data.get("rossmannId") or data.get("evoId")),
             brand=_str_or_empty(data.get("brand")),
@@ -400,8 +423,10 @@ class OrderProduct:
             quantity=qty,
             unit_price=unit_price,
             total_price=total_price,
-            navigate_url=_str_or_empty(data.get("navigateUrl")),
+            navigate_url=nav_url,
             picture=pic_url,
+            is_food=bool(is_food_raw) if is_food_raw is not None else None,
+            category_slug=extract_category_slug(nav_url),
             picking_details=PickingAdjustment.from_api(data.get("orderPickingDetails")),
             raw=dict(data),
         )
@@ -524,6 +549,7 @@ class OfflineOrderDetail:
     transaction_id: str
     date_add_raw: str
     date_add: dt.datetime | None
+    cash_register_number: str = ""
     cash_register_machine_number: str = ""
     ticket_number: str = ""
     shop_number: str = ""
@@ -543,6 +569,7 @@ class OfflineOrderDetail:
             transaction_id=_str_or_empty(data.get("transactionId")),
             date_add_raw=date_raw,
             date_add=parse_datetime(date_raw),
+            cash_register_number=_str_or_empty(data.get("cashRegisterNumber")),
             cash_register_machine_number=_str_or_empty(data.get("cashRegisterMachineNumber")),
             ticket_number=_str_or_empty(data.get("ticketNumber")),
             shop_number=_str_or_empty(data.get("shopNumber")),
@@ -618,6 +645,8 @@ class NormalizedReceiptItem:
     total_price: Decimal
     url: str = ""
     picture_url: str = ""
+    is_food: bool | None = None
+    category_slug: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -632,6 +661,8 @@ class NormalizedReceiptItem:
             "total_price": float(self.total_price),
             "url": self.url,
             "picture_url": self.picture_url,
+            "is_food": self.is_food,
+            "category_slug": self.category_slug,
         }
 
 

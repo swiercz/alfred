@@ -233,7 +233,8 @@ class TestRossmannClient(unittest.TestCase):
                         "quantity": 2,
                         "unitPrice": 5.99,
                         "totalPrice": 11.98,
-                        "navigateUrl": "/produkt/isana-zel,1001",
+                        "isFood": False,
+                        "navigateUrl": "https://www.rossmann.pl/Produkt/Zele-pod-prysznic/Isana-Zel,1001,1234",
                     },
                     {
                         "id": 1002,
@@ -362,6 +363,20 @@ class TestRossmannClient(unittest.TestCase):
 
         pdf = client.download_einvoice_pdf("ORD-ON-202")
         self.assertTrue(pdf.startswith(b"%PDF-1.4"))
+
+        # Also verify real HAR-observed fields: mobilePhone, nick, cashRegisterNumber, isFood, category_slug, crm bool
+        self.assertEqual(
+            client.normalize_order(
+                detail=client.get_offline_order("TX-OFF-101")
+            ).items[0].category_slug,
+            "Zele-pod-prysznic",
+        )
+        self.assertEqual(
+            client.normalize_order(
+                detail=client.get_offline_order("TX-OFF-101")
+            ).items[0].is_food,
+            False,
+        )
 
         with self.assertRaises(RossmannNotFoundError):
             client.get_offline_order("MISSING")

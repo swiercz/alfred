@@ -381,9 +381,14 @@ class RossmannClient:
     def get_crm_info(self) -> dict[str, Any]:
         """Fetch Klub Rossmann / CRM user metadata (`GET /usr/api/users/crm`)."""
         payload = self._authed_get_json("/usr/api/users/crm", context="Dane CRM")
-        if isinstance(payload, Mapping) and isinstance(payload.get("data"), Mapping):
-            return dict(payload["data"])
-        return dict(payload) if isinstance(payload, Mapping) else {"raw": payload}
+        if isinstance(payload, Mapping):
+            inner = payload.get("data")
+            if isinstance(inner, Mapping):
+                return dict(inner)
+            if isinstance(inner, bool):
+                return {"is_crm_member": inner}
+            return dict(payload)
+        return {"raw": payload}
 
     # ------------------------------------------------------------------
     # Purchase History (In-store Offline + Online + Rossmann GO)
@@ -595,6 +600,8 @@ class RossmannClient:
                     total_price=p.effective_total_price,
                     url=p.navigate_url,
                     picture_url=p.picture,
+                    is_food=p.is_food,
+                    category_slug=p.category_slug,
                 )
                 for p in detail.products
                 if p.effective_quantity > 0
@@ -614,7 +621,7 @@ class RossmannClient:
                 status=summary.status if summary else "Zrealizowane",
                 shop_number=detail.shop_number,
                 ticket_number=detail.ticket_number,
-                cash_register_number=detail.cash_register_machine_number,
+                cash_register_number=detail.cash_register_machine_number or detail.cash_register_number,
                 can_download_invoice=False,
                 items=items,
                 discounts=ps.discounts,
@@ -651,6 +658,8 @@ class RossmannClient:
                     total_price=p.effective_total_price,
                     url=p.navigate_url,
                     picture_url=p.picture,
+                    is_food=p.is_food,
+                    category_slug=p.category_slug,
                 )
                 for p in detail.products
                 if p.effective_quantity > 0

@@ -1496,6 +1496,7 @@
                 <option value="all">Wszystkie źródła</option>
                 <option value="eparagon_lidl">🟡 Lidl Plus (e-paragon)</option>
                 <option value="eparagon_biedronka">🐞 Biedronka (e-paragon)</option>
+                <option value="eparagon_rossmann">💄 Rossmann PL (e-paragon)</option>
                 <option value="receipt">🧾 Paragon (OCR)</option>
                 <option value="invoice">📄 Faktura</option>
                 <option value="payment_confirmation">🏦 Potwierdzenie płatności</option>
@@ -1725,8 +1726,8 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>🏪 Automatyczne E-Paragony — Lidl Plus &amp; Moja Biedronka</h2>
-                <div class="muted-note mt-4">Podłącz konta <strong>Lidl Plus (PL)</strong> oraz <strong>Moja Biedronka</strong> dla domowników (każdy domownik może mieć własne konto). Alfred automatycznie pobiera e-paragony, zapisuje dokładne pozycje z wagą/sztukami i rabatami, deduplikuje względem paragonów OCR, archiwizuje oryginał w <code>/data/assets/receipts/</code> i aktualizuje pamięć L3 (<code>finance</code>).</div>
+                <h2>🏪 Automatyczne E-Paragony — Lidl Plus, Moja Biedronka &amp; Rossmann PL</h2>
+                <div class="muted-note mt-4">Podłącz konta <strong>Lidl Plus (PL)</strong>, <strong>Moja Biedronka</strong> oraz <strong>Rossmann PL</strong> dla domowników (każdy domownik może mieć własne konto). Alfred automatycznie pobiera e-paragony i historię zakupów (stacjonarnych i online), zapisuje dokładne pozycje z wagą/sztukami i rabatami, deduplikuje względem paragonów OCR, archiwizuje oryginał w <code>/data/assets/receipts/</code> i aktualizuje pamięć L3 (<code>finance</code>).</div>
               </div>
               <div class="btn-row">
                 <select id="er-sync-days" class="select-sm" title="Zakres czasowy historii (backfill) dla zaznaczonych kont e-paragonów">
@@ -1747,6 +1748,7 @@
                 <option value="">🏪 Wszystkie sieci</option>
                 <option value="lidl">🟡 Lidl Plus</option>
                 <option value="biedronka">🐞 Moja Biedronka</option>
+                <option value="rossmann">💄 Rossmann PL</option>
               </select>
               <select id="er-filter-status" class="select-sm" title="Filtruj po statusie konta">
                 <option value="">Wszystkie statusy</option>
@@ -1764,6 +1766,7 @@
                 <button type="button" class="chip" data-er-sel-preset="all">☑️ Wszystkie widoczne</button>
                 <button type="button" class="chip" data-er-sel-preset="lidl">🟡 Tylko Lidl</button>
                 <button type="button" class="chip" data-er-sel-preset="biedronka">🐞 Tylko Biedronka</button>
+                <button type="button" class="chip" data-er-sel-preset="rossmann">💄 Tylko Rossmann</button>
                 <button type="button" class="chip" data-er-sel-preset="none">☐ Odznacz</button>
                 <span id="er-selected-count-pill" class="pill pill-blue">Zaznaczono: 0</span>
               </div>
@@ -1782,8 +1785,8 @@
           <div class="card mt-12">
             <div class="card-header">
               <div>
-                <h2 id="er-form-heading">➕ Podłącz lub edytuj konto Lidl Plus / Moja Biedronka</h2>
-                <div class="muted-note mt-4">Obsługiwane są 3 tryby: <strong>OAuth2 PKCE</strong> (logowanie w Twojej przeglądarce → wklej link zwrotny lub <code>refresh_token</code>), <strong>Token sesyjny / API</strong> (Bearer + opcjonalny niestandardowy endpoint) oraz <strong>Automatyczna skrzynka IMAP</strong> (100% odporne na zmiany API i Cloudflare — automatyczne czytanie e-paragonów z maila).</div>
+                <h2 id="er-form-heading">➕ Podłącz lub edytuj konto Lidl Plus / Moja Biedronka / Rossmann PL</h2>
+                <div class="muted-note mt-4">Obsługiwane są 4 tryby: <strong>Logowanie Rossmann PL</strong> (e-mail + hasło → zapisywana jest wyłącznie odświeżana sesja JWT, nigdy hasło), <strong>OAuth2 PKCE</strong> (Lidl Plus / Biedronka — logowanie w Twojej przeglądarce), <strong>Token sesyjny / API</strong> (Bearer) oraz <strong>Automatyczna skrzynka IMAP</strong>.</div>
               </div>
               <button type="button" id="btn-er-form-reset" class="btn btn-secondary btn-sm hidden">✖ Anuluj edycję</button>
             </div>
@@ -1797,13 +1800,15 @@
                   <select id="er-provider">
                     <option value="lidl">🟡 Lidl Plus (PL)</option>
                     <option value="biedronka">🐞 Moja Biedronka</option>
+                    <option value="rossmann">💄 Rossmann PL (Klub Rossmann)</option>
                   </select>
                 </label>
                 <label>
                   Tryb połączenia
                   <select id="er-auth-mode">
-                    <option value="oauth_token">🔐 OAuth2 PKCE / Refresh Token (zalecane dla Lidl Plus)</option>
-                    <option value="imap_email">📧 Automatyczna skrzynka IMAP (niezawodne dla Biedronki i Lidla)</option>
+                    <option value="oauth_token">🔐 OAuth2 PKCE / Refresh Token (Lidl Plus / Biedronka)</option>
+                    <option value="credentials">💄 Logowanie Rossmann PL (e-mail + hasło → sesja JWT)</option>
+                    <option value="imap_email">📧 Automatyczna skrzynka IMAP (Biedronka / Lidl / Rossmann)</option>
                     <option value="session_token">🔑 Token sesyjny Bearer / własny endpoint API</option>
                   </select>
                 </label>
@@ -1910,6 +1915,29 @@
                 </div>
               </div>
 
+              <!-- Mode D: Rossmann PL Direct Auth V5 Login (stores ONLY rotating JWT, never plaintext password) -->
+              <div id="er-mode-rossmann" class="subcard mt-12 hidden">
+                <div class="dbg-sec-title">💄 Logowanie do konta Rossmann PL / Klub Rossmann</div>
+                <div class="muted-note mt-4">Podaj e-mail i hasło z <code>rossmann.pl</code>. Alfred zaloguje się przez oficjalne API Auth V5 (<code>POST /auth/token</code>), pobierze i <strong>zapisze wyłącznie odświeżany token JWT</strong> (hasło <strong>nie jest</strong> zapisywane w bazie) oraz od razu zsynchronizuje zakupy stacjonarne i online. Alternatywnie w trybie <em>Token sesyjny Bearer</em> możesz wkleić sam JWT z przeglądarki.</div>
+                <div class="controls-grid mt-8">
+                  <label>
+                    Login / e-mail Rossmann
+                    <input type="email" id="er-rossmann-user" placeholder="twoj.email@domena.pl" autocomplete="username" />
+                  </label>
+                  <label>
+                    Hasło Rossmann (jednorazowe — nie zapisujemy)
+                    <input type="password" id="er-rossmann-pass" placeholder="••••••••" autocomplete="current-password" />
+                  </label>
+                  <label>
+                    Bazowy URL API (opcjonalnie)
+                    <input type="text" id="er-rossmann-base" placeholder="https://www.rossmann.pl" />
+                  </label>
+                </div>
+                <div class="btn-row mt-8">
+                  <button type="button" id="btn-er-rossmann-login" class="btn btn-primary btn-sm">🔐 Zaloguj do Rossmann PL i połącz konto</button>
+                </div>
+              </div>
+
               <!-- Mode C: Automatic IMAP Email Inbox -->
               <div id="er-mode-imap" class="subcard mt-12 hidden">
                 <div class="dbg-sec-title">📧 Automatyczne pobieranie e-paragonów ze skrzynki IMAP (SSL/TLS)</div>
@@ -1948,8 +1976,8 @@
           <div class="card mt-12">
             <div class="card-header">
               <div>
-                <h2>📥 Szybki import plików e-paragonów (JSON / HTML z Biedronki, Lidla lub e-Paragony MF)</h2>
-                <div class="muted-note mt-4">Aplikacja <strong>Moja Biedronka</strong> i <strong>Lidl Plus</strong> pozwalają udostępnić lub pobrać e-paragon jako plik <code>.json</code> albo <code>.html</code>. Przeciągnij tu jeden lub wiele plików naraz — Alfred odczyta wszystkie pozycje z wagą/sztukami i uniknie duplikatów.</div>
+                <h2>📥 Szybki import plików e-paragonów (JSON / HTML z Biedronki, Lidla, Rossmanna lub e-Paragony MF)</h2>
+                <div class="muted-note mt-4">Aplikacje <strong>Moja Biedronka</strong>, <strong>Lidl Plus</strong> oraz klient <strong>Rossmann PL</strong> pozwalają pobrać e-paragon lub historię jako plik <code>.json</code> albo <code>.html</code>. Przeciągnij tu jeden lub wiele plików naraz — Alfred odczyta wszystkie pozycje z wagą/sztukami i uniknie duplikatów.</div>
               </div>
             </div>
             <div class="btn-row mt-8" style="flex-wrap:wrap;align-items:center">
@@ -1957,6 +1985,7 @@
                 <option value="">🔍 Auto-wykryj sieć</option>
                 <option value="biedronka">🐞 Moja Biedronka</option>
                 <option value="lidl">🟡 Lidl Plus</option>
+                <option value="rossmann">💄 Rossmann PL</option>
               </select>
               <select id="er-imp-payer" style="width:130px">
                 <option value="przemek">Płatnik: Przemek</option>

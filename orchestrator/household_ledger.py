@@ -163,7 +163,7 @@ _EXPENSE_CAT_KEYWORDS: dict[str, tuple[str, ...]] = {
         "media", "castorama", "leroy", "ikea", "obi", "remont", "kredyt", "hipotek", "ubezpieczen", "rachun", "opłat", "oplat",
     ),
     "przedszkole i dziecko": ("przedszkol", "maple bear", "czeszne", "czesne", "romek", "romk", "dzieck", "zajęci", "zajeci", "zabawk", "smyk"),
-    "zdrowie": ("aptek", "lekarz", "dentyst", "stomatolog", "badani", "alablaborat", "diagnostyk", "leki", "fizjo", "okulist", "recept"),
+    "zdrowie": ("aptek", "lekarz", "dentyst", "stomatolog", "badani", "alablaborat", "diagnostyk", "leki", "fizjo", "okulist", "recept", "rossmann", "hebe", "drogeri", "super-pharm"),
     "transport i auto": ("paliw", "orlen", "bp ", "shell", "circle k", "moya", "mechanik", "warsztat", "opony", "myjni", "parking", "autostrad", "uber", "bolt", "bilet", "pkp", "mpk", "oc/ac"),
     "rozrywka i wyjścia": ("restaurac", "trattori", "pizzeri", "bistro", "kawiarni", "cukierni", "pizz", "sushi", "burger", "ramen", "kino", "teatr", "koncert", "kregl", "kręgl", "wakacj", "hotel", "wycieczk", "bar ", "pub", "wolt", "pyszne", "glovo"),
     "ubrania": ("ubrani", "buty", "zara", "hm", "h&m", "reserved", "ccc", "decathlon", "kurtk", "spodni", "koszul"),

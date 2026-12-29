@@ -127,6 +127,17 @@ class _FakeCursor:
             now,
             now,
             ex.get("beneficiary", "wspolne"),
+            ex.get("expense_section", "purchases"),
+            ex.get("document_type", "ereceipt"),
+            ex.get("document_number", ""),
+            ex.get("vehicle_id"),
+            ex.get("vehicle_expense_type", ""),
+            ex.get("odometer_km"),
+            ex.get("fuel_liters"),
+            ex.get("valid_until"),
+            "",
+            "",
+            ex.get("payer_splits") or [],
         )
 
     @staticmethod
@@ -157,7 +168,7 @@ class _FakeCursor:
     def execute(self, sql: str, params=()) -> None:
         q = " ".join(sql.split()).lower()
         self._rows = []
-        if "from expenses where external_receipt_key" in q:
+        if "from expenses" in q and "external_receipt_key" in q:
             key = params[0]
             for ex in self.pg.expenses:
                 if ex.get("external_receipt_key") == key:
@@ -165,6 +176,12 @@ class _FakeCursor:
                         self._rows = [(ex["expense_id"],)]
                     else:
                         self._rows = [self._exp_tuple(ex)]
+                    return
+        elif "from expenses e" in q and "where e.expense_id = %s" in q:
+            eid = int(params[0])
+            for ex in self.pg.expenses:
+                if ex["expense_id"] == eid:
+                    self._rows = [self._exp_tuple(ex)]
                     return
         elif "select expense_id from expenses where expense_date = %s" in q:
             p_date, tot, kw1, kw2 = params
@@ -186,19 +203,28 @@ class _FakeCursor:
                 "merchant": params[4],
                 "scope": params[5],
                 "paid_by": params[6],
-                "beneficiary": params[7],
-                "expense_date": params[8],
-                "source": params[9],
-                "receipt_asset_uri": params[10],
-                "external_receipt_key": params[11],
-                "recurring_id": params[12],
-                "recurring_period_key": params[13],
-                "items": json.loads(params[14]) if isinstance(params[14], str) else params[14],
-                "notes": params[15],
+                "payer_splits": json.loads(params[7]) if isinstance(params[7], str) else (params[7] or []),
+                "beneficiary": params[8],
+                "expense_date": params[9],
+                "source": params[10],
+                "expense_section": params[11],
+                "document_type": params[12],
+                "document_number": params[13],
+                "receipt_asset_uri": params[14],
+                "external_receipt_key": params[15],
+                "recurring_id": params[16],
+                "recurring_period_key": params[17],
+                "vehicle_id": params[18],
+                "vehicle_expense_type": params[19],
+                "odometer_km": params[20],
+                "fuel_liters": params[21],
+                "valid_until": params[22],
+                "items": json.loads(params[23]) if isinstance(params[23], str) else (params[23] or []),
+                "notes": params[24],
                 "l3_fact_id": None,
             }
             self.pg.expenses.append(row)
-            self._rows = [self._exp_tuple(row)]
+            self._rows = [(eid,)]
         elif "from shopping_items where item_id = %s" in q:
             iid = int(params[0])
             for it in self.pg.shopping_items:
@@ -850,7 +876,7 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         # 1. List accounts & providers
         listed = ext.list_ereceipt_accounts()
         self.assertTrue(listed["ok"])
-        self.assertEqual([p["id"] for p in listed["providers"]], ["lidl", "biedronka"])
+        self.assertEqual([p["id"] for p in listed["providers"]], ["lidl", "biedronka", "rossmann"])
 
         # 2. OAuth init + complete (with sync_now=False)
         init_res = ext.start_ereceipt_oauth({"provider": "lidl", "owner_id": "marta", "label": "Lidl Marta"})
@@ -1051,6 +1077,189 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         self.assertEqual(res["synced_accounts"], 2)
         self.assertEqual(res["saved_new"], 4)
         self.assertEqual(res["skipped_duplicate"], 2)
+
+    def test_rossmann_login_sync_token_rotation_dedup_and_file_import(self) -> None:
+        """Rossmann PL integrates via libs/rossmann-client: JWT-only storage, sync, token rotation, dedup, and JSON import."""
+        from orchestrator.ereceipts import (
+            _import_rossmann_client,
+            parse_eparagon_file,
+        )
+
+        rc = _import_rossmann_client()
+        future_exp = int((dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=2)).timestamp())
+
+        def _make_jwt(sub: str, exp: int, ver: int = 1) -> str:
+            h = base64.urlsafe_b64encode(b'{"alg":"HS256"}').rstrip(b"=").decode("ascii")
+            b = base64.urlsafe_b64encode(json.dumps({"unique_name": sub, "exp": exp, "v": ver}).encode("utf-8")).rstrip(b"=").decode("ascii")
+            return f"{h}.{b}.sig"
+
+        tok1 = _make_jwt("marta@example.com", future_exp, 1)
+        tok2 = _make_jwt("marta@example.com", future_exp + 3600, 2)
+
+        # 1. Parse raw HAR-shaped Rossmann offline detail JSON + rossmann-client export JSON
+        raw_har_offline = {
+            "transactionId": 4497445398,
+            "dateAdd": "2026-10-17T14:18:00",
+            "ticketNumber": 6470,
+            "cashRegisterNumber": 1957,
+            "cashRegisterMachineNumber": 57,
+            "shopNumber": 1427,
+            "storeAddress": {"street": "Testowa", "city": "Wrocław", "zipCode": "50-001"},
+            "productsSummary": {
+                "productsAmount": 2,
+                "products": [
+                    {
+                        "id": 181829,
+                        "brand": "Genuss Plus",
+                        "name": "Stevia ",
+                        "caption": "słodzik w tabletkach",
+                        "unit": "100 szt.",
+                        "unitPrice": 7.99,
+                        "quantity": 1,
+                        "totalPrice": 7.99,
+                        "isFood": False,
+                        "navigateUrl": "https://www.rossmann.pl/Produkt/Cukry-i-slodziki/Genuss-Plus,181829,14083",
+                    },
+                    {
+                        "id": 2125239,
+                        "brand": "OnlyBio Hair In Balance",
+                        "name": "Repair ",
+                        "caption": "szampon do włosów",
+                        "unit": "400 ml",
+                        "unitPrice": 26.99,
+                        "quantity": 1,
+                        "totalPrice": 26.99,
+                        "isFood": False,
+                        "navigateUrl": "https://www.rossmann.pl/Produkt/Szampony-w-plynie/OnlyBio,2125239,13177",
+                    },
+                ],
+            },
+            "paymentSummary": {
+                "productsCost": 34.98,
+                "deliveryCost": 0,
+                "sumOfDiscount": 0,
+                "discounts": [],
+                "totalPrice": 34.98,
+                "payments": [{"name": "Karta płatnicza", "value": 34.98, "isSuccessPayment": True}],
+            },
+        }
+        parsed_raw = parse_eparagon_file(json.dumps(raw_har_offline).encode("utf-8"), filename="rossmann_4497445398.json")
+        self.assertEqual(len(parsed_raw), 1)
+        self.assertEqual(parsed_raw[0].provider, "rossmann")
+        self.assertEqual(parsed_raw[0].external_key, "rossmann:offline:4497445398")
+        self.assertEqual(parsed_raw[0].total_amount, Decimal("34.98"))
+        self.assertEqual(len(parsed_raw[0].items), 2)
+        self.assertIn("OnlyBio", parsed_raw[0].items[1]["name"])
+
+        export_payload = {
+            "provider": "rossmann",
+            "count": 1,
+            "receipts": [
+                {
+                    "provider": "rossmann",
+                    "kind": "online",
+                    "external_id": "ORD-99",
+                    "external_key": "rossmann:online:ORD-99",
+                    "merchant": "Rossmann.pl",
+                    "purchase_date": "2026-12-22",
+                    "purchase_datetime": "2026-12-22T10:00:00",
+                    "total_amount": 42.50,
+                    "discount_total": 5.00,
+                    "currency": "PLN",
+                    "items": [{"full_name": "Elmex Pasta 75 ml", "quantity": 2, "unit_price": 21.25, "total_price": 42.50}],
+                }
+            ],
+        }
+        parsed_exp = parse_eparagon_file(json.dumps(export_payload).encode("utf-8"), filename="export.json")
+        self.assertEqual(len(parsed_exp), 1)
+        self.assertEqual(parsed_exp[0].external_key, "rossmann:online:ORD-99")
+        self.assertEqual(parsed_exp[0].discount_total, Decimal("5.00"))
+
+        # 2. AdminExtensions login_rossmann_ereceipt_account -> saves JWT ONLY (never password!)
+        pg = _FakePg()
+        assets = _FakeAssetStore()
+        ctx = types.SimpleNamespace(
+            pg=pg,
+            debug_mode=True,
+            asset_store=assets,
+            privacy_store=types.SimpleNamespace(_r=_FakeRedis()),
+            hot_cache=None,
+            _job_tracker=None,
+            signal_connector=None,
+        )
+        ext = AdminExtensions(ctx)  # type: ignore[arg-type]
+
+        with patch(
+            "orchestrator.ereceipts.login_rossmann_account",
+            return_value={"access_token": tok1, "expires_at": future_exp, "username": "marta@example.com", "api_base_url": "https://www.rossmann.pl"},
+        ):
+            login_res = ext.login_rossmann_ereceipt_account(
+                {
+                    "username": "marta@example.com",
+                    "password": "SUPER_SECRET_PASSWORD",
+                    "owner_id": "marta",
+                    "label": "Rossmann Marta",
+                    "sync_now": False,
+                }
+            )
+        self.assertTrue(login_res["ok"])
+        aid = int(login_res["account"]["account_id"])
+        self.assertEqual(login_res["account"]["provider"], "rossmann")
+        self.assertEqual(login_res["account"]["auth_mode"], "credentials")
+        self.assertEqual(login_res["account"]["status"], "connected")
+        stored_raw = pg.get_receipt_provider_account(aid, include_secrets=True)
+        assert stored_raw is not None
+        self.assertEqual(stored_raw["credentials"]["access_token"], tok1)
+        self.assertNotIn("password", stored_raw["credentials"])
+
+        # 3. Sync via EReceiptSyncService + RossmannClient (verifies token rotation persistence + dedup)
+        class _FakeRossClient:
+            def __init__(self, on_session_update=None) -> None:
+                self.on_session_update = on_session_update
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+            def iter_history(self, **kw):
+                if self.on_session_update:
+                    self.on_session_update(rc.AuthSession(access_token=tok2, username="marta@example.com"))
+                yield rc.OrderSummary.from_api(
+                    {
+                        "transactionId": "4497445398",
+                        "orderDate": "2026-10-17T14:18:00",
+                        "orderType": 7,
+                        "orderTypeName": "Zakupy stacjonarne",
+                        "status": "Zrealizowane",
+                        "price": 34.98,
+                    }
+                )
+
+            def get_order_detail(self, sm):
+                return rc.OfflineOrderDetail.from_api(raw_har_offline)
+
+            def normalize_order(self, **kw):
+                return rc.RossmannClient.normalize_order(**kw)
+
+        svc = EReceiptSyncService(pg=pg, asset_store=assets)
+        with patch.object(rc.RossmannClient, "from_token", side_effect=lambda *a, **kw: _FakeRossClient(on_session_update=kw.get("on_session_update"))):
+            r1 = svc.sync_account(aid, days=365)
+            r2 = svc.sync_account(aid, days=365)
+
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["saved_new"], 1)
+        self.assertEqual(r2["saved_new"], 0)
+        self.assertEqual(r2["skipped_duplicate"], 1)
+        self.assertEqual(len(pg.expenses), 1)
+        self.assertEqual(pg.expenses[0]["source"], "eparagon_rossmann")
+        self.assertEqual(pg.expenses[0]["category"], "zdrowie")
+        self.assertEqual(pg.expenses[0]["paid_by"], "marta")
+        # Rotated token tok2 persisted!
+        stored_after = pg.get_receipt_provider_account(aid, include_secrets=True)
+        assert stored_after is not None
+        self.assertEqual(stored_after["credentials"]["access_token"], tok2)
 
 
 if __name__ == "__main__":
