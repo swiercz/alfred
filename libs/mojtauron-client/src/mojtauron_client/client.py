@@ -728,6 +728,7 @@ class MojTauronClient:
         date_to: dt.date | None = None,
         client_number: str = "",
         include_forecasts: bool = True,
+        include_credit_notes: bool = True,
         max_pages: int = 80,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> Iterator[MojTauronInvoice]:
@@ -801,7 +802,9 @@ class MojTauronClient:
                     if not isinstance(raw_row, Mapping):
                         continue
                     inv = MojTauronInvoice.from_api(raw_row, account=acc, download_key=acc.download_key)
-                    if inv.effective_amount <= Decimal("0.00"):
+                    if inv.effective_amount == Decimal("0.00"):
+                        continue
+                    if inv.effective_amount < Decimal("0.00") and not include_credit_notes:
                         continue
                     if inv.is_forecast and not include_forecasts:
                         continue

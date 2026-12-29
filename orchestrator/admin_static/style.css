@@ -6119,8 +6119,141 @@ select option:disabled {
 .util-insight-item.tone-err { border-color: rgba(244, 63, 94, 0.42); background: rgba(244, 63, 94, 0.06); }
 .util-insight-item.tone-info { border-color: rgba(56, 189, 248, 0.32); background: rgba(56, 189, 248, 0.05); }
 
+.util-leg-swatch.util-leg-forecast {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.28),
+    rgba(255, 255, 255, 0.28) 3px,
+    rgba(245, 158, 11, 0.72) 3px,
+    rgba(245, 158, 11, 0.72) 6px
+  );
+  border: 1px solid rgba(251, 191, 36, 0.7);
+}
+.util-bar-cur.is-partial-forecast {
+  box-shadow: inset 0 5px 0 rgba(251, 191, 36, 0.65), 0 4px 14px rgba(2, 132, 199, 0.24);
+}
+.util-bar-cur.metric-wear_kwh.is-forecast {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.24),
+    rgba(255, 255, 255, 0.24) 5px,
+    transparent 5px,
+    transparent 10px
+  ), linear-gradient(180deg, #facc15 0%, #d97706 100%);
+}
+.util-bar-cur.metric-cost_pln.is-forecast {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.24),
+    rgba(255, 255, 255, 0.24) 5px,
+    transparent 5px,
+    transparent 10px
+  ), linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+}
+.util-bar-cur.metric-unit_price_kwh.is-forecast {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.24),
+    rgba(255, 255, 255, 0.24) 5px,
+    transparent 5px,
+    transparent 10px
+  ), linear-gradient(180deg, #a78bfa 0%, #7c3aed 100%);
+}
+
+/* Semi-Annual Settlements Reconciliation Grid (TAURON Jan/Jul) */
+.util-settlements-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(305px, 1fr));
+  gap: 12px;
+}
+.util-settle-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 11px;
+  background: rgba(15, 23, 42, 0.68);
+  border: 1px solid rgba(51, 65, 85, 0.78);
+  border-left: 3.5px solid #38bdf8;
+}
+.util-settle-card.is-open {
+  border-left-color: #fbbf24;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.07), rgba(15, 23, 42, 0.72));
+}
+.util-settle-card.is-overpay {
+  border-left-color: #34d399;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.07), rgba(15, 23, 42, 0.72));
+}
+.util-settle-card.is-underpay {
+  border-left-color: #f59e0b;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.05), rgba(15, 23, 42, 0.72));
+}
+.util-settle-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.util-settle-title {
+  font-weight: 700;
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.util-settle-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.42);
+  border: 1px solid rgba(51, 65, 85, 0.48);
+}
+.util-settle-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+}
+.util-settle-lbl {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.util-settle-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  border-top: 1px solid rgba(51, 65, 85, 0.45);
+  padding-top: 7px;
+  margin-top: auto;
+}
+
+.rec-semi-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(250, 204, 21, 0.14);
+  color: #fde047;
+  border: 1px solid rgba(250, 204, 21, 0.38);
+}
+.exp-amt-credit {
+  color: #34d399;
+}
+
 @media (max-width: 760px) {
   .util-dock-toggles { margin-left: 0; }
   .util-y-axis,
   .util-plot-area { height: 210px; }
+  .util-settlements-grid { grid-template-columns: 1fr; }
+  .util-settle-stats { grid-template-columns: 1fr; }
 }

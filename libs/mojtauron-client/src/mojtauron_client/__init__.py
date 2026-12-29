@@ -27,9 +27,11 @@ from .models import (
     match_consumption_to_invoices,
     parse_tauron_date,
     parse_tauron_decimal,
+    reconcile_tauron_bundles,
+    split_tauron_bundle_signature,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
@@ -55,4 +57,6 @@ __all__ = [
     "parse_keycloak_login_page",
     "parse_tauron_date",
     "parse_tauron_decimal",
+    "reconcile_tauron_bundles",
+    "split_tauron_bundle_signature",
 ]

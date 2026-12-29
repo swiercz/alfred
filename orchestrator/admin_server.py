@@ -11692,6 +11692,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             include_forecasts=(qs.get("include_forecasts") or ["1"])[0].lower() not in ("0", "false", "no"),
                             include_interest_notes=(qs.get("include_interest_notes") or ["0"])[0].lower() in ("1", "true", "yes"),
                             allocation_mode=(qs.get("allocation_mode") or ["period"])[0],
+                            agreement_number=(qs.get("agreement_number") or [""])[0],
                             scope=(qs.get("scope") or [""])[0],
                         )
                     )

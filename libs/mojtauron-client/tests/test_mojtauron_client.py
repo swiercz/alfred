@@ -24,6 +24,8 @@ from mojtauron_client import (
     match_consumption_to_invoices,
     parse_energy_consumption_payload,
     parse_keycloak_login_page,
+    reconcile_tauron_bundles,
+    split_tauron_bundle_signature,
 )
 from mojtauron_client.client import _HttpResponse
 
@@ -265,6 +267,154 @@ class TestMojTauronClient(unittest.TestCase):
         # Session deserialization from browser Cookie string fallback
         s = MojTauronSession.from_dict({"cookie": "ASP.NET_SessionId=abc; KEYCLOAK_IDENTITY=xyz"})
         self.assertEqual(len(s.cookies), 2)
+
+    def test_semi_annual_tounicode_pdf_and_bundle_reconciliation(self) -> None:
+        # 1. Bundle signature splitting
+        self.assertEqual(split_tauron_bundle_signature("E/TM2/UG214823/0002/26"), ("E/TM2/UG214823/0002/26", None))
+        self.assertEqual(split_tauron_bundle_signature("E/TM2/UG214823/0002/26/3"), ("E/TM2/UG214823/0002/26", 3))
+
+        # 2. Pure-stdlib ToUnicode CMap CID-hex PDF decoding + semi-annual TAURON table parsing
+        sample_text = (
+            "PPE 590322415103789403 za okres od 15.01.2026 do 14.07.2026 "
+            "Twoje zużycie Odczyt Zdalny z dnia 14.07.2026 2 371 kWh "
+            "1. Sprzedaż energii elektrycznej 1 200,00 zł 2. Dystrybucja energii elektrycznej 1 250,20 zł "
+            "3. Wynik rozliczenia (1+2) 2 450,20 zł "
+            "4. Wartość prognozy z poprzedniej faktury -2 453,57 zł "
+            "Nadpłata (3+4) -3,37 zł "
+            "Informacje o wystawionych prognozach "
+            "E/TM2/UG214823/0002/26/1 15.07.2026 - 31.08.2026 482 518,40 "
+            "E/TM2/UG214823/0002/26/2 01.09.2026 - 30.09.2026 303 330,10 "
+            "E/TM2/UG214823/0002/26/3 01.10.2026 - 31.10.2026 312 340,20 "
+            "E/TM2/UG214823/0002/26/4 01.11.2026 - 30.11.2026 303 330,10 "
+            "E/TM2/UG214823/0002/26/5 01.12.2026 - 31.12.2026 312 340,20"
+        )
+        uniq_chars = sorted(set(sample_text))
+        char_to_cid = {ch: idx + 1 for idx, ch in enumerate(uniq_chars)}
+        bf_lines = [f"<{cid:04X}> <{ord(ch):04X}>" for ch, cid in char_to_cid.items()]
+        cmap_stream = (
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+            f"{len(bf_lines)} beginbfchar\n" + "\n".join(bf_lines) + "\nendbfchar\nendcmap end end"
+        ).encode("ascii")
+        hex_payload = "".join(f"{char_to_cid[ch]:04X}" for ch in sample_text)
+        content_stream = f"BT /F1 10 Tf <{hex_payload}> Tj ET".encode("ascii")
+        cid_pdf = (
+            b"%PDF-1.4\n"
+            b"1 0 obj << /Type /Font /ToUnicode 2 0 R >> endobj\n"
+            b"2 0 obj << /Filter /FlateDecode >>\nstream\n" + zlib.compress(cmap_stream) + b"\nendstream\nendobj\n"
+            b"3 0 obj << /Resources << /Font << /F1 1 0 R >> >> >> endobj\n"
+            b"4 0 obj << /Filter /FlateDecode >>\nstream\n" + zlib.compress(content_stream) + b"\nendstream\nendobj\n%%EOF"
+        )
+        det = extract_invoice_details_from_pdf_bytes(cid_pdf)
+        self.assertEqual(det["period_start"], dt.date(2026, 1, 15))
+        self.assertEqual(det["period_end"], dt.date(2026, 7, 14))
+        self.assertEqual(det["settlement_actual_kwh"], Decimal("2371"))
+        self.assertEqual(det["settlement_actual_cost_pln"], Decimal("2450.20"))
+        self.assertEqual(det["settlement_prior_forecast_pln"], Decimal("2453.57"))
+        self.assertEqual(det["settlement_balance_pln"], Decimal("-3.37"))
+        self.assertEqual(len(det["forecast_schedule"]), 5)
+        self.assertEqual(det["forecast_schedule"]["E/TM2/UG214823/0002/26/1"]["period_start"], dt.date(2026, 7, 15))
+        self.assertEqual(det["forecast_schedule"]["E/TM2/UG214823/0002/26/1"]["period_end"], dt.date(2026, 8, 31))
+        self.assertEqual(det["forecast_schedule"]["E/TM2/UG214823/0002/26/5"]["wear_kwh"], Decimal("312"))
+
+        # 3. Zero-net NB PDF detection
+        nb_pdf = _make_synthetic_pdf("WAZNE! NIE WYMAGA PLATNOSCI. DOKUMENTY ROZLICZONE W CALOSCI.")
+        nb_det = extract_invoice_details_from_pdf_bytes(nb_pdf)
+        self.assertTrue(nb_det["no_payment_required"])
+
+        # 4. Bundle reconciliation: negative overpayment settlement + 5 child forecasts + paired zero-net NB/FK
+        root_overpay = MojTauronInvoice.from_api(
+            {
+                "DocNumber": "1001",
+                "DocSignature": "E/TM2/UG214823/0002/26",
+                "DocType": "FV",
+                "CustomerNumber": "42214823",
+                "IssueDate": "2026-07-23T00:00:00",
+                "PaymentDate": "2026-08-06T00:00:00",
+                "AmountGross": "-3,37",
+                "ConsumeEnergy": "77",
+                "Status": "Rozliczona",
+                "SodId": "SOD-ROOT-1",
+            }
+        )
+        fc1 = MojTauronInvoice.from_api(
+            {
+                "DocNumber": "1002",
+                "DocSignature": "E/TM2/UG214823/0002/26/1",
+                "DocType": "FV",
+                "CustomerNumber": "42214823",
+                "IssueDate": "2026-07-23T00:00:00",
+                "PaymentDate": "2026-08-18T00:00:00",
+                "AmountGross": "518,40",
+                "ConsumeEnergy": "482",
+                "Status": "Opłacona",
+                "SodId": "",
+            }
+        )
+        fc2 = MojTauronInvoice.from_api(
+            {
+                "DocNumber": "1003",
+                "DocSignature": "E/TM2/UG214823/0002/26/2",
+                "DocType": "FV",
+                "CustomerNumber": "42214823",
+                "IssueDate": "2026-07-23T00:00:00",
+                "PaymentDate": "2026-09-18T00:00:00",
+                "AmountGross": "330,10",
+                "ConsumeEnergy": "303",
+                "Status": "Opłacona",
+                "SodId": "",
+            }
+        )
+        nb_pair = MojTauronInvoice.from_api(
+            {
+                "DocNumber": "2001",
+                "DocSignature": "NB/2026/04/1",
+                "DocType": "NB",
+                "CustomerNumber": "42214823",
+                "IssueDate": "2026-04-16T00:00:00",
+                "PaymentDate": "2026-04-16T00:00:00",
+                "AmountGross": "125,34",
+                "Status": "Rozliczona",
+                "SodId": "SOD-NB",
+            }
+        )
+        fk_pair = MojTauronInvoice.from_api(
+            {
+                "DocNumber": "2002",
+                "DocSignature": "FK/2026/04/1",
+                "DocType": "FK",
+                "CustomerNumber": "42214823",
+                "IssueDate": "2026-04-16T00:00:00",
+                "PaymentDate": "2026-04-16T00:00:00",
+                "AmountGross": "-125,34",
+                "Status": "Rozliczona",
+                "SodId": "SOD-FK",
+            }
+        )
+        reconciled = reconcile_tauron_bundles(
+            [root_overpay, fc1, fc2, nb_pair, fk_pair],
+            pdf_details_by_bundle={"E/TM2/UG214823/0002/26": det},
+        )
+        by_num = {inv.number: inv for inv in reconciled}
+        r_settle = by_num["E/TM2/UG214823/0002/26"]
+        self.assertEqual(r_settle.billing_role, "settlement")
+        self.assertEqual(r_settle.billing_cycle_months, 6)
+        self.assertEqual(r_settle.effective_amount, Decimal("-3.37"))
+        self.assertEqual(r_settle.settlement_balance_type, "overpayment")
+        self.assertEqual(r_settle.settlement_actual_kwh, Decimal("2371"))
+        self.assertEqual(r_settle.settlement_actual_cost_pln, Decimal("2450.20"))
+        self.assertEqual(r_settle.cashflow_date, dt.date(2026, 8, 6))
+
+        r_fc1 = by_num["E/TM2/UG214823/0002/26/1"]
+        self.assertEqual(r_fc1.billing_role, "forecast")
+        self.assertTrue(r_fc1.is_forecast)
+        self.assertEqual(r_fc1.installment_index, 1)
+        self.assertEqual(r_fc1.installments_total, 2)
+        self.assertEqual(r_fc1.period_start, dt.date(2026, 7, 15))
+        self.assertEqual(r_fc1.period_end, dt.date(2026, 8, 31))
+        self.assertEqual(r_fc1.wear_kwh, Decimal("482"))
+
+        self.assertTrue(by_num["NB/2026/04/1"].is_zero_net_adjustment)
+        self.assertTrue(by_num["FK/2026/04/1"].is_zero_net_adjustment)
 
 
 if __name__ == "__main__":

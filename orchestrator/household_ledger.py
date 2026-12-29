@@ -204,7 +204,7 @@ def guess_expense_category(title: str, merchant: str = "", explicit: str = "") -
     return "inne"
 
 
-def parse_decimal_amount(raw: Any) -> Decimal:
+def parse_decimal_amount(raw: Any, *, allow_negative: bool = False) -> Decimal:
     if isinstance(raw, Decimal):
         val = raw
     elif isinstance(raw, (int, float)):
@@ -226,7 +226,10 @@ def parse_decimal_amount(raw: Any) -> Decimal:
             raise ValueError(f"Nieprawidłowa kwota: {raw!r}")
         val = Decimal(m.group(0))
     val = val.quantize(Decimal("0.01"))
-    if val <= Decimal("0.00"):
+    if allow_negative:
+        if val == Decimal("0.00"):
+            raise ValueError("Kwota wydatku/korekty nie może wynosić 0")
+    elif val <= Decimal("0.00"):
         raise ValueError("Kwota wydatku musi być większa od 0")
     return val
 
@@ -481,11 +484,11 @@ def recompute_payer_splits_for_amount(
 
 
 def resolve_expense_payer_shares(expense: Mapping[str, Any]) -> list[tuple[str, float]]:
-    """Return `[(payer_id, amount_float), ...]` summing accurately to `expense['amount']`."""
+    """Return `[(payer_id, amount_float), ...]` summing accurately to `expense['amount']` (supports negative credit notes)."""
     hh = get_household_config()
     amt = round(float(expense.get("amount") or 0.0), 2)
     splits = expense.get("payer_splits")
-    if isinstance(splits, list) and len(splits) >= 2 and amt > 0:
+    if isinstance(splits, list) and len(splits) >= 2 and amt != 0:
         raw_shares: list[tuple[str, float]] = []
         for s in splits:
             if not isinstance(s, Mapping):
@@ -493,23 +496,25 @@ def resolve_expense_payer_shares(expense: Mapping[str, Any]) -> list[tuple[str, 
             pid = str(s.get("payer") or "").strip().lower()
             if not pid:
                 continue
-            if s.get("amount") is not None:
+            if amt > 0 and s.get("amount") is not None:
                 val = round(float(s["amount"]), 2)
             elif s.get("pct") is not None:
                 val = round(amt * float(s["pct"]) / 100.0, 2)
+            elif s.get("amount") is not None:
+                val = round(float(s["amount"]), 2)
             else:
                 continue
-            if val > 0:
+            if (amt > 0 and val > 0) or (amt < 0 and val < 0):
                 raw_shares.append((pid, val))
         if len(raw_shares) >= 2:
             total_s = round(sum(v for _, v in raw_shares), 2)
-            if total_s > 0:
+            if total_s != 0:
                 if abs(total_s - amt) > 0.02:
                     raw_shares = [(pid, round(amt * (v / total_s), 2)) for pid, v in raw_shares]
                     total_s = round(sum(v for _, v in raw_shares), 2)
                 diff = round(amt - total_s, 2)
                 if abs(diff) >= 0.01:
-                    max_i = max(range(len(raw_shares)), key=lambda i: raw_shares[i][1])
+                    max_i = max(range(len(raw_shares)), key=lambda i: abs(raw_shares[i][1]))
                     p_i, v_i = raw_shares[max_i]
                     raw_shares[max_i] = (p_i, round(v_i + diff, 2))
                 return raw_shares
@@ -2488,6 +2493,7 @@ class ExpenseManager:
             "avg_actual_amount": round(float(avg_act), 2) if avg_act is not None else None,
             "paid_this_month": bool(st.get("paid_this_month", False)),
             "logged_count": int(st.get("logged_count") or 0),
+            "utility_schedule": st.get("utility_schedule"),
             "currency": cur_s,
             "category": str(r[4] or "dom i rachunki"),
             "merchant": str(r[5] or ""),
@@ -2612,12 +2618,13 @@ class ExpenseManager:
         items: Sequence[Any] | None = None,
         utility_meta: Mapping[str, Any] | None = None,
         notes: str = "",
+        allow_negative: bool = False,
     ) -> dict[str, Any]:
         clean_title = re.sub(r"\s+", " ", str(title or "").strip())
         clean_merch = str(merchant or "").strip()[:120]
         if not clean_title:
             clean_title = f"Zakupy: {clean_merch}" if clean_merch else "Wydatek"
-        dec_amount = parse_decimal_amount(amount)
+        dec_amount = parse_decimal_amount(amount, allow_negative=allow_negative)
         eff_cur = (str(currency or "PLN").strip().upper() or "PLN")[:8]
         eff_vid: int | None = None
         if vehicle_id not in (None, "", "none", "null"):
@@ -2813,8 +2820,11 @@ class ExpenseManager:
                 raise PermissionError("Brak dostępu do wydatku w sejfie (wymagany tryb DEBUG)")
 
             n_title = re.sub(r"\s+", " ", title.strip()) if title is not None and title.strip() else cur_exp["title"]
+            cur_is_credit = float(cur_exp.get("amount") or 0.0) < 0.0 or bool(
+                isinstance(cur_exp.get("utility_meta"), Mapping) and cur_exp["utility_meta"].get("is_credit_note")
+            )
             n_amt = (
-                parse_decimal_amount(amount)
+                parse_decimal_amount(amount, allow_negative=cur_is_credit)
                 if (amount is not _UNSET and amount is not None and str(amount).strip() != "")
                 else Decimal(str(cur_exp["amount"])).quantize(Decimal("0.01"))
             )
@@ -3524,6 +3534,36 @@ class ExpenseManager:
                         "paid_this_month": bool(sr[3]),
                         "last_actual_amount": float(sr[4]) if sr[4] is not None else None,
                     }
+                # Enrich recurring rules linked to semi-annual utility bills (e.g. TAURON Jan/Jul settlements + 6m forecasts)
+                try:
+                    cur.execute(
+                        """
+                        SELECT recurring_id, expense_date, amount, source, utility_meta_json
+                        FROM expenses
+                        WHERE recurring_id = ANY(%s)
+                          AND (
+                              source = 'eparagon_tauron'
+                              OR COALESCE(utility_meta_json->>'billing_cycle', '') = 'semi_annual'
+                              OR COALESCE(utility_meta_json->>'billing_role', '') IN ('settlement', 'forecast')
+                          )
+                        ORDER BY expense_date DESC, expense_id DESC
+                        """,
+                        (rids,),
+                    )
+                    util_by_rid: dict[int, list[tuple[Any, Any, Any, Any]]] = {}
+                    for ur in cur.fetchall():
+                        util_by_rid.setdefault(int(ur[0]), []).append((ur[1], ur[2], ur[3], ur[4]))
+                    for rid_u, urows in util_by_rid.items():
+                        sched = self._build_semi_annual_recurring_schedule(urows, today=today)
+                        if sched:
+                            st_u = stats_map.setdefault(rid_u, {})
+                            st_u["utility_schedule"] = sched
+                            if sched.get("monthly_real_avg_pln") is not None:
+                                st_u["avg_actual_amount"] = sched["monthly_real_avg_pln"]
+                            if sched.get("last_monthly_installment_pln") is not None:
+                                st_u["last_actual_amount"] = sched["last_monthly_installment_pln"]
+                except Exception as exc:
+                    log.debug("Semi-annual recurring schedule enrichment skipped: %s", exc)
             return [self._recurring_row(r, stats=stats_map.get(int(r[0]))) for r in rows]
 
     def log_recurring_now(
@@ -4071,8 +4111,178 @@ class ExpenseManager:
         return None
 
     @classmethod
+    def _build_semi_annual_recurring_schedule(
+        cls,
+        raw_rows: Sequence[tuple[Any, Any, Any, Any]],
+        *,
+        today: dt.date | None = None,
+    ) -> dict[str, Any] | None:
+        """Build a semi-annual billing schedule summary (Jan/Jul settlements + 6m forecasts) for `list_recurring`."""
+        ref_today = today or dt.date.today()
+        parsed: list[dict[str, Any]] = []
+        has_semi = False
+        for ed_raw, amt_raw, src_raw, um_raw in raw_rows:
+            um = um_raw if isinstance(um_raw, Mapping) else {}
+            if isinstance(um_raw, str):
+                try:
+                    um = json.loads(um_raw)
+                except Exception:
+                    um = {}
+            if bool(um.get("is_zero_net_adjustment")) or str(um.get("billing_role") or "") == "zero_net_adjustment":
+                continue
+            role = str(um.get("billing_role") or ("forecast" if um.get("is_forecast") else "settlement")).strip().lower()
+            cycle = str(um.get("billing_cycle") or "").strip().lower()
+            if cycle == "semi_annual" or str(src_raw or "") == "eparagon_tauron" or role in ("settlement", "forecast"):
+                has_semi = True
+            ed = parse_date_safe(ed_raw)
+            due_d = parse_date_safe(um.get("due_date")) if um.get("due_date") else ed
+            parsed.append(
+                {
+                    "expense_date": ed,
+                    "due_date": due_d,
+                    "amount": float(amt_raw or 0.0),
+                    "role": role,
+                    "is_paid": bool(um.get("is_paid", True)),
+                    "agreement_number": str(um.get("agreement_number") or ""),
+                    "ppe_number": str(um.get("ppe_number") or um.get("meter_id") or ""),
+                    "bundle_number": str(um.get("bundle_number") or ""),
+                    "period_start": str(um.get("period_start") or "")[:10] or None,
+                    "period_end": str(um.get("period_end") or "")[:10] or None,
+                    "issue_date": str(um.get("issue_date") or "")[:10] or None,
+                    "actual_cost_pln": float(um["settlement_actual_cost_pln"]) if um.get("settlement_actual_cost_pln") not in (None, "") else None,
+                    "actual_kwh": float(um["settlement_actual_kwh"]) if um.get("settlement_actual_kwh") not in (None, "") else None,
+                    "prior_forecast_pln": float(um["settlement_prior_forecast_pln"]) if um.get("settlement_prior_forecast_pln") not in (None, "") else None,
+                    "balance_pln": float(um["settlement_balance_pln"]) if um.get("settlement_balance_pln") not in (None, "") else None,
+                    "next_fc_start": str(um.get("next_forecast_period_start") or "")[:10] or None,
+                    "next_fc_end": str(um.get("next_forecast_period_end") or "")[:10] or None,
+                }
+            )
+        if not has_semi or not parsed:
+            return None
+
+        # True trailing-12m monthly average (sums all forecasts + settlement deltas across distinct months — NO row-count distortion!)
+        cutoff_12m = ref_today - dt.timedelta(days=366)
+        recent_rows = [r for r in parsed if r["expense_date"] >= cutoff_12m and r["expense_date"] <= ref_today + dt.timedelta(days=185)]
+        by_ym: dict[str, float] = {}
+        for r in (recent_rows or parsed):
+            if r["expense_date"] <= ref_today:
+                ym = r["expense_date"].strftime("%Y-%m")
+                by_ym[ym] = by_ym.get(ym, 0.0) + r["amount"]
+        # Calculate average across calendar span in months (max 12), so Feb/Aug settlement deltas normalize cleanly
+        if by_ym:
+            yms_sorted = sorted(by_ym.keys())
+            y0, m0 = int(yms_sorted[0][:4]), int(yms_sorted[0][5:7])
+            y1, m1 = int(yms_sorted[-1][:4]), int(yms_sorted[-1][5:7])
+            span_m = max(1, min(12, (y1 - y0) * 12 + (m1 - m0) + 1))
+            monthly_real_avg = round(sum(by_ym.values()) / span_m, 2)
+        else:
+            monthly_real_avg = None
+
+        # Group latest semi-annual settlement cycle across meters (same period_end / issue month)
+        settlements = [r for r in parsed if r["role"] == "settlement"]
+        last_settlement: dict[str, Any] | None = None
+        last_settled_end: dt.date | None = None
+        if settlements:
+            settlements.sort(key=lambda r: (r["period_end"] or r["issue_date"] or r["expense_date"].isoformat()), reverse=True)
+            top_pe = settlements[0]["period_end"] or settlements[0]["issue_date"] or settlements[0]["expense_date"].isoformat()
+            latest_cycle = [
+                s for s in settlements
+                if (s["period_end"] or s["issue_date"] or s["expense_date"].isoformat())[:7] == top_pe[:7]
+            ]
+            tot_act_pln = round(sum((s["actual_cost_pln"] or 0.0) for s in latest_cycle), 2)
+            tot_act_kwh = round(sum((s["actual_kwh"] or 0.0) for s in latest_cycle), 0)
+            tot_bal = round(sum((s["balance_pln"] if s["balance_pln"] is not None else s["amount"]) for s in latest_cycle), 2)
+            last_settlement = {
+                "period_start": latest_cycle[0]["period_start"],
+                "period_end": latest_cycle[0]["period_end"],
+                "issue_date": latest_cycle[0]["issue_date"],
+                "actual_cost_pln": tot_act_pln if tot_act_pln > 0 else None,
+                "actual_kwh": tot_act_kwh if tot_act_kwh > 0 else None,
+                "balance_pln": tot_bal,
+                "balance_type": "overpayment" if tot_bal < -0.005 else ("underpayment" if tot_bal > 0.005 else "balanced"),
+                "meters_count": len({s["agreement_number"] or s["ppe_number"] for s in latest_cycle if (s["agreement_number"] or s["ppe_number"])}) or 1,
+            }
+            if latest_cycle[0]["period_end"]:
+                try:
+                    last_settled_end = dt.date.fromisoformat(latest_cycle[0]["period_end"])
+                except ValueError:
+                    pass
+
+        # Current open half-year forecast cycle (forecasts covering dates AFTER last_settled_end)
+        forecasts = [r for r in parsed if r["role"] == "forecast"]
+        open_fc = [
+            f for f in forecasts
+            if (last_settled_end is None)
+            or (f["period_end"] and f["period_end"] > last_settled_end.isoformat())
+            or (not f["period_end"] and f["due_date"] > last_settled_end)
+        ]
+        # Keep only the most recent forecast wave (by issue_date month)
+        if open_fc:
+            max_iss_ym = max((f["issue_date"] or f["expense_date"].isoformat())[:7] for f in open_fc)
+            open_fc = [f for f in open_fc if (f["issue_date"] or f["expense_date"].isoformat())[:7] == max_iss_ym]
+            open_fc.sort(key=lambda f: (f["due_date"], f["agreement_number"]))
+
+        unpaid_fc = [f for f in open_fc if not f["is_paid"]]
+        # Group forecasts by due_date month to compute typical monthly installment across meters
+        fc_by_due_m: dict[str, float] = {}
+        for f in open_fc:
+            dm = f["due_date"].strftime("%Y-%m")
+            fc_by_due_m[dm] = round(fc_by_due_m.get(dm, 0.0) + f["amount"], 2)
+        last_monthly_inst = fc_by_due_m[sorted(fc_by_due_m.keys())[-1]] if fc_by_due_m else None
+
+        next_unpaid_due: str | None = None
+        next_unpaid_amt: float | None = None
+        if unpaid_fc:
+            first_due_m = unpaid_fc[0]["due_date"].strftime("%Y-%m")
+            same_m_unpaid = [f for f in unpaid_fc if f["due_date"].strftime("%Y-%m") == first_due_m]
+            next_unpaid_due = min(f["due_date"] for f in same_m_unpaid).isoformat()
+            next_unpaid_amt = round(sum(f["amount"] for f in same_m_unpaid), 2)
+
+        # Next semi-annual settlement month (Jan or Jul following last_settled_end / open forecasts)
+        if last_settled_end is not None:
+            if last_settled_end.month <= 2:
+                ns_y, ns_m = last_settled_end.year, 7
+            elif last_settled_end.month <= 8:
+                ns_y, ns_m = last_settled_end.year + 1, 1
+            else:
+                ns_y, ns_m = last_settled_end.year + 1, 7
+        else:
+            ns_y, ns_m = (ref_today.year, 7) if ref_today.month < 7 else (ref_today.year + 1, 1)
+        next_settlement_ym = f"{ns_y:04d}-{ns_m:02d}"
+        next_settlement_label = f"{cls._PL_MONTH_FULL[ns_m]} {ns_y}"
+
+        # Distinct installments (grouped by due_date month so 2 PPEs count cleanly as 5 monthly payment dates)
+        distinct_fc_months = sorted({f["due_date"].strftime("%Y-%m") for f in open_fc})
+        paid_fc_months = sorted({
+            ym for ym in distinct_fc_months
+            if all(f["is_paid"] for f in open_fc if f["due_date"].strftime("%Y-%m") == ym)
+        })
+
+        return {
+            "billing_cycle": "semi_annual_with_forecasts",
+            "settlement_months": [1, 7],
+            "settlement_months_label": "Styczeń i Lipiec",
+            "monthly_real_avg_pln": monthly_real_avg,
+            "last_monthly_installment_pln": last_monthly_inst,
+            "meters_count": len({r["agreement_number"] or r["ppe_number"] for r in parsed if (r["agreement_number"] or r["ppe_number"])}) or 1,
+            "last_settlement": last_settlement,
+            "current_forecasts": {
+                "installments_count": len(distinct_fc_months),
+                "paid_count": len(paid_fc_months),
+                "unpaid_count": max(0, len(distinct_fc_months) - len(paid_fc_months)),
+                "total_pln": round(sum(f["amount"] for f in open_fc), 2),
+                "next_due_date": next_unpaid_due,
+                "next_amount_pln": next_unpaid_amt,
+                "period_start": min((f["period_start"] for f in open_fc if f["period_start"]), default=None),
+                "period_end": max((f["period_end"] for f in open_fc if f["period_end"]), default=None),
+            } if open_fc else None,
+            "next_settlement_month": next_settlement_ym,
+            "next_settlement_label": next_settlement_label,
+        }
+
+    @classmethod
     def _extract_utility_record(cls, exp: Mapping[str, Any], utype: str) -> dict[str, Any]:
-        """Extract normalized billing period, issue/paid/due dates, and consumption for a utility expense."""
+        """Extract normalized billing period, semi-annual reconciliation metadata, dates, and consumption."""
         um = exp.get("utility_meta") if isinstance(exp.get("utility_meta"), Mapping) else {}
         notes = str(exp.get("notes") or "")
         exp_date = parse_date_safe(exp.get("expense_date"))
@@ -4088,6 +4298,17 @@ class ExpenseManager:
                 except ValueError:
                     return None
             return None
+
+        def _opt_float(val: Any, *, digits: int = 2, positive_only: bool = False) -> float | None:
+            if val in (None, ""):
+                return None
+            try:
+                fv = float(val)
+                if positive_only and fv <= 0:
+                    return None
+                return round(fv, digits)
+            except (TypeError, ValueError):
+                return None
 
         p_start = _opt_date(um.get("period_start"))
         p_end = _opt_date(um.get("period_end"))
@@ -4115,46 +4336,40 @@ class ExpenseManager:
             if m_due:
                 due_d = _opt_date(m_due.group(1))
 
-        wear_m3: float | None = None
-        if um.get("wear_m3") not in (None, ""):
-            try:
-                v = float(um["wear_m3"])
-                if v > 0:
-                    wear_m3 = round(v, 3)
-            except (TypeError, ValueError):
-                pass
+        wear_m3 = _opt_float(um.get("wear_m3"), digits=3, positive_only=True)
         if wear_m3 is None:
             m_m3 = cls._NOTE_M3_RE.search(notes)
             if m_m3:
-                try:
-                    v = float(m_m3.group(1).replace(",", "."))
-                    if v > 0:
-                        wear_m3 = round(v, 3)
-                except ValueError:
-                    pass
+                wear_m3 = _opt_float(m_m3.group(1).replace(",", "."), digits=3, positive_only=True)
 
-        wear_kwh: float | None = None
-        if um.get("wear_kwh") not in (None, ""):
-            try:
-                v = float(um["wear_kwh"])
-                if v > 0:
-                    wear_kwh = round(v, 2)
-            except (TypeError, ValueError):
-                pass
+        wear_kwh = _opt_float(um.get("wear_kwh"), digits=2, positive_only=False)
         if wear_kwh is None:
             m_kw = cls._NOTE_KWH_RE.search(notes)
             if m_kw:
-                try:
-                    v = float(m_kw.group(1).replace(",", "."))
-                    if v > 0:
-                        wear_kwh = round(v, 2)
-                except ValueError:
-                    pass
+                wear_kwh = _opt_float(m_kw.group(1).replace(",", "."), digits=2, positive_only=True)
 
         doc_num = str(exp.get("document_number") or "").strip()
         is_interest = bool(um.get("is_interest_note", False)) or "nota odsetkowa" in notes.lower() or doc_num.upper().startswith("NO/")
-        is_forecast = bool(um.get("is_forecast", False)) or "prognoza" in notes.lower()
-        is_credit = bool(um.get("is_credit_note", False)) or "korekta" in notes.lower()
+        is_zero_net = bool(um.get("is_zero_net_adjustment", False)) or str(um.get("billing_role") or "") == "zero_net_adjustment"
+        is_forecast = bool(um.get("is_forecast", False)) or str(um.get("billing_role") or "") == "forecast" or "prognoza" in notes.lower()
+        is_credit = bool(um.get("is_credit_note", False)) or amt < 0 or "korekta" in notes.lower()
+        billing_role = str(um.get("billing_role") or "").strip().lower()
+        if not billing_role:
+            if is_zero_net:
+                billing_role = "zero_net_adjustment"
+            elif is_interest:
+                billing_role = "interest_note"
+            elif is_forecast:
+                billing_role = "forecast"
+            elif str(um.get("invoice_type") or "").upper() in ("NB", "FK"):
+                billing_role = "correction"
+            else:
+                billing_role = "settlement"
+        billing_cycle = str(um.get("billing_cycle") or "").strip().lower()
+        cycle_months = int(um["billing_cycle_months"]) if str(um.get("billing_cycle_months") or "").isdigit() else None
+        if not billing_cycle and cycle_months == 6:
+            billing_cycle = "semi_annual"
+
         if "is_paid" in um:
             is_paid = bool(um.get("is_paid"))
         elif "do zapłaty" in notes.lower() or ("termin płatności:" in notes.lower() and "opłacona" not in notes.lower()):
@@ -4162,30 +4377,53 @@ class ExpenseManager:
         else:
             is_paid = True
 
-        # Determine canonical attributed date from billing period (NOT issue date!)
+        # Canonical attributed date from billing period (NOT issue date!)
         if p_start and p_end and p_start <= p_end:
-            attr_ym_counts: list[tuple[tuple[int, int], int, dt.date]] = []
-            cy, cm = p_start.year, p_start.month
-            while (cy, cm) <= (p_end.year, p_end.month):
-                mf = dt.date(cy, cm, 1)
-                ml = dt.date(cy, cm, calendar.monthrange(cy, cm)[1])
-                lo, hi = max(p_start, mf), min(p_end, ml)
-                d_cnt = (hi - lo).days + 1
-                if d_cnt > 0:
-                    attr_ym_counts.append(((cy, cm), d_cnt, hi))
-                cy, cm = (cy + 1, 1) if cm == 12 else (cy, cm + 1)
-            tot_d = sum(c[1] for c in attr_ym_counts) or 1
-            best_ym, best_d, best_hi = max(attr_ym_counts, key=lambda c: (c[1], c[0]))
-            attr_date = best_hi if (best_d / tot_d) >= 0.70 else p_end
+            span_d = (p_end - p_start).days + 1
+            if span_d > 45:
+                attr_date = p_end
+            else:
+                attr_ym_counts: list[tuple[tuple[int, int], int, dt.date]] = []
+                cy, cm = p_start.year, p_start.month
+                while (cy, cm) <= (p_end.year, p_end.month):
+                    mf = dt.date(cy, cm, 1)
+                    ml = dt.date(cy, cm, calendar.monthrange(cy, cm)[1])
+                    lo, hi = max(p_start, mf), min(p_end, ml)
+                    d_cnt = (hi - lo).days + 1
+                    if d_cnt > 0:
+                        attr_ym_counts.append(((cy, cm), d_cnt, hi))
+                    cy, cm = (cy + 1, 1) if cm == 12 else (cy, cm + 1)
+                tot_d = sum(c[1] for c in attr_ym_counts) or 1
+                best_ym, best_d, best_hi = max(attr_ym_counts, key=lambda c: (c[1], c[0]))
+                attr_date = best_hi if (best_d / tot_d) >= 0.70 else p_end
         else:
             attr_date = p_end or p_start or exp_date
 
-        unit_m3 = round(amt / wear_m3, 4) if (wear_m3 and wear_m3 > 0 and not is_interest) else None
-        unit_kwh = round(amt / wear_kwh, 4) if (wear_kwh and wear_kwh > 0 and not is_interest) else None
+        # Semi-annual reconciliation metrics (when present on settlement docs)
+        s_act_kwh = _opt_float(um.get("settlement_actual_kwh"), digits=2, positive_only=False)
+        s_act_pln = _opt_float(um.get("settlement_actual_cost_pln"), digits=2, positive_only=False)
+        s_eng_pln = _opt_float(um.get("settlement_energy_cost_pln"), digits=2, positive_only=False)
+        s_dist_pln = _opt_float(um.get("settlement_distribution_cost_pln"), digits=2, positive_only=False)
+        s_prior_pln = _opt_float(um.get("settlement_prior_forecast_pln"), digits=2, positive_only=False)
+        s_prior_kwh = _opt_float(um.get("settlement_prior_forecast_kwh"), digits=2, positive_only=False)
+        s_bal_pln = _opt_float(um.get("settlement_balance_pln"), digits=2, positive_only=False)
+        if s_bal_pln is None and billing_role == "settlement" and billing_cycle == "semi_annual":
+            s_bal_pln = amt
+        s_bal_type = str(um.get("settlement_balance_type") or "").strip().lower() or None
+        if s_bal_type is None and billing_role == "settlement" and s_bal_pln is not None:
+            s_bal_type = "overpayment" if s_bal_pln < -0.005 else ("underpayment" if s_bal_pln > 0.005 else "balanced")
+
+        eff_kwh_for_unit = s_act_kwh if (billing_role == "settlement" and s_act_kwh and s_act_kwh > 0 and s_act_pln and s_act_pln > 0) else wear_kwh
+        eff_pln_for_unit = s_act_pln if (billing_role == "settlement" and s_act_kwh and s_act_kwh > 0 and s_act_pln and s_act_pln > 0) else amt
+        unit_m3 = round(amt / wear_m3, 4) if (wear_m3 and wear_m3 > 0 and amt > 0 and not is_interest) else None
+        unit_kwh = round(eff_pln_for_unit / eff_kwh_for_unit, 4) if (eff_kwh_for_unit and eff_kwh_for_unit > 0 and eff_pln_for_unit > 0 and not is_interest) else None
 
         kind_lbl = str(um.get("kind_label") or "").strip()
         if not kind_lbl:
-            kind_lbl = "Nota odsetkowa" if is_interest else ("Korekta" if is_credit else ("Prognoza" if is_forecast else "Rozliczeniowa"))
+            kind_lbl = "Nota odsetkowa" if is_interest else ("Prognoza" if is_forecast else ("Korekta" if is_credit else "Rozliczeniowa"))
+
+        inst_idx = int(um["installment_index"]) if str(um.get("installment_index") or "").isdigit() else None
+        inst_tot = int(um["installments_total"]) if str(um.get("installments_total") or "").isdigit() else None
 
         return {
             "expense_id": int(exp["expense_id"]),
@@ -4208,12 +4446,34 @@ class ExpenseManager:
             "is_forecast": is_forecast,
             "is_interest_note": is_interest,
             "is_credit_note": is_credit,
+            "is_zero_net_adjustment": is_zero_net,
+            "billing_role": billing_role,
+            "billing_cycle": billing_cycle,
+            "billing_cycle_months": cycle_months,
+            "bundle_number": str(um.get("bundle_number") or ""),
+            "installment_index": inst_idx,
+            "installments_total": inst_tot,
             "kind_label": kind_lbl,
             "wear_m3": wear_m3,
             "wear_kwh": wear_kwh,
             "unit_price_pln_m3": unit_m3,
             "unit_price_pln_kwh": unit_kwh,
+            "settlement_actual_kwh": s_act_kwh,
+            "settlement_actual_cost_pln": s_act_pln,
+            "settlement_energy_cost_pln": s_eng_pln,
+            "settlement_distribution_cost_pln": s_dist_pln,
+            "settlement_prior_forecast_pln": s_prior_pln,
+            "settlement_prior_forecast_kwh": s_prior_kwh,
+            "settlement_balance_pln": s_bal_pln,
+            "settlement_balance_type": s_bal_type,
+            "next_forecast_period_start": str(um.get("next_forecast_period_start") or "")[:10] or None,
+            "next_forecast_period_end": str(um.get("next_forecast_period_end") or "")[:10] or None,
+            "next_forecast_total_pln": _opt_float(um.get("next_forecast_total_pln"), digits=2),
+            "next_forecast_total_kwh": _opt_float(um.get("next_forecast_total_kwh"), digits=2),
+            "reconciled_by_settlement": False,
             "agreement_number": str(um.get("agreement_number") or ""),
+            "ppe_number": str(um.get("ppe_number") or um.get("meter_id") or ""),
+            "ppe_address": str(um.get("ppe_address") or ""),
             "receipt_asset_uri": exp.get("receipt_asset_uri"),
             "source": str(exp.get("source") or ""),
             "notes": notes,
@@ -4245,7 +4505,6 @@ class ExpenseManager:
                         cy, cm = (cy + 1, 1) if cm == 12 else (cy, cm + 1)
                     if segs:
                         tot = sum(s[1] for s in segs)
-                        # Snap tiny 1-2 day boundary overhangs (e.g. 2026-07-31..2026-08-31) cleanly into the dominant month!
                         dom_m, dom_d = max(segs, key=lambda s: (s[1], s[0]))
                         if len(segs) >= 2 and (tot - dom_d) <= 2 and (dom_d / max(1, tot)) >= 0.85:
                             return [(dom_m, 1.0)]
@@ -4260,6 +4519,26 @@ class ExpenseManager:
             return None
         return round(((cur - prev) / prev) * 100.0, 1)
 
+    @staticmethod
+    def _intervals_overlap_majority(
+        p_start: dt.date | None,
+        p_end: dt.date | None,
+        ref_date: dt.date,
+        settled_intervals: Sequence[tuple[dt.date, dt.date]],
+    ) -> bool:
+        """Return True if a forecast installment's billing window is already reconciled inside a settled 6m period."""
+        if not settled_intervals:
+            return False
+        if p_start and p_end and p_start <= p_end:
+            tot_days = (p_end - p_start).days + 1
+            overlap_days = 0
+            for s0, s1 in settled_intervals:
+                lo, hi = max(p_start, s0), min(p_end, s1)
+                if lo <= hi:
+                    overlap_days += (hi - lo).days + 1
+            return (overlap_days / max(1, tot_days)) >= 0.50
+        return any(s0 <= ref_date <= s1 for s0, s1 in settled_intervals)
+
     def get_utilities_analytics(
         self,
         *,
@@ -4269,12 +4548,22 @@ class ExpenseManager:
         include_forecasts: bool = True,
         include_interest_notes: bool = False,
         allocation_mode: str = "period",
+        agreement_number: str = "",
         scope: str = "",
         include_vaults: bool = False,
         allowed_scopes: Sequence[str] | None = None,
         today_override: dt.date | None = None,
     ) -> dict[str, Any]:
-        """Compute utility/media trend analytics with month-by-month YoY shadow comparison."""
+        """Compute utility/media trend analytics with YoY shadow comparison and semi-annual settlement reconciliation.
+
+        For semi-annual utilities (e.g. Mój TAURON settled in January & July with 6-month forecasts):
+        - `allocation_mode='period'` allocates each settled 6-month invoice's true metered `settlement_actual_kwh`
+          & `settlement_actual_cost_pln` across its settled period (`period_start..period_end`), suppresses
+          already-settled historical forecasts (zero double-counting!), and smoothly overlays currently open
+          unsettled forecast installments (`/1..N`) marked `has_forecast=True`.
+        - `allocation_mode='booked'` shows exact cash-flow by payment date (`forecasts + settlement deltas`,
+          including negative overpayments).
+        """
         today = today_override or dt.date.today()
         ut_req = (utility_type or "gas").strip().lower()
         if ut_req not in self._UTILITY_LABELS:
@@ -4283,6 +4572,7 @@ class ExpenseManager:
         if pmode not in ("rolling_12m", "year", "rolling_24m"):
             pmode = "rolling_12m"
         alloc = "booked" if (allocation_mode or "").strip().lower() == "booked" else "period"
+        agr_filter = str(agreement_number or "").strip()
 
         all_exps = self.list_expenses(
             scope=scope,
@@ -4294,30 +4584,243 @@ class ExpenseManager:
 
         # Classify all utility bills and tally available utility types
         util_counts: dict[str, int] = {"gas": 0, "electricity": 0, "water": 0, "heating": 0}
-        records: list[dict[str, Any]] = []
+        records_unfiltered: list[dict[str, Any]] = []
         for ex in all_exps:
             ut = self._detect_utility_type(ex)
             if not ut:
                 continue
+            rec = self._extract_utility_record(ex, ut)
+            if rec["is_zero_net_adjustment"]:
+                continue
             util_counts[ut] = util_counts.get(ut, 0) + 1
             if ut_req != "all" and ut != ut_req:
                 continue
-            records.append(self._extract_utility_record(ex, ut))
+            records_unfiltered.append(rec)
 
-        # Sort invoices newest attributed period first
-        records.sort(key=lambda r: (r["attributed_date"], r.get("issue_date") or "", r["expense_id"]), reverse=True)
+        # Discover distinct meters / agreements BEFORE applying `agreement_number` filter
+        meters_acc: dict[str, dict[str, Any]] = {}
+        for r in records_unfiltered:
+            mk_id = r["agreement_number"] or r["ppe_number"]
+            if not mk_id:
+                continue
+            me = meters_acc.setdefault(
+                mk_id,
+                {
+                    "agreement_number": r["agreement_number"] or mk_id,
+                    "ppe_number": r["ppe_number"],
+                    "ppe_address": r["ppe_address"],
+                    "invoices_count": 0,
+                    "settled_kwh": 0.0,
+                    "total_pln": 0.0,
+                },
+            )
+            me["invoices_count"] += 1
+            if not me["ppe_number"] and r["ppe_number"]:
+                me["ppe_number"] = r["ppe_number"]
+            if not me["ppe_address"] and r["ppe_address"]:
+                me["ppe_address"] = r["ppe_address"]
+            if r["billing_role"] == "settlement" and r["settlement_actual_kwh"] is not None:
+                me["settled_kwh"] += float(r["settlement_actual_kwh"])
+            me["total_pln"] = round(me["total_pln"] + float(r["amount"]), 2)
+        available_meters = sorted(
+            meters_acc.values(),
+            key=lambda m: (m["settled_kwh"], m["total_pln"], m["agreement_number"]),
+            reverse=True,
+        )
+        for m in available_meters:
+            ppe_tail = f" (PPE …{m['ppe_number'][-6:]})" if len(m["ppe_number"]) >= 6 else ""
+            kwh_hint = f" • {m['settled_kwh']:.0f} kWh" if m["settled_kwh"] > 0 else f" • {format_pln(m['total_pln'])}"
+            m["label"] = f"Umowa {m['agreement_number']}{ppe_tail}{kwh_hint}"
 
-        # Filter records for chart/KPI aggregation (invoice table still flags interest notes & forecasts)
-        chart_records = [
-            r
-            for r in records
-            if (include_forecasts or not r["is_forecast"]) and (include_interest_notes or not r["is_interest_note"])
+        records = [
+            r for r in records_unfiltered
+            if not agr_filter or r["agreement_number"] == agr_filter or r["ppe_number"] == agr_filter
         ]
+        # Sort invoices newest billing period / due date first
+        records.sort(key=lambda r: (r["attributed_date"], r.get("due_date") or "", r.get("issue_date") or "", r["expense_id"]), reverse=True)
 
-        # Aggregate every month across full history so YoY lookbacks always resolve accurately
+        # --- Semi-annual reconciliation preprocessing (per meter) ---
+        def _meter_key(r: Mapping[str, Any]) -> str:
+            return str(r.get("agreement_number") or r.get("ppe_number") or "_default")
+
+        settled_intervals_by_meter: dict[str, list[tuple[dt.date, dt.date]]] = {}
+        semi_annual_settlements: list[dict[str, Any]] = []
+        has_semi_annual_model = False
+
+        # Group forecasts by (meter, bundle_number) so settlements can report next-cycle forecast totals
+        forecasts_by_bundle: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for r in records:
+            if r["billing_role"] == "forecast" and r["bundle_number"]:
+                forecasts_by_bundle.setdefault((_meter_key(r), r["bundle_number"]), []).append(r)
+            if r["billing_cycle"] == "semi_annual" or (r["source"] == "eparagon_tauron" and r["billing_role"] in ("settlement", "forecast")):
+                has_semi_annual_model = True
+
+        # Register every semi-annual settlement's settled period `[period_start, period_end]` per meter
+        for r in records:
+            if r["billing_role"] != "settlement" or r["is_interest_note"]:
+                continue
+            is_semi_doc = (
+                r["billing_cycle"] == "semi_annual"
+                or r["settlement_actual_cost_pln"] is not None
+                or (r["source"] == "eparagon_tauron" and r["period_start"] and r["period_end"])
+            )
+            if not is_semi_doc:
+                continue
+            has_semi_annual_model = True
+            ps_d = dt.date.fromisoformat(r["period_start"]) if r["period_start"] else None
+            pe_d = dt.date.fromisoformat(r["period_end"]) if r["period_end"] else None
+            mk_m = _meter_key(r)
+            if ps_d and pe_d and ps_d <= pe_d:
+                settled_intervals_by_meter.setdefault(mk_m, []).append((ps_d, pe_d))
+
+            # Link sibling next-6m forecasts emitted in the same bundle
+            sib_fcs = forecasts_by_bundle.get((mk_m, r["bundle_number"]), [])
+            nf_cnt = len(sib_fcs) or (r["installments_total"] or 0)
+            nf_pln = round(sum(float(f["amount"]) for f in sib_fcs), 2) if sib_fcs else r.get("next_forecast_total_pln")
+            nf_kwh_vals = [float(f["wear_kwh"]) for f in sib_fcs if f.get("wear_kwh") is not None]
+            nf_kwh = round(sum(nf_kwh_vals), 1) if nf_kwh_vals else r.get("next_forecast_total_kwh")
+
+            act_pln = r.get("settlement_actual_cost_pln")
+            act_kwh = r.get("settlement_actual_kwh")
+            prior_pln = r.get("settlement_prior_forecast_pln")
+            prior_kwh = r.get("settlement_prior_forecast_kwh")
+            bal_pln = r["settlement_balance_pln"] if r.get("settlement_balance_pln") is not None else r["amount"]
+            if prior_pln is None and act_pln is not None:
+                prior_pln = round(max(0.0, act_pln - bal_pln), 2)
+            acc_pct = (
+                round(((act_pln - prior_pln) / prior_pln) * 100.0, 1)
+                if (act_pln is not None and prior_pln and prior_pln > 0)
+                else None
+            )
+            semi_annual_settlements.append(
+                {
+                    "status": "settled",
+                    "expense_id": r["expense_id"],
+                    "document_number": r["document_number"],
+                    "agreement_number": r["agreement_number"],
+                    "ppe_number": r["ppe_number"],
+                    "ppe_address": r["ppe_address"],
+                    "period_start": r["period_start"],
+                    "period_end": r["period_end"],
+                    "issue_date": r["issue_date"],
+                    "due_date": r["due_date"],
+                    "actual_kwh": act_kwh,
+                    "actual_cost_pln": act_pln,
+                    "energy_cost_pln": r.get("settlement_energy_cost_pln"),
+                    "distribution_cost_pln": r.get("settlement_distribution_cost_pln"),
+                    "prior_forecast_pln": prior_pln,
+                    "prior_forecast_kwh": prior_kwh,
+                    "balance_pln": round(float(bal_pln), 2),
+                    "balance_type": r.get("settlement_balance_type") or ("overpayment" if bal_pln < -0.005 else ("underpayment" if bal_pln > 0.005 else "balanced")),
+                    "forecast_accuracy_pct": acc_pct,
+                    "unit_price_pln_kwh": round(act_pln / act_kwh, 3) if (act_pln and act_kwh and act_kwh > 0) else None,
+                    "next_forecasts_count": nf_cnt,
+                    "next_forecasts_total_pln": nf_pln,
+                    "next_forecasts_total_kwh": nf_kwh,
+                    "next_forecast_period_start": r.get("next_forecast_period_start") or (min((f["period_start"] for f in sib_fcs if f.get("period_start")), default=None)),
+                    "next_forecast_period_end": r.get("next_forecast_period_end") or (max((f["period_end"] for f in sib_fcs if f.get("period_end")), default=None)),
+                    "is_paid": r["is_paid"],
+                    "receipt_asset_uri": r["receipt_asset_uri"],
+                }
+            )
+
+        # Mark historical forecasts whose billing period is already reconciled inside a semi-annual settlement
+        open_forecasts_by_meter: dict[str, list[dict[str, Any]]] = {}
+        for r in records:
+            if r["billing_role"] != "forecast" or r["is_interest_note"]:
+                continue
+            mk_m = _meter_key(r)
+            s_ints = settled_intervals_by_meter.get(mk_m) or []
+            fp_s = dt.date.fromisoformat(r["period_start"]) if r["period_start"] else None
+            fp_e = dt.date.fromisoformat(r["period_end"]) if r["period_end"] else None
+            ref_d = dt.date.fromisoformat(r["attributed_date"])
+            if s_ints and self._intervals_overlap_majority(fp_s, fp_e, ref_d, s_ints):
+                r["reconciled_by_settlement"] = True
+            else:
+                open_forecasts_by_meter.setdefault(mk_m, []).append(r)
+
+        # Prepend currently open (unsettled) forecast half-year cycle(s) to `semi_annual_settlements`
+        for mk_m, ofcs in open_forecasts_by_meter.items():
+            if not ofcs:
+                continue
+            ofcs_sorted = sorted(ofcs, key=lambda x: (x.get("due_date") or x["expense_date"], x.get("installment_index") or 0))
+            p_s = min((f["period_start"] for f in ofcs_sorted if f.get("period_start")), default=ofcs_sorted[0]["attributed_date"])
+            p_e = max((f["period_end"] for f in ofcs_sorted if f.get("period_end")), default=ofcs_sorted[-1]["attributed_date"])
+            tot_p = round(sum(float(f["amount"]) for f in ofcs_sorted), 2)
+            kwh_vals = [float(f["wear_kwh"]) for f in ofcs_sorted if f.get("wear_kwh") is not None]
+            tot_k = round(sum(kwh_vals), 1) if kwh_vals else None
+            paid_cnt = sum(1 for f in ofcs_sorted if f["is_paid"])
+            unpaid_list = [f for f in ofcs_sorted if not f["is_paid"]]
+            pe_d = dt.date.fromisoformat(p_e) if p_e else today
+            exp_y, exp_m = (pe_d.year + 1, 1) if pe_d.month >= 11 else ((pe_d.year, 7) if pe_d.month <= 7 else (pe_d.year + 1, 1))
+            semi_annual_settlements.append(
+                {
+                    "status": "in_progress",
+                    "expense_id": ofcs_sorted[0]["expense_id"],
+                    "document_number": ofcs_sorted[0]["bundle_number"] or ofcs_sorted[0]["document_number"],
+                    "agreement_number": ofcs_sorted[0]["agreement_number"],
+                    "ppe_number": ofcs_sorted[0]["ppe_number"],
+                    "ppe_address": ofcs_sorted[0]["ppe_address"],
+                    "period_start": p_s,
+                    "period_end": p_e,
+                    "issue_date": ofcs_sorted[0]["issue_date"],
+                    "due_date": unpaid_list[0]["due_date"] if unpaid_list else ofcs_sorted[-1]["due_date"],
+                    "forecasts_count": len(ofcs_sorted),
+                    "forecasts_paid_count": paid_cnt,
+                    "forecasts_unpaid_count": len(unpaid_list),
+                    "forecasts_total_pln": tot_p,
+                    "forecasts_total_kwh": tot_k,
+                    "unit_price_pln_kwh": round(tot_p / tot_k, 3) if (tot_k and tot_k > 0 and tot_p > 0) else None,
+                    "expected_settlement_month": f"{exp_y:04d}-{exp_m:02d}",
+                    "expected_settlement_label": f"{self._PL_MONTH_FULL[exp_m]} {exp_y}",
+                    "next_unpaid_due_date": unpaid_list[0]["due_date"] if unpaid_list else None,
+                    "next_unpaid_amount_pln": unpaid_list[0]["amount"] if unpaid_list else None,
+                    "is_paid": len(unpaid_list) == 0,
+                    "receipt_asset_uri": ofcs_sorted[0]["receipt_asset_uri"],
+                }
+            )
+
+        semi_annual_settlements.sort(
+            key=lambda s: (0 if s["status"] == "in_progress" else 1, s.get("period_end") or "", s.get("agreement_number") or ""),
+        )
+        # Keep in_progress first, then settled newest -> oldest
+        in_prog_s = [s for s in semi_annual_settlements if s["status"] == "in_progress"]
+        settled_s = sorted(
+            [s for s in semi_annual_settlements if s["status"] == "settled"],
+            key=lambda s: (s.get("period_end") or "", s.get("actual_cost_pln") or 0.0),
+            reverse=True,
+        )
+        semi_annual_settlements = in_prog_s + settled_s
+
+        # --- Aggregate every month across full history (ZERO double-counting!) ---
         month_buckets: dict[str, dict[str, Any]] = {}
         available_years_set: set[int] = set()
-        for r in chart_records:
+        for r in records:
+            if r["is_interest_note"] and not include_interest_notes:
+                continue
+            if alloc == "period":
+                # Skip forecasts already reconciled into a semi-annual settlement (already accounted in actual 6m total!)
+                if r["reconciled_by_settlement"]:
+                    continue
+                if r["is_forecast"] and not include_forecasts:
+                    continue
+                # For semi-annual settlements with metered totals, allocate the TRUE 6m actual cost & kWh!
+                if r["billing_role"] == "settlement" and r["settlement_actual_cost_pln"] is not None:
+                    eff_cost = float(r["settlement_actual_cost_pln"])
+                    eff_kwh = float(r["settlement_actual_kwh"]) if r["settlement_actual_kwh"] is not None else r["wear_kwh"]
+                    eff_m3 = r["wear_m3"]
+                else:
+                    eff_cost = float(r["amount"])
+                    eff_kwh = r["wear_kwh"]
+                    eff_m3 = r["wear_m3"]
+            else:
+                # Cash-flow (`booked`) mode: forecasts + settlement deltas on their payment date (exact cash paid!)
+                if r["is_forecast"] and not include_forecasts:
+                    continue
+                eff_cost = float(r["amount"])
+                eff_kwh = r["wear_kwh"]
+                eff_m3 = r["wear_m3"]
+
             allocs = self._allocate_record_to_months(r, allocation_mode=alloc)
             for mk, frac in allocs:
                 try:
@@ -4328,11 +4831,11 @@ class ExpenseManager:
                     mk,
                     {"wear_m3": 0.0, "wear_kwh": 0.0, "cost_pln": 0.0, "invoices_count": 0, "has_forecast": False, "has_actual": False},
                 )
-                b["cost_pln"] += float(r["amount"]) * frac
-                if r["wear_m3"] is not None:
-                    b["wear_m3"] += float(r["wear_m3"]) * frac
-                if r["wear_kwh"] is not None:
-                    b["wear_kwh"] += float(r["wear_kwh"]) * frac
+                b["cost_pln"] += eff_cost * frac
+                if eff_m3 is not None:
+                    b["wear_m3"] += float(eff_m3) * frac
+                if eff_kwh is not None:
+                    b["wear_kwh"] += float(eff_kwh) * frac
                 b["invoices_count"] += 1
                 if r["is_forecast"]:
                     b["has_forecast"] = True
@@ -4352,10 +4855,15 @@ class ExpenseManager:
             period_label = f"Rok {eff_year} vs {eff_year - 1}"
         else:
             span = 24 if pmode == "rolling_24m" else 12
-            # Anchor rolling window on the newest month that actually has data (if within last 2 months of today), else today's month
-            non_forecast_months = sorted([mk for mk, b in month_buckets.items() if b["has_actual"] and mk <= today.strftime("%Y-%m")])
-            if non_forecast_months:
-                anchor_mk = non_forecast_months[-1]
+            today_ym = today.strftime("%Y-%m")
+            anchor_cands = sorted(
+                [
+                    mk for mk, b in month_buckets.items()
+                    if mk <= today_ym and (b["has_actual"] or (include_forecasts and b["has_forecast"]))
+                ]
+            )
+            if anchor_cands:
+                anchor_mk = anchor_cands[-1]
                 ay, am = int(anchor_mk[:4]), int(anchor_mk[5:7])
             else:
                 ay, am = today.year, today.month
@@ -4375,7 +4883,6 @@ class ExpenseManager:
         months_out: list[dict[str, Any]] = []
         cur_m3 = cur_kwh = cur_pln = 0.0
         cur_months_with_data = 0
-        # Fair apples-to-apples YoY sums ONLY over months where BOTH current and prior year have data!
         cmp_cur_m3 = cmp_prev_m3 = 0.0
         cmp_cur_kwh = cmp_prev_kwh = 0.0
         cmp_cur_pln = cmp_prev_pln = 0.0
@@ -4383,7 +4890,6 @@ class ExpenseManager:
         full_prev_m3 = full_prev_kwh = full_prev_pln = 0.0
         prev_months_with_data = 0
 
-        # Seasonality accumulators (Heating/Autumn-Winter: Oct-Apr; Warm/Spring-Summer: May-Sep)
         heat_cur_m3 = heat_prev_m3 = heat_cur_kwh = heat_prev_kwh = heat_cur_pln = heat_prev_pln = 0.0
         warm_cur_m3 = warm_prev_m3 = warm_cur_kwh = warm_prev_kwh = warm_cur_pln = warm_prev_pln = 0.0
         warm_cur_months = 0
@@ -4447,6 +4953,8 @@ class ExpenseManager:
                     warm_prev_kwh += p_kwh
                     warm_prev_pln += p_pln
 
+            has_fc_only = bool(cb.get("has_forecast", False)) and not bool(cb.get("has_actual", False))
+            has_fc_partial = bool(cb.get("has_forecast", False)) and bool(cb.get("has_actual", False))
             months_out.append(
                 {
                     "month": mk,
@@ -4462,7 +4970,9 @@ class ExpenseManager:
                     "cost_pln": c_pln,
                     "unit_price_m3": c_up,
                     "unit_price_kwh": c_up_kwh,
-                    "has_forecast": bool(cb.get("has_forecast", False)) and not bool(cb.get("has_actual", False)),
+                    "has_forecast": has_fc_only,
+                    "has_partial_forecast": has_fc_partial,
+                    "has_actual": bool(cb.get("has_actual", False)),
                     "invoices_count": c_cnt,
                     "prev_wear_m3": p_m3,
                     "prev_wear_kwh": p_kwh,
@@ -4497,14 +5007,43 @@ class ExpenseManager:
         unpaid_invs = [r for r in records if not r["is_paid"] and not r["is_interest_note"]]
         unpaid_invs.sort(key=lambda r: r.get("due_date") or r["attributed_date"])
         main_records = [r for r in records if not r["is_interest_note"]]
-        latest_inv = main_records[0] if main_records else (records[0] if records else None)
+        # Prefer newest semi-annual settlement as `latest_invoice` when present so KPI #4 shows real settled period!
+        settled_recs = [r for r in main_records if r["billing_role"] == "settlement"]
+        latest_inv = settled_recs[0] if settled_recs else (main_records[0] if main_records else (records[0] if records else None))
         interest_notes_in_period = [
             r for r in records if r["is_interest_note"] and r["attributed_month"] in set(target_months)
         ]
 
-        # Build concise, data-driven Polish insights (tailored for gas m3 OR electricity kWh OR cost-only)
+        # Build concise, data-driven Polish insights (including semi-annual TAURON settlement vs forecast summary!)
         is_elec = ut_req == "electricity"
         insights: list[dict[str, str]] = []
+        if is_elec and semi_annual_settlements:
+            top_settled = next((s for s in semi_annual_settlements if s["status"] == "settled"), None)
+            top_open = next((s for s in semi_annual_settlements if s["status"] == "in_progress"), None)
+            parts_sa: list[str] = []
+            if top_settled:
+                bal_v = float(top_settled.get("balance_pln") or 0.0)
+                bal_lbl = f"nadpłata {format_pln(abs(bal_v))}" if bal_v < -0.005 else (f"niedopłata {format_pln(bal_v)}" if bal_v > 0.005 else "na zero")
+                p_span = f"{top_settled['period_start']} – {top_settled['period_end']}" if (top_settled.get("period_start") and top_settled.get("period_end")) else (top_settled.get("issue_date") or "")
+                kwh_s = f"{top_settled['actual_kwh']:.0f} kWh / " if top_settled.get("actual_kwh") else ""
+                prior_s = f" wobec prognoz {format_pln(top_settled['prior_forecast_pln'])}" if top_settled.get("prior_forecast_pln") else ""
+                parts_sa.append(f"Ostatnie rozliczenie ({p_span}): {kwh_s}{format_pln(top_settled.get('actual_cost_pln') or 0)}{prior_s} → {bal_lbl}.")
+            if top_open:
+                parts_sa.append(
+                    f"Bieżący okres ({top_open.get('period_start') or '?'} – {top_open.get('period_end') or '?'}) "
+                    f"pokryty jest {top_open.get('forecasts_count', 0)} prognozami ({format_pln(top_open.get('forecasts_total_pln') or 0)}"
+                    + (f" / {top_open['forecasts_total_kwh']:.0f} kWh" if top_open.get("forecasts_total_kwh") else "")
+                    + f") — kolejne rozliczenie półroczne: {top_open.get('expected_settlement_label') or 'Styczeń / Lipiec'}."
+                )
+            if parts_sa:
+                insights.append(
+                    {
+                        "icon": "⚡",
+                        "tone": "info",
+                        "title": "Rozliczenie półroczne (Styczeń / Lipiec) + prognozy",
+                        "text": " ".join(parts_sa),
+                    }
+                )
         if is_elec:
             if cmp_months > 0 and cost_delta is not None:
                 cost_pct_pl = f"{abs(cost_delta):.1f}".replace(".", ",")
@@ -4524,7 +5063,10 @@ class ExpenseManager:
                     up_part = ""
                     if up_kwh_delta is not None and cmp_prev_up_kwh and cmp_cur_up_kwh:
                         up_sign = "+" if up_kwh_delta > 0 else ""
-                        up_part = f" Efektywna cena za 1 kWh zmieniła się o {up_sign}{str(up_kwh_delta).replace('.', ',')}% ({cmp_prev_up_kwh:.2f} → {cmp_cur_up_kwh:.2f} zł/kWh).".replace(".", ",")
+                        d_s = str(up_kwh_delta).replace(".", ",")
+                        p_s = f"{cmp_prev_up_kwh:.2f}".replace(".", ",")
+                        c_s = f"{cmp_cur_up_kwh:.2f}".replace(".", ",")
+                        up_part = f" Efektywna cena za 1 kWh zmieniła się o {up_sign}{d_s}% ({p_s} → {c_s} zł/kWh)."
                     txt_e = f"Zużycie prądu {kwh_phrase} ({cmp_cur_kwh:.0f} vs {cmp_prev_kwh:.0f} kWh), a koszty {cost_phrase} ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)}).{up_part}"
                 else:
                     txt_e = f"Koszty prądu {cost_phrase} r/r ({format_pln(cmp_cur_pln)} vs {format_pln(cmp_prev_pln)})."
@@ -4634,6 +5176,10 @@ class ExpenseManager:
             "year": eff_year,
             "period_label": period_label,
             "allocation_mode": alloc,
+            "agreement_number": agr_filter,
+            "available_meters": available_meters,
+            "has_semi_annual_billing": has_semi_annual_model,
+            "semi_annual_settlements": semi_annual_settlements[:24],
             "include_forecasts": bool(include_forecasts),
             "include_interest_notes": bool(include_interest_notes),
             "available_years": available_years,
@@ -4705,7 +5251,7 @@ class ExpenseManager:
                 "warm_avg_monthly_kwh": round(warm_cur_kwh / warm_cur_months, 1) if warm_cur_months else 0.0,
             },
             "insights": insights,
-            "invoices": records[:120],
+            "invoices": records[:180],
             "invoices_in_period_count": len(invoices_in_period),
         }
 

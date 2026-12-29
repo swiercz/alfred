@@ -1613,6 +1613,12 @@
               </div>
               <button type="button" id="btn-bills-export-csv" class="btn btn-secondary btn-sm">⬇️ Eksport CSV (Opłaty)</button>
             </div>
+            <div id="bills-history-role-pills" class="sent-seg-group sent-seg-compact mt-8" role="group" aria-label="Filtr typu zaksięgowanych opłat">
+              <button type="button" class="sent-seg-btn is-active" data-bills-role="all" aria-pressed="true">🌐 Wszystkie</button>
+              <button type="button" class="sent-seg-btn" data-bills-role="settlement" aria-pressed="false">⚖️ Rozliczenia / wyrównania</button>
+              <button type="button" class="sent-seg-btn" data-bills-role="forecast" aria-pressed="false">🔮 Prognozy</button>
+              <button type="button" class="sent-seg-btn" data-bills-role="other" aria-pressed="false">🔁 Stałe i inne</button>
+            </div>
             <div id="exp-bills-history-summary" class="exp-single-stats-bar mt-8" aria-live="polite"></div>
             <div id="exp-bills-receipt-preview" class="mt-8"></div>
             <div class="table-wrap mt-8">
@@ -1753,6 +1759,11 @@
                 </div>
               </div>
 
+              <div id="util-meter-group" class="util-dock-group hidden">
+                <div class="util-micro-lbl">Licznik / Umowa (PPE)</div>
+                <select id="util-meter-select" class="select-sm" style="width:auto;max-width:265px" title="Filtruj analizę po konkretnym liczniku / umowie PPE"></select>
+              </div>
+
               <div class="util-dock-group">
                 <div class="util-micro-lbl">Okres porównawczy (vs rok wcześniej)</div>
                 <div class="btn-row" style="gap:6px;flex-wrap:wrap;align-items:center">
@@ -1805,6 +1816,7 @@
               </div>
               <div class="util-chart-legend" id="util-chart-legend">
                 <span class="util-leg-item"><span class="util-leg-swatch util-leg-cur"></span>Bieżący okres</span>
+                <span id="util-leg-forecast-item" class="util-leg-item hidden"><span class="util-leg-swatch util-leg-forecast"></span>Prognoza (przed rozl.)</span>
                 <span class="util-leg-item"><span class="util-leg-swatch util-leg-shadow"></span>Rok wcześniej (cień)</span>
                 <span class="util-leg-item"><span class="util-leg-swatch util-leg-avg"></span>Średnia mies.</span>
                 <button type="button" id="btn-util-clear-month" class="btn btn-secondary btn-xs hidden">✖ Wyczyść filtr miesiąca</button>
@@ -1829,6 +1841,18 @@
               <h3>💡 Dekompozycja trendu i wnioski (zużycie vs cena)</h3>
               <div id="util-insights-box" class="util-insights-list mt-8"><div class="muted-note">Ładowanie…</div></div>
             </div>
+          </div>
+
+          <!-- Semi-Annual Billing Reconciliation Card (TAURON Jan/Jul Settlements vs 6-month Forecasts) -->
+          <div id="util-settlements-card" class="card mt-12 hidden">
+            <div class="card-header">
+              <div>
+                <h3 style="margin:0">⚡ Rozliczenia półroczne (Styczeń / Lipiec) — Wyrównania vs Prognozy</h3>
+                <div class="muted-note mt-4">Rzeczywiste zużycie i koszt za półrocze wobec sumy opłaconych wcześniej prognoz oraz kwota wyrównania (<strong>niedopłata</strong> lub <strong>nadpłata</strong>) z harmonogramem kolejnych prognoz. Na wykresie miesięcznym powyżej historyczne prognozy nie są liczone podwójnie.</div>
+              </div>
+              <span id="util-settlements-count-pill" class="pill pill-blue">0 cykli</span>
+            </div>
+            <div id="util-settlements-list" class="util-settlements-grid mt-12"></div>
           </div>
 
           <!-- Detailed Utility Invoices Table with Full Dates Metadata -->

@@ -664,6 +664,11 @@ class TestAdminStaticJs(unittest.TestCase):
             "btn-er-tauron-login",
             "er-tauron-mfa-box",
             "btn-er-tauron-mfa-confirm",
+            "util-meter-group",
+            "util-meter-select",
+            "util-settlements-card",
+            "util-settlements-list",
+            "bills-history-role-pills",
         ):
             self.assertIn(f'id="{dom_id}"', html_src, f"Missing Mój TAURON UI element #{dom_id}")
         for sym in (
@@ -674,9 +679,20 @@ class TestAdminStaticJs(unittest.TestCase):
             "unit_price_kwh",
             "yoy_unit_price_kwh_pct",
             "is_electricity_candidate",
+            "renderUtilitiesSemiAnnualSettlements",
+            "semi_annual_with_forecasts",
+            "agreement_number",
+            "billsHistoryRoleFilter",
         ):
             self.assertIn(sym, led_src, f"Missing Mój TAURON / electricity symbol {sym!r} in ledger.js")
-        self.assertIn(".util-bar-cur.metric-unit_price_kwh", css_src)
+        for sel in (
+            ".util-bar-cur.metric-unit_price_kwh",
+            ".util-settlements-grid",
+            ".util-settle-card",
+            ".rec-semi-badge",
+            ".exp-amt-credit",
+        ):
+            self.assertIn(sel, css_src, f"Missing TAURON semi-annual CSS selector {sel!r}")
 
 
 if __name__ == "__main__":

@@ -1396,6 +1396,7 @@
       expensesCache?.expenses || [],
       expensesCache?.bills_history || [],
       vehiclesCache?.expenses || [],
+      utilitiesCache?.invoices || [],
     ];
     for (const pool of pools) {
       const hit = pool.find((x) => x.expense_id === id);
@@ -2634,11 +2635,36 @@
     const l3Tag = ex.l3_fact_id ? ` <span class="pill pill-muted" style="font-size:10px;padding:1px 5px">🧠 L3 #${ex.l3_fact_id}</span>` : "";
     const srcLbl = SOURCE_LABELS[ex.source] || DOC_TYPE_LABELS[ex.document_type] || ex.source || "manual";
     const um = ex.utility_meta && typeof ex.utility_meta === "object" ? ex.utility_meta : null;
+    const uRole = String(um?.billing_role || "").toLowerCase();
+    const isSemiSettlement = uRole === "settlement" && (um?.billing_cycle === "semi_annual" || um?.settlement_actual_cost_pln != null || ex.source === "eparagon_tauron");
+    const isForecastBill = uRole === "forecast" || Boolean(um?.is_forecast);
+    const isCreditAmt = Number(ex.amount || 0) < -0.004;
+    let roleTag = "";
+    if (isSemiSettlement) {
+      if (isCreditAmt) {
+        roleTag = ' <span class="pill pill-ok" style="font-size:10px;padding:1px 5px" title="Rozliczenie półroczne — nadpłata po prognozach">⚖️ Nadpłata (rozl. 6m)</span>';
+      } else {
+        roleTag = ' <span class="pill pill-blue" style="font-size:10px;padding:1px 5px" title="Rozliczenie półroczne — wyrównanie rzeczywistego zużycia">⚖️ Wyrównanie (6m)</span>';
+      }
+    } else if (isForecastBill) {
+      const fcIdx = um?.installment_index ? ` ${um.installment_index}${um?.installments_total ? `/${um.installments_total}` : ""}` : "";
+      roleTag = ` <span class="pill pill-warn" style="font-size:10px;padding:1px 5px" title="Rata prognozowa przed kolejnym rozliczeniem półrocznym">🔮 Prognoza${esc(fcIdx)}</span>`;
+    }
     let utilLineHtml = "";
-    if (um && (um.period_start || um.issue_date || um.paid_date || um.wear_m3)) {
+    if (um && (um.period_start || um.issue_date || um.paid_date || um.wear_m3 || um.wear_kwh || um.settlement_actual_cost_pln != null)) {
       const bits = [];
       if (um.period_start && um.period_end) bits.push(`📅 za okres ${fmtDateOnly(um.period_start)}–${fmtDateOnly(um.period_end)}`);
-      if (um.wear_m3) bits.push(`🔥 ${Number(um.wear_m3).toLocaleString("pl-PL", { maximumFractionDigits: 1 })} m³`);
+      if (isSemiSettlement && (um.settlement_actual_cost_pln != null || um.settlement_actual_kwh != null)) {
+        const sParts = [];
+        if (um.settlement_actual_kwh != null) sParts.push(`${Number(um.settlement_actual_kwh).toLocaleString("pl-PL", { maximumFractionDigits: 0 })} kWh`);
+        if (um.settlement_actual_cost_pln != null) sParts.push(fmtPln(um.settlement_actual_cost_pln, ex.currency));
+        const priorS = um.settlement_prior_forecast_pln != null ? ` (prognozy: ${fmtPln(um.settlement_prior_forecast_pln, ex.currency)})` : "";
+        bits.push(`⚡ rzecz. 6m: ${sParts.join(" / ")}${priorS}`);
+      } else {
+        if (um.wear_m3) bits.push(`🔥 ${Number(um.wear_m3).toLocaleString("pl-PL", { maximumFractionDigits: 1 })} m³`);
+        if (um.wear_kwh) bits.push(`⚡ ${Number(um.wear_kwh).toLocaleString("pl-PL", { maximumFractionDigits: 0 })} kWh`);
+      }
+      if (um.agreement_number) bits.push(`umowa ${um.agreement_number}`);
       if (um.issue_date) bits.push(`wyst. ${fmtDateOnly(um.issue_date)}`);
       if (um.paid_date) bits.push(`✅ opł. ${fmtDateOnly(um.paid_date)}`);
       else if (um.is_paid === false && um.due_date) bits.push(`⏳ termin ${fmtDateOnly(um.due_date)}`);
@@ -2646,15 +2672,18 @@
         utilLineHtml = `<div class="muted-note" style="font-size:11px;color:#93c5fd">${esc(bits.join(" • "))}</div>`;
       }
     }
+    const amtHtml = isCreditAmt
+      ? `<strong class="exp-amt-credit" title="Nadpłata / korekta na korzyść odbiorcy (pomniejsza sumę opłat)">${fmtPln(ex.amount, ex.currency)}</strong>`
+      : `<strong>${fmtPln(ex.amount, ex.currency)}</strong>`;
     return `<tr data-exp-id="${ex.expense_id}">
       <td style="white-space:nowrap" data-sort-value="${esc(ex.expense_date || "")}">${esc(fmtDateOnly(ex.expense_date))}</td>
       <td>
-        <div style="font-weight:600">${esc(ex.title)}${secTag}${recTag}${docBadge}${docNumTag}${vehTag}${itemsTag}</div>
+        <div style="font-weight:600">${esc(ex.title)}${secTag}${recTag}${roleTag}${docBadge}${docNumTag}${vehTag}${itemsTag}</div>
         ${utilLineHtml}
         ${ex.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(ex.merchant)}</div>` : ""}
         ${ex.notes ? `<div class="muted-note" style="font-size:11px">${esc(ex.notes)}</div>` : ""}
       </td>
-      <td style="white-space:nowrap"><strong>${fmtPln(ex.amount, ex.currency)}</strong></td>
+      <td style="white-space:nowrap">${amtHtml}</td>
       <td><span class="pill pill-muted">${esc(ex.category)}</span></td>
       <td style="white-space:nowrap">
         ${payerBadgeHtml(ex)}
@@ -2915,6 +2944,12 @@
         const cadLbl = !isOnce && (r.interval_count || 1) > 1 ? `co ${r.interval_count}× ${cadBase.toLowerCase().replace(/^co\s+/, "")}` : cadBase;
         const domLbl = !isOnce && r.day_of_month ? ` (dzień ${r.day_of_month}.)` : "";
         const isOverdue = r.active && r.next_due_date && r.next_due_date < todayStr;
+        const semiSched = r.utility_schedule && r.utility_schedule.billing_cycle === "semi_annual_with_forecasts" ? r.utility_schedule : null;
+        const dueExtra = semiSched
+          ? (semiSched.current_forecasts?.next_due_date
+              ? `<div class="muted-note" style="font-size:10.5px;margin-top:3px">🔮 Prognoza: <strong>${fmtPln(semiSched.current_forecasts.next_amount_pln, r.currency)}</strong></div>`
+              : `<div class="muted-note" style="font-size:10.5px;margin-top:3px">⚖️ Rozl.: <strong>${esc(semiSched.next_settlement_label || "Sty / Lip")}</strong></div>`)
+          : "";
         const dueStatus = isOnce && !r.active && r.logged_count > 0
           ? '<div class="mt-4"><span class="pill pill-ok" style="font-size:10px;padding:1px 5px">✅ Opłacona</span></div>'
           : r.paid_this_month
@@ -2924,10 +2959,28 @@
           : "";
         let amtCell = "";
         if (r.is_variable_amount) {
-          const hist = [];
-          if (r.last_actual_amount != null) hist.push(`ost: ${fmtPln(r.last_actual_amount, r.currency)}`);
-          if (r.avg_actual_amount != null) hist.push(`śr: ${fmtPln(r.avg_actual_amount, r.currency)}`);
-          amtCell = `<span class="pill pill-warn">〰️ Kwota zmienna</span>` + (hist.length ? `<div class="muted-note" style="font-size:11px;margin-top:3px">${esc(hist.join(" • "))}</div>` : `<div class="muted-note" style="font-size:11px;margin-top:3px">Podaj przy księgowaniu</div>`);
+          if (semiSched) {
+            const avgTxt = semiSched.monthly_real_avg_pln != null
+              ? `<strong>~${fmtPln(semiSched.monthly_real_avg_pln, r.currency)}/mies.</strong>`
+              : `<span class="pill pill-warn">〰️ Kwota zmienna</span>`;
+            const subBits = [];
+            if (semiSched.last_monthly_installment_pln != null) subBits.push(`rata prog.: ${fmtPln(semiSched.last_monthly_installment_pln, r.currency)}`);
+            const ls = semiSched.last_settlement;
+            let lsHtml = "";
+            if (ls) {
+              const bal = Number(ls.balance_pln || 0);
+              const balCls = bal < -0.005 ? "color:#34d399" : bal > 0.005 ? "color:#fbbf24" : "color:#cbd5e1";
+              const balLbl = bal < -0.005 ? `nadpł. ${fmtPln(Math.abs(bal), r.currency)}` : (bal > 0.005 ? `wyrówn. +${fmtPln(bal, r.currency)}` : "na zero");
+              const actTxt = ls.actual_cost_pln != null ? `${fmtPln(ls.actual_cost_pln, r.currency)} • ` : "";
+              lsHtml = `<div class="muted-note" style="font-size:10.5px;margin-top:2px">Ost. rozl.: ${esc(actTxt)}<span style="${balCls};font-weight:600">${esc(balLbl)}</span></div>`;
+            }
+            amtCell = `${avgTxt}${subBits.length ? `<div class="muted-note" style="font-size:11px;margin-top:2px">${esc(subBits.join(" • "))}</div>` : ""}${lsHtml}`;
+          } else {
+            const hist = [];
+            if (r.last_actual_amount != null) hist.push(`ost: ${fmtPln(r.last_actual_amount, r.currency)}`);
+            if (r.avg_actual_amount != null) hist.push(`śr: ${fmtPln(r.avg_actual_amount, r.currency)}`);
+            amtCell = `<span class="pill pill-warn">〰️ Kwota zmienna</span>` + (hist.length ? `<div class="muted-note" style="font-size:11px;margin-top:3px">${esc(hist.join(" • "))}</div>` : `<div class="muted-note" style="font-size:11px;margin-top:3px">Podaj przy księgowaniu</div>`);
+          }
         } else if (isOnce) {
           amtCell = `<strong>${fmtPln(r.amount, r.currency)}</strong><div class="muted-note" style="font-size:11px">opłata jednorazowa</div>`;
         } else {
@@ -2946,8 +2999,17 @@
           : isOnce && r.logged_count > 0
           ? '<span class="pill pill-blue">Zrealizowana</span>'
           : '<span class="pill pill-muted">Wstrzymana</span>';
+        const schedCellHtml = semiSched
+          ? `<span class="rec-semi-badge" title="Rozliczenie rzeczywiste 2× w roku (Styczeń i Lipiec) + miesięczne prognozy na 6 miesięcy">⚡ Rozl. 2×/rok (Sty / Lip) + prognozy 6m</span>
+             <div class="muted-note" style="font-size:11px;margin-top:3px">
+               ${semiSched.current_forecasts ? `🔮 Prognozy: <strong>${semiSched.current_forecasts.paid_count}/${semiSched.current_forecasts.installments_count}</strong> opł.` : "⚖️ Cykl półroczny"}
+               ${semiSched.meters_count > 1 ? ` • ${semiSched.meters_count} liczniki` : ""}
+               ${semiSched.next_settlement_label ? ` • Nast.: <strong>${esc(semiSched.next_settlement_label)}</strong>` : ""}
+             </div>`
+          : `<span class="pill ${isOnce ? "pill-blue" : "pill-purple"}">${esc(cadLbl)}${esc(domLbl)}</span>
+             <div class="muted-note" style="font-size:11px">${r.auto_log ? "⚙️ Auto-księgowanie" : "🔔 Przypomnienie / ręczne"} • -${r.remind_days_before}d</div>`;
         return `<tr data-rec-id="${r.recurring_id}" style="${r.active ? "" : "opacity:.58"}">
-          <td style="white-space:nowrap" data-sort-value="${esc(r.next_due_date || "")}"><strong>${esc(fmtDateOnly(r.next_due_date))}</strong>${dueStatus}</td>
+          <td style="white-space:nowrap" data-sort-value="${esc(r.next_due_date || "")}"><strong>${esc(fmtDateOnly(r.next_due_date))}</strong>${dueExtra}${dueStatus}</td>
           <td>
             <div style="font-weight:600">${esc(r.title)}${vehTag}</div>
             ${r.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(r.merchant)}</div>` : ""}
@@ -2955,10 +3017,7 @@
             ${r.notes ? `<div class="muted-note" style="font-size:11px">${esc(r.notes)}</div>` : ""}
           </td>
           <td style="white-space:nowrap">${amtCell}</td>
-          <td>
-            <span class="pill ${isOnce ? "pill-blue" : "pill-purple"}">${esc(cadLbl)}${esc(domLbl)}</span>
-            <div class="muted-note" style="font-size:11px">${r.auto_log ? "⚙️ Auto-księgowanie" : "🔔 Przypomnienie / ręczne"} • -${r.remind_days_before}d</div>
-          </td>
+          <td>${schedCellHtml}</td>
           <td>
             <div><span class="pill pill-muted">${esc(r.category)}</span></div>
             <div class="mt-4" style="white-space:nowrap">
@@ -2982,22 +3041,52 @@
       .join("");
   }
 
+  let billsHistoryRoleFilter = "all";
+
+  function _classifyBillHistoryRole(ex) {
+    const um = ex?.utility_meta && typeof ex.utility_meta === "object" ? ex.utility_meta : {};
+    const role = String(um.billing_role || "").toLowerCase();
+    if (role === "forecast" || Boolean(um.is_forecast)) return "forecast";
+    if (
+      role === "settlement" ||
+      um.settlement_actual_cost_pln != null ||
+      ((ex?.source === "eparagon_tauron" || ex?.source === "eparagon_myorlen") && !um.is_interest_note && role !== "interest_note")
+    ) {
+      return "settlement";
+    }
+    return "other";
+  }
+
   function renderBillsHistoryTable(data) {
     const tbody = $("#expenses-bills-history-tbody");
     const sumBox = $("#exp-bills-history-summary");
     if (!tbody) return;
-    const rows = Array.isArray(data?.bills_history) ? data.bills_history : [];
+    const allRows = Array.isArray(data?.bills_history) ? data.bills_history : [];
+    const roleCounts = { all: allRows.length, settlement: 0, forecast: 0, other: 0 };
+    for (const r of allRows) {
+      roleCounts[_classifyBillHistoryRole(r)] += 1;
+    }
+    document.querySelectorAll("#bills-history-role-pills [data-bills-role]").forEach((btn) => {
+      const k = btn.getAttribute("data-bills-role") || "all";
+      const act = k === billsHistoryRoleFilter;
+      btn.classList.toggle("is-active", act);
+      btn.setAttribute("aria-pressed", act ? "true" : "false");
+    });
+
+    const rows = billsHistoryRoleFilter === "all"
+      ? allRows
+      : allRows.filter((x) => _classifyBillHistoryRole(x) === billsHistoryRoleFilter);
+
     if (sumBox) {
       const totalAmt = rows.reduce((acc, x) => acc + Number(x.amount || 0), 0);
-      const cyclicCnt = rows.filter((x) => x.recurring_id || x.source === "recurring").length;
-      const oneTimeCnt = rows.length - cyclicCnt;
+      const filteredSuffix = billsHistoryRoleFilter !== "all" ? ` <span class="exp-single-stat-lbl">/ ${allRows.length}</span>` : "";
       sumBox.innerHTML = `
         <span class="exp-single-stat exp-single-stat-primary"><span class="exp-single-stat-lbl">💰 Suma opłat:</span><strong>${fmtPln(totalAmt)}</strong></span>
-        <span class="exp-single-stat"><span class="exp-single-stat-lbl">🧾 Zaksięgowanych:</span><strong>${rows.length}</strong> <span class="exp-single-stat-lbl">(🔁 cyklicznych: ${cyclicCnt} • 1️⃣ jednorazowych: ${oneTimeCnt})</span></span>
+        <span class="exp-single-stat"><span class="exp-single-stat-lbl">🧾 Wpisów:</span><strong>${rows.length}</strong>${filteredSuffix} <span class="exp-single-stat-lbl">(⚖️ rozliczenia: ${roleCounts.settlement} • 🔮 prognozy: ${roleCounts.forecast} • 🔁 stałe/inne: ${roleCounts.other})</span></span>
       `;
     }
     if (!rows.length) {
-      tbody.innerHTML = `<tr><td colspan="7" class="muted-note">Brak jeszcze zaksięgowanych opłat. Zaksięguj opłatę przyciskiem 💸 powyżej albo dodaj jednorazową opłatę / skan faktury w „➕ Dodaj wydatek / Skan”.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="muted-note">${allRows.length ? "Brak opłat w wybranym filtrze typu." : "Brak jeszcze zaksięgowanych opłat. Zaksięguj opłatę przyciskiem 💸 powyżej albo dodaj jednorazową opłatę / skan faktury w „➕ Dodaj wydatek / Skan”."}</td></tr>`;
       return;
     }
     tbody.innerHTML = rows
@@ -3014,7 +3103,8 @@
     utilityType: "gas",
     periodMode: "rolling_12m",
     year: "",
-    metric: "wear_m3", // 'wear_m3' | 'wear_kwh' | 'cost_pln' | 'unit_price_m3'
+    metric: "wear_m3", // 'wear_m3' | 'wear_kwh' | 'cost_pln' | 'unit_price_m3' | 'unit_price_kwh'
+    agreementNumber: "",
     selectedMonth: "", // optional clicked month filter for invoice table
   };
 
@@ -3055,9 +3145,30 @@
     qs.set("include_forecasts", $("#util-opt-forecasts")?.checked === false ? "0" : "1");
     qs.set("include_interest_notes", $("#util-opt-interest")?.checked ? "1" : "0");
     qs.set("allocation_mode", $("#util-alloc-mode")?.value || "period");
+    if (utilitiesUiState.agreementNumber) {
+      qs.set("agreement_number", utilitiesUiState.agreementNumber);
+    }
     try {
       const data = await apiJson(`/api/expenses/utilities/analytics?${qs.toString()}`);
       utilitiesCache = data;
+      // Populate available meters / agreements dropdown (shown when > 1 meter exists under account)
+      const meterGrp = $("#util-meter-group");
+      const meterSel = $("#util-meter-select");
+      const meters = Array.isArray(data.available_meters) ? data.available_meters : [];
+      if (meterGrp && meterSel) {
+        if (meters.length > 1) {
+          const curAgr = utilitiesUiState.agreementNumber || data.agreement_number || "";
+          meterSel.innerHTML =
+            `<option value="">Wszystkie liczniki / umowy (${meters.length})</option>` +
+            meters
+              .map((m) => `<option value="${esc(m.agreement_number)}"${m.agreement_number === curAgr ? " selected" : ""}>${esc(m.label || m.agreement_number)}</option>`)
+              .join("");
+          meterGrp.classList.remove("hidden");
+        } else {
+          meterGrp.classList.add("hidden");
+          utilitiesUiState.agreementNumber = "";
+        }
+      }
       // Populate available years dropdown
       const yrSel = $("#util-year-select");
       if (yrSel && Array.isArray(data.available_years) && data.available_years.length) {
@@ -3163,14 +3274,20 @@
         : "brak pełnego roku bazowego";
 
       const latestVol = isElec
-        ? (latest?.wear_kwh ? `${_fmtUtilNum(latest.wear_kwh, 0)} kWh` : fmtPln(latest?.amount || 0))
+        ? (latest?.settlement_actual_kwh
+            ? `${_fmtUtilNum(latest.settlement_actual_kwh, 0)} kWh`
+            : (latest?.wear_kwh ? `${_fmtUtilNum(latest.wear_kwh, 0)} kWh` : fmtPln(latest?.amount || 0)))
         : (latest?.wear_m3 ? `${_fmtUtilNum(latest.wear_m3, 0)} m³` : fmtPln(latest?.amount || 0));
+      const latestPlnDisp = isElec && latest?.settlement_actual_cost_pln != null ? latest.settlement_actual_cost_pln : latest?.amount;
+      const latestSubSpan = latest?.period_start && latest?.period_end && latest?.billing_cycle === "semi_annual"
+        ? `Rozl. ${fmtDateOnly(latest.period_start)}–${fmtDateOnly(latest.period_end)}`
+        : `Za ${latest?.attributed_month || "—"}`;
       const latestHtml = nextUnpaid
         ? `<div class="kpi-value" style="font-size:18px;color:#fbbf24">⏳ ${fmtPln(nextUnpaid.amount)}</div>
            <div class="kpi-sub">Do zapłaty do <strong>${esc(fmtDateOnly(nextUnpaid.due_date || nextUnpaid.attributed_date))}</strong>${nextUnpaid.period_start ? ` (za ${esc(fmtDateOnly(nextUnpaid.period_start))}–${esc(fmtDateOnly(nextUnpaid.period_end))})` : ""}</div>`
         : (latest
-            ? `<div class="kpi-value" style="font-size:18px">${latestVol} <span style="font-size:13px;font-weight:500;color:var(--text-muted)">(${fmtPln(latest.amount)})</span></div>
-               <div class="kpi-sub">Za ${esc(latest.attributed_month || "—")} • ${latest.paid_date ? `✅ opł. ${esc(fmtDateOnly(latest.paid_date))}` : (latest.is_paid ? "✅ opłacona" : "⏳ do zapłaty")}</div>`
+            ? `<div class="kpi-value" style="font-size:18px">${latestVol} <span style="font-size:13px;font-weight:500;color:var(--text-muted)">(${fmtPln(latestPlnDisp)})</span></div>
+               <div class="kpi-sub">${esc(latestSubSpan)} • ${latest.paid_date ? `✅ opł. ${esc(fmtDateOnly(latest.paid_date))}` : (latest.is_paid ? "✅ opłacona" : "⏳ do zapłaty")}</div>`
             : `<div class="kpi-value">—</div><div class="kpi-sub">Brak faktur — podłącz ${isElec ? "Mój TAURON" : "eBOK myORLEN"}</div>`);
 
       const kpi1Html = isElec
@@ -3236,8 +3353,132 @@
     // 3. Render Seasonality & Smart Insights
     renderUtilitiesSeasonalityAndInsights(data);
 
+    // 3b. Render Semi-Annual Settlements vs Forecasts Card (TAURON Jan/Jul billing)
+    renderUtilitiesSemiAnnualSettlements(data);
+
     // 4. Render Detailed Invoices Table
     renderUtilitiesInvoicesTable(data);
+  }
+
+  function renderUtilitiesSemiAnnualSettlements(data) {
+    const card = $("#util-settlements-card");
+    const list = $("#util-settlements-list");
+    const cntPill = $("#util-settlements-count-pill");
+    if (!card || !list) return;
+    const items = Array.isArray(data.semi_annual_settlements) ? data.semi_annual_settlements : [];
+    if (!items.length) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.classList.remove("hidden");
+    const openCnt = items.filter((s) => s.status === "in_progress").length;
+    const settledCnt = items.length - openCnt;
+    if (cntPill) {
+      cntPill.textContent = openCnt > 0
+        ? `${settledCnt} rozl. + ${openCnt} w trakcie`
+        : `${settledCnt} rozliczeń`;
+    }
+    const multiMeters = Array.isArray(data.available_meters) && data.available_meters.length > 1;
+    list.innerHTML = items
+      .map((s) => {
+        const spanTxt = s.period_start && s.period_end
+          ? `${fmtDateOnly(s.period_start)} – ${fmtDateOnly(s.period_end)}`
+          : (s.issue_date ? fmtDateOnly(s.issue_date) : "—");
+        const meterTag = multiMeters && s.agreement_number
+          ? `<span class="pill pill-muted" style="font-size:10px" title="${esc(s.ppe_number ? `PPE ${s.ppe_number}` : "")}">⚡ ${esc(s.agreement_number)}${s.ppe_number ? ` (…${esc(s.ppe_number.slice(-4))})` : ""}</span>`
+          : "";
+        const pdfBtn = s.receipt_asset_uri
+          ? `<button type="button" class="btn btn-secondary btn-xs" data-exp-receipt-id="${s.expense_id}" data-preview-box="#util-receipt-preview" title="Podgląd faktury PDF">📄 PDF</button>`
+          : "";
+
+        if (s.status === "in_progress") {
+          const paidStr = `${s.forecasts_paid_count ?? 0} / ${s.forecasts_count ?? 0} opł.`;
+          const footTxt = s.next_unpaid_due_date
+            ? `⏳ Najbliższa prognoza: <strong>${fmtPln(s.next_unpaid_amount_pln)}</strong> do ${esc(fmtDateOnly(s.next_unpaid_due_date))}`
+            : `✅ Wszystkie prognozy okresu opłacone — czekamy na rozliczenie (${esc(s.expected_settlement_label || "Sty / Lip")})`;
+          return `<div class="util-settle-card is-open">
+            <div class="util-settle-head">
+              <div>
+                <div class="util-settle-title">⏳ Bieżące półrocze (prognozy) ${meterTag}</div>
+                <div class="muted-note" style="font-size:11.5px">📅 ${esc(spanTxt)}</div>
+              </div>
+              <span class="pill pill-warn" style="font-size:11px">W trakcie (${esc(paidStr)})</span>
+            </div>
+            <div class="util-settle-stats">
+              <div class="util-settle-stat">
+                <span class="util-settle-lbl">🔮 Suma prognoz (${s.forecasts_count || 0} rat)</span>
+                <strong>${fmtPln(s.forecasts_total_pln || 0)}</strong>
+                ${s.forecasts_total_kwh != null ? `<span class="muted-note" style="font-size:11px">${_fmtUtilNum(s.forecasts_total_kwh, 0)} kWh${s.unit_price_pln_kwh ? ` • ${_fmtUtilNum(s.unit_price_pln_kwh, 2)} zł/kWh` : ""}</span>` : ""}
+              </div>
+              <div class="util-settle-stat">
+                <span class="util-settle-lbl">⚖️ Kolejne rozliczenie</span>
+                <strong>${esc(s.expected_settlement_label || "Styczeń / Lipiec")}</strong>
+                <span class="muted-note" style="font-size:11px">Wyrównanie wg odczytu licznika</span>
+              </div>
+            </div>
+            <div class="util-settle-foot">
+              <span>${footTxt}</span>
+              ${pdfBtn}
+            </div>
+          </div>`;
+        }
+
+        const bal = Number(s.balance_pln || 0);
+        const isOver = s.balance_type === "overpayment" || bal < -0.005;
+        const isUnder = s.balance_type === "underpayment" || bal > 0.005;
+        const cardCls = isOver ? "is-overpay" : (isUnder ? "is-underpay" : "is-balanced");
+        const balPill = isOver
+          ? `<span class="pill pill-ok" style="font-size:11.5px">✅ Nadpłata ${fmtPln(Math.abs(bal))}</span>`
+          : (isUnder
+              ? `<span class="pill pill-warn" style="font-size:11.5px">⚠️ Niedopłata +${fmtPln(bal)}</span>`
+              : `<span class="pill pill-blue" style="font-size:11.5px">✅ Rozliczone na zero</span>`);
+        const accHtml = s.forecast_accuracy_pct != null
+          ? `<span class="muted-note" style="font-size:11px">odchylenie: <strong>${s.forecast_accuracy_pct > 0 ? "+" : ""}${_fmtUtilNum(s.forecast_accuracy_pct, 1)}%</strong></span>`
+          : "";
+        const splitHtml = (s.energy_cost_pln != null || s.distribution_cost_pln != null)
+          ? `<div class="util-settle-stat">
+               <span class="util-settle-lbl">🔌 Sprzedaż / Dystrybucja</span>
+               <strong>${s.energy_cost_pln != null ? fmtPln(s.energy_cost_pln) : "—"} / ${s.distribution_cost_pln != null ? fmtPln(s.distribution_cost_pln) : "—"}</strong>
+               ${s.unit_price_pln_kwh ? `<span class="muted-note" style="font-size:11px">efekt. ${_fmtUtilNum(s.unit_price_pln_kwh, 2)} zł/kWh</span>` : ""}
+             </div>`
+          : "";
+        const nextFcHtml = s.next_forecasts_count > 0 && s.next_forecasts_total_pln != null
+          ? `<div class="util-settle-stat">
+               <span class="util-settle-lbl">📅 Nowe prognozy (${s.next_forecasts_count} rat)</span>
+               <strong>${fmtPln(s.next_forecasts_total_pln)}</strong>
+               ${s.next_forecasts_total_kwh != null ? `<span class="muted-note" style="font-size:11px">${_fmtUtilNum(s.next_forecasts_total_kwh, 0)} kWh${s.next_forecast_period_start && s.next_forecast_period_end ? ` • ${fmtDateOnly(s.next_forecast_period_start)}–${fmtDateOnly(s.next_forecast_period_end)}` : ""}</span>` : ""}
+             </div>`
+          : "";
+
+        return `<div class="util-settle-card ${cardCls}">
+          <div class="util-settle-head">
+            <div>
+              <div class="util-settle-title">⚖️ Rozliczenie półroczne ${meterTag}</div>
+              <div class="muted-note" style="font-size:11.5px">📅 ${esc(spanTxt)}${s.issue_date ? ` • wyst. ${esc(fmtDateOnly(s.issue_date))}` : ""}</div>
+            </div>
+            ${balPill}
+          </div>
+          <div class="util-settle-stats">
+            <div class="util-settle-stat">
+              <span class="util-settle-lbl">⚡ Rzeczywiste zużycie (6m)</span>
+              <strong>${s.actual_cost_pln != null ? fmtPln(s.actual_cost_pln) : "—"}</strong>
+              <span class="muted-note" style="font-size:11px">${s.actual_kwh != null ? `${_fmtUtilNum(s.actual_kwh, 0)} kWh` : "brak kWh"}${s.unit_price_pln_kwh && !splitHtml ? ` • ${_fmtUtilNum(s.unit_price_pln_kwh, 2)} zł/kWh` : ""}</span>
+            </div>
+            <div class="util-settle-stat">
+              <span class="util-settle-lbl">🔮 Opłacone prognozy</span>
+              <strong>${s.prior_forecast_pln != null ? fmtPln(s.prior_forecast_pln) : "—"}</strong>
+              ${s.prior_forecast_kwh != null ? `<span class="muted-note" style="font-size:11px">${_fmtUtilNum(s.prior_forecast_kwh, 0)} kWh</span>` : ""}${accHtml}
+            </div>
+            ${splitHtml}
+            ${nextFcHtml}
+          </div>
+          <div class="util-settle-foot">
+            <span class="muted-note">${esc(s.document_number || "Faktura rozliczeniowa")}${s.is_paid ? " • ✅ rozliczona" : " • ⏳ do zapłaty"}</span>
+            ${pdfBtn}
+          </div>
+        </div>`;
+      })
+      .join("");
   }
 
   function renderUtilitiesShadowChart(data) {
@@ -3262,6 +3503,16 @@
     if ($("#util-chart-period-pill")) {
       $("#util-chart-period-pill").textContent = data.period_label || "—";
     }
+    const subEl = $("#util-chart-subtitle");
+    if (subEl) {
+      if (data.has_semi_annual_billing && data.allocation_mode === "period") {
+        subEl.textContent = "Półroczne rozliczenia (Styczeń / Lipiec) rozłożono wg rzeczywistego zużycia bez podwójnego liczenia; ukośne paski oznaczają otwarte prognozy przed kolejnym rozliczeniem.";
+      } else {
+        subEl.textContent = "Najedź na słupek, aby porównać dokładnie rok do roku. Kliknij miesiąc, aby przefiltrować listę faktur poniżej.";
+      }
+    }
+    const hasAnyFcBar = months.some((m) => m.has_forecast || m.has_partial_forecast);
+    $("#util-leg-forecast-item")?.classList.toggle("hidden", !hasAnyFcBar);
     $("#btn-util-clear-month")?.classList.toggle("hidden", !utilitiesUiState.selectedMonth);
 
     const getCur = (m) => Number(m[metric] || 0);
@@ -3330,10 +3581,11 @@
           const yCls = n <= -1 ? "is-good" : n <= 1 ? "is-neutral" : n <= 15 ? "is-warn" : "is-bad";
           yoyHtml = `<span class="util-col-yoy ${yCls}" style="bottom:${topPct.toFixed(1)}%">${sign}${Math.round(n)}%</span>`;
         }
+        const fcCls = m.has_forecast ? " is-forecast" : (m.has_partial_forecast ? " is-partial-forecast" : "");
         return `<div class="util-bar-col${selCls}" data-util-col-idx="${idx}" data-util-month="${esc(m.month)}" tabindex="0" role="button" aria-label="${esc(m.label_full)}">
           <div class="util-bar-slot">
             ${pv > 0 ? `<div class="util-bar-shadow" style="height:${pH.toFixed(2)}%"></div>` : ""}
-            ${cv > 0 ? `<div class="util-bar-cur metric-${metric}${m.has_forecast ? " is-forecast" : ""}" style="height:${cH.toFixed(2)}%"></div>` : ""}
+            ${cv > 0 ? `<div class="util-bar-cur metric-${metric}${fcCls}" style="height:${cH.toFixed(2)}%"></div>` : ""}
             ${yoyHtml}
           </div>
         </div>`;
@@ -3388,9 +3640,14 @@
         return ` <span style="${cls};font-weight:700">(${n > 0 ? "+" : ""}${_fmtUtilNum(n, 1)}%)</span>`;
       };
       const isElecTip = data.utility_type === "electricity";
+      const statusBadge = m.has_forecast
+        ? ' <span class="pill pill-warn" style="font-size:10px">🔮 Prognoza</span>'
+        : (m.has_partial_forecast
+            ? ' <span class="pill pill-blue" style="font-size:10px">🌗 Zmiana półrocza</span>'
+            : (data.has_semi_annual_billing && m.has_actual ? ' <span class="pill pill-ok" style="font-size:10px">✅ Rozliczone</span>' : ""));
       tooltip.innerHTML = `
         <div class="util-tt-head">
-          <span>${esc(m.label_full)}${m.has_forecast ? ' <span class="pill pill-warn" style="font-size:10px">Prognoza</span>' : ""}</span>
+          <span>${esc(m.label_full)}${statusBadge}</span>
           <span class="muted-note" style="font-size:11px;font-weight:500">vs ${esc(m.prev_label_full)}</span>
         </div>
         <div class="util-tt-grid">
@@ -3533,7 +3790,15 @@
     if (!tbody) return;
     const allInvs = Array.isArray(data.invoices) ? data.invoices : [];
     const selM = utilitiesUiState.selectedMonth || "";
-    const filtered = selM ? allInvs.filter((r) => r.attributed_month === selM) : allInvs;
+    const filtered = selM
+      ? allInvs.filter((r) => {
+          if (r.attributed_month === selM) return true;
+          if (r.period_start && r.period_end) {
+            return String(r.period_start).slice(0, 7) <= selM && String(r.period_end).slice(0, 7) >= selM;
+          }
+          return false;
+        })
+      : allInvs;
 
     const badge = $("#util-inv-filter-badge");
     if (badge) {
@@ -3562,27 +3827,58 @@
               ? fmtDateOnly(r.period_start)
               : `${fmtDateOnly(r.period_start)} – ${fmtDateOnly(r.period_end)}`)
           : fmtDateOnly(r.attributed_date);
-        const typeCls = r.is_interest_note ? "pill-muted" : (r.is_forecast ? "pill-warn" : "pill-blue");
+        const isSemiSettle = r.billing_role === "settlement" && (r.billing_cycle === "semi_annual" || r.settlement_actual_cost_pln != null);
+        const isOverpay = Number(r.amount || 0) < -0.004;
+        const typeCls = r.is_interest_note
+          ? "pill-muted"
+          : (r.is_forecast ? "pill-warn" : (isOverpay ? "pill-ok" : "pill-blue"));
+        let roleLbl = r.kind_label || "Faktura";
+        if (isSemiSettle) {
+          roleLbl = isOverpay ? "⚖️ Rozliczenie (nadpłata)" : (Number(r.amount || 0) > 0.004 ? "⚖️ Rozliczenie (wyrównanie)" : "⚖️ Rozliczenie półroczne");
+        } else if (r.is_forecast && r.installment_index) {
+          roleLbl = `🔮 Prognoza ${r.installment_index}${r.installments_total ? `/${r.installments_total}` : ""}`;
+        }
+        const reconciledNote = r.reconciled_by_settlement
+          ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px" title="Ta prognoza została już rozliczona w późniejszej fakturze półrocznej i nie jest liczona podwójnie na wykresie">✓ ujęta w rozliczeniu 6m</div>`
+          : "";
         const paidHtml = r.is_paid
-          ? `<span class="pill pill-ok" style="font-size:11px">✅ ${r.paid_date ? esc(fmtDateOnly(r.paid_date)) : "Opłacona"}</span>${r.due_date ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px">termin: ${esc(fmtDateOnly(r.due_date))}</div>` : ""}`
+          ? `<span class="pill pill-ok" style="font-size:11px">✅ ${r.paid_date ? esc(fmtDateOnly(r.paid_date)) : (isOverpay ? "Rozliczona" : "Opłacona")}</span>${r.due_date ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px">termin: ${esc(fmtDateOnly(r.due_date))}</div>` : ""}`
           : `<span class="pill pill-warn" style="font-size:11px">⏳ Do zapłaty</span>${r.due_date ? `<div class="muted-note" style="font-size:10.5px;margin-top:2px">termin: ${esc(fmtDateOnly(r.due_date))}</div>` : ""}`;
-        const wearHtml = r.wear_m3
-          ? `<strong>${_fmtUtilNum(r.wear_m3, 1)} m³</strong>${r.wear_kwh ? `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.wear_kwh, 0)} kWh</div>` : ""}`
-          : (r.wear_kwh
-              ? `<strong>${_fmtUtilNum(r.wear_kwh, 0)} kWh</strong>`
-              : `<span class="muted-note">—</span>`);
-        const priceHtml = `<strong>${fmtPln(r.amount, r.currency)}</strong>${r.unit_price_pln_m3 ? `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.unit_price_pln_m3, 2)} zł/m³</div>` : (r.unit_price_pln_kwh ? `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.unit_price_pln_kwh, 2)} zł/kWh</div>` : "")}`;
+        let wearHtml = `<span class="muted-note">—</span>`;
+        if (isSemiSettle && r.settlement_actual_kwh != null) {
+          const dltKwh = r.wear_kwh != null && Math.abs(Number(r.wear_kwh) - Number(r.settlement_actual_kwh)) > 0.5
+            ? `<div class="muted-note" style="font-size:10.5px">różn. vs prog.: ${Number(r.wear_kwh) > 0 ? "+" : ""}${_fmtUtilNum(r.wear_kwh, 0)} kWh</div>`
+            : "";
+          wearHtml = `<strong>${_fmtUtilNum(r.settlement_actual_kwh, 0)} kWh</strong> <span class="muted-note" style="font-size:10.5px">(6m)</span>${dltKwh}`;
+        } else if (r.wear_m3) {
+          wearHtml = `<strong>${_fmtUtilNum(r.wear_m3, 1)} m³</strong>${r.wear_kwh ? `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.wear_kwh, 0)} kWh</div>` : ""}`;
+        } else if (r.wear_kwh) {
+          wearHtml = `<strong>${_fmtUtilNum(r.wear_kwh, 0)} kWh</strong>`;
+        }
+        const mainAmtHtml = isOverpay
+          ? `<strong class="exp-amt-credit">${fmtPln(r.amount, r.currency)}</strong>`
+          : `<strong>${fmtPln(r.amount, r.currency)}</strong>`;
+        let priceSub = "";
+        if (isSemiSettle && r.settlement_actual_cost_pln != null) {
+          priceSub = `<div class="muted-note" style="font-size:10.5px">6m rzecz.: ${fmtPln(r.settlement_actual_cost_pln, r.currency)}${r.unit_price_pln_kwh ? ` • ${_fmtUtilNum(r.unit_price_pln_kwh, 2)} zł/kWh` : ""}</div>`;
+        } else if (r.unit_price_pln_m3) {
+          priceSub = `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.unit_price_pln_m3, 2)} zł/m³</div>`;
+        } else if (r.unit_price_pln_kwh) {
+          priceSub = `<div class="muted-note" style="font-size:11px">${_fmtUtilNum(r.unit_price_pln_kwh, 2)} zł/kWh</div>`;
+        }
+        const priceHtml = `${mainAmtHtml}${priceSub}`;
         const pdfBtn = r.receipt_asset_uri
           ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${r.expense_id}" data-preview-box="#util-receipt-preview" title="Podgląd oryginału PDF/JSON faktury">📄</button>`
           : "";
-        return `<tr>
+        return `<tr style="${r.reconciled_by_settlement ? "opacity:.74" : ""}">
           <td style="white-space:nowrap">
             <div><span class="pill pill-purple" style="font-size:11px">${esc(r.attributed_month || "—")}</span></div>
             <div class="muted-note" style="font-size:11px;margin-top:2px">${esc(perTxt)}</div>
           </td>
           <td>
             <div style="font-weight:600">${esc(r.document_number || r.title)}</div>
-            <div class="mt-2"><span class="pill ${typeCls}" style="font-size:10.5px">${esc(r.kind_label || "Faktura")}</span>${r.agreement_number ? ` <span class="muted-note" style="font-size:10.5px">${esc(r.agreement_number)}</span>` : ""}</div>
+            <div class="mt-2"><span class="pill ${typeCls}" style="font-size:10.5px">${esc(roleLbl)}</span>${r.agreement_number ? ` <span class="muted-note" style="font-size:10.5px">${esc(r.agreement_number)}</span>` : ""}</div>
+            ${reconciledNote}
           </td>
           <td style="white-space:nowrap">${r.issue_date ? esc(fmtDateOnly(r.issue_date)) : '<span class="muted-note">—</span>'}</td>
           <td style="white-space:nowrap">${paidHtml}</td>
@@ -4842,11 +5138,25 @@
       onSearch: () => loadVehiclesPanel(),
     });
 
+    // Bills history role filter pills (Wszystkie / Rozliczenia / Prognozy / Stałe i inne)
+    $("#bills-history-role-pills")?.addEventListener("click", (e) => {
+      const btn = e.target.closest?.("[data-bills-role]");
+      if (!btn) return;
+      billsHistoryRoleFilter = btn.getAttribute("data-bills-role") || "all";
+      if (expensesCache) renderBillsHistoryTable(expensesCache);
+    });
+
     // Utilities / Media Analytics UI bindings
     $("#util-type-pills")?.addEventListener("click", (e) => {
       const btn = e.target.closest?.("[data-util-type]");
       if (!btn) return;
       utilitiesUiState.utilityType = btn.getAttribute("data-util-type") || "gas";
+      utilitiesUiState.agreementNumber = "";
+      utilitiesUiState.selectedMonth = "";
+      loadUtilitiesPanel();
+    });
+    $("#util-meter-select")?.addEventListener("change", () => {
+      utilitiesUiState.agreementNumber = $("#util-meter-select")?.value || "";
       utilitiesUiState.selectedMonth = "";
       loadUtilitiesPanel();
     });

@@ -201,11 +201,47 @@ class _FakeCursor:
     def execute(self, sql: str, params=()) -> None:
         q = " ".join(sql.split()).lower()
         self._rows = []
-        if "from expenses" in q and "external_receipt_key" in q:
+        if q.startswith("delete from expenses") and "expense_id = %s" in q:
+            eid_del = int(params[0])
+            self.pg.expenses[:] = [ex for ex in self.pg.expenses if ex["expense_id"] != eid_del]
+            return
+        elif q.startswith("delete from expenses") and "external_receipt_key" in q:
+            keys = set(params[0]) if isinstance(params[0], (list, tuple, set)) else {params[0]}
+            deleted_ids = []
+            kept = []
+            for ex in self.pg.expenses:
+                if ex.get("external_receipt_key") in keys:
+                    deleted_ids.append((ex["expense_id"], ex.get("l3_fact_id")))
+                else:
+                    kept.append(ex)
+            self.pg.expenses[:] = kept
+            self._rows = deleted_ids
+            return
+        elif "select external_receipt_key, receipt_asset_uri from expenses" in q:
+            self._rows = [
+                (ex.get("external_receipt_key"), ex.get("receipt_asset_uri"))
+                for ex in self.pg.expenses
+                if ex.get("source") == "eparagon_tauron" and ex.get("receipt_asset_uri")
+            ]
+            return
+        elif "from expenses" in q and "external_receipt_key" in q:
             key = params[0]
             for ex in self.pg.expenses:
                 if ex.get("external_receipt_key") == key:
-                    if q.startswith("select expense_id, expense_date, utility_meta_json"):
+                    if q.startswith("select expense_id, expense_date, amount, title, utility_meta_json"):
+                        self._rows = [
+                            (
+                                ex["expense_id"],
+                                ex["expense_date"],
+                                ex["amount"],
+                                ex["title"],
+                                ex.get("utility_meta") or {},
+                                ex.get("l3_fact_id"),
+                            )
+                        ]
+                    elif q.startswith("select expense_id, l3_fact_id"):
+                        self._rows = [(ex["expense_id"], ex.get("l3_fact_id"))]
+                    elif q.startswith("select expense_id, expense_date, utility_meta_json"):
                         self._rows = [(ex["expense_id"], ex["expense_date"], ex.get("utility_meta") or {}, ex.get("l3_fact_id"))]
                     elif q.startswith("select 1 ") or q.startswith("select expense_id from"):
                         self._rows = [(ex["expense_id"],)]
@@ -218,6 +254,9 @@ class _FakeCursor:
                 if ex["expense_id"] == eid:
                     self._rows = [self._exp_tuple(ex)]
                     return
+        elif "from expenses e" in q and "left join vehicles v" in q:
+            self._rows = [self._exp_tuple(ex) for ex in self.pg.expenses]
+            return
         elif "select expense_id from expenses where expense_date = %s" in q:
             p_date, tot, kw1, kw2 = params
             kw = kw1.strip("%")
@@ -244,6 +283,13 @@ class _FakeCursor:
                     return
         elif "from recurring_expenses r" in q:
             self._rows = [self._rec_tuple(r) for r in self.pg.recurring]
+        elif "select recurring_id, expense_date, amount, source, utility_meta_json from expenses where recurring_id = any" in q:
+            rids = set(int(x) for x in (params[0] or []))
+            rows = []
+            for ex in self.pg.expenses:
+                if ex.get("recurring_id") in rids:
+                    rows.append((ex["recurring_id"], ex["expense_date"], ex["amount"], ex.get("source", ""), ex.get("utility_meta") or {}))
+            self._rows = rows
         elif "from expenses where recurring_id = any" in q:
             month_start, rids_raw = params[0], params[1]
             rids = set(int(x) for x in (rids_raw or []))
@@ -298,6 +344,16 @@ class _FakeCursor:
             for r in self.pg.recurring:
                 if r["recurring_id"] == rid:
                     r["next_due_date"] = new_due
+                    return
+        elif "update expenses set expense_date = %s, amount = %s, title = %s, utility_meta_json = %s" in q:
+            new_d, new_amt, new_title, umeta_raw, new_notes, eid = params[0], params[1], params[2], params[3], params[4], int(params[5])
+            for ex in self.pg.expenses:
+                if ex["expense_id"] == eid:
+                    ex["expense_date"] = new_d
+                    ex["amount"] = Decimal(str(new_amt))
+                    ex["title"] = new_title
+                    ex["utility_meta"] = json.loads(umeta_raw) if isinstance(umeta_raw, str) else (umeta_raw or {})
+                    ex["notes"] = new_notes
                     return
         elif "update expenses set expense_date = %s, utility_meta_json = %s" in q:
             new_d, umeta_raw, new_notes, eid = params[0], params[1], params[2], int(params[3])
@@ -1780,6 +1836,246 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         self.assertEqual(r2["skipped_exact"], 1)
         self.assertEqual(pg.expenses[1]["recurring_id"], elec_rid)
         self.assertEqual(pg.recurring[0]["next_due_date"], dt.date(2027, 1, 12))
+
+    def test_tauron_semi_annual_reconciliation_zero_double_counting_overpayment_and_recurring_schedule(self) -> None:
+        """TAURON Jan/Jul settlements + 6m forecasts: 1 PDF/bundle, negative nadpłata, zero-net cleanup, no double-counting."""
+        import zlib
+        import mojtauron_client as tc
+        from orchestrator.household_ledger import ExpenseManager
+
+        pg = _FakePg()
+        assets = _FakeAssetStore()
+        emgr = ExpenseManager(pg)
+        elec_rule = emgr.add_recurring(
+            title="Prąd",
+            amount=None,
+            merchant="TAURON",
+            category="dom i rachunki",
+            paid_by="przemek",
+            beneficiary="dom",
+            cadence="monthly",
+            next_due_date="2026-07-01",
+        )
+        elec_rid = int(elec_rule["recurring_id"])
+
+        acc = pg.upsert_receipt_provider_account(
+            provider="tauron",
+            label="Mój TAURON (Prąd)",
+            owner_id="przemek",
+            default_scope="HOUSEHOLD",
+            default_beneficiary="dom",
+            auth_mode="credentials",
+            credentials={"cookies": [{"name": "KEYCLOAK_IDENTITY", "value": "kc1", "domain": "logowanie.tauron.pl"}], "linked_recurring_id": elec_rid},
+            status="connected",
+        )
+        aid = int(acc["account_id"])
+
+        # Pre-seed a stale zero-net NB document from an earlier sync to verify automatic cleanup
+        emgr.add_expense(
+            title="Prąd — NB/2026/04/1",
+            amount=Decimal("125.34"),
+            merchant="TAURON",
+            category="dom i rachunki",
+            expense_date=dt.date(2026, 4, 16),
+            source="eparagon_tauron",
+            expense_section="bills",
+            document_type="bill",
+            document_number="NB/2026/04/1",
+            external_receipt_key="tauron:PL:NB/2026/04/1",
+            recurring_id=elec_rid,
+            utility_meta={"utility_type": "electricity"},
+        )
+        self.assertEqual(len(pg.expenses), 1)
+
+        # Build realistic H1 2026 settled forecasts (from Jan bundle) + Jul 2026 overpayment settlement (-3.37 zł)
+        # + H2 2026 open forecasts + paired zero-net NB/FK + second meter PPE2
+        def _mk_inv(doc_id: str, sig: str, dtype: str, cust: str, issue: str, due: str, amt: str, kwh: str = "", sod: str = "", status: str = "Opłacona", dl: str = "") -> Any:
+            return tc.MojTauronInvoice.from_api(
+                {
+                    "DocNumber": doc_id,
+                    "DocSignature": sig,
+                    "DocType": dtype,
+                    "CustomerNumber": cust,
+                    "IssueDate": f"{issue}T00:00:00",
+                    "PaymentDate": f"{due}T00:00:00",
+                    "AmountGross": amt,
+                    "ConsumeEnergy": kwh,
+                    "Status": status,
+                    "SodId": sod,
+                    "DownloadUrl": dl,
+                }
+            )
+
+        invs = [
+            # H1 2026 forecasts (from Jan 2026 bundle) -> already reconciled by Jul 2026 settlement!
+            _mk_inv("JAN-S", "E/TM2/UG214823/0001/26", "FV", "42214823", "2026-01-20", "2026-02-03", "530,60", "659", sod="SOD-JAN", dl="/pdf/jan"),
+            _mk_inv("JAN-1", "E/TM2/UG214823/0001/26/1", "FV", "42214823", "2026-01-20", "2026-02-18", "653,57", "618"),
+            _mk_inv("JAN-2", "E/TM2/UG214823/0001/26/2", "FV", "42214823", "2026-01-20", "2026-03-18", "450,00", "426"),
+            _mk_inv("JAN-3", "E/TM2/UG214823/0001/26/3", "FV", "42214823", "2026-01-20", "2026-04-20", "450,00", "412"),
+            _mk_inv("JAN-4", "E/TM2/UG214823/0001/26/4", "FV", "42214823", "2026-01-20", "2026-05-18", "450,00", "426"),
+            _mk_inv("JAN-5", "E/TM2/UG214823/0001/26/5", "FV", "42214823", "2026-01-20", "2026-06-18", "450,00", "412"),
+            # Jul 2026 settlement (overpayment -3.37 zł!) + 5 open H2 2026 forecasts (all paid!)
+            _mk_inv("JUL-S", "E/TM2/UG214823/0002/26", "FV", "42214823", "2026-07-23", "2026-08-06", "-3,37", "77", sod="SOD-JUL", status="Rozliczona", dl="/pdf/jul"),
+            _mk_inv("JUL-1", "E/TM2/UG214823/0002/26/1", "FV", "42214823", "2026-07-23", "2026-08-18", "518,40", "482"),
+            _mk_inv("JUL-2", "E/TM2/UG214823/0002/26/2", "FV", "42214823", "2026-07-23", "2026-09-18", "330,10", "303"),
+            _mk_inv("JUL-3", "E/TM2/UG214823/0002/26/3", "FV", "42214823", "2026-07-23", "2026-10-19", "340,20", "312"),
+            _mk_inv("JUL-4", "E/TM2/UG214823/0002/26/4", "FV", "42214823", "2026-07-23", "2026-11-18", "330,10", "303"),
+            _mk_inv("JUL-5", "E/TM2/UG214823/0002/26/5", "FV", "42214823", "2026-07-23", "2026-12-18", "340,20", "312"),
+            # Zero-net paired NB + FK (matches stale NB-STALE-1!)
+            _mk_inv("NB-STALE-1", "NB/2026/04/1", "NB", "42214823", "2026-04-16", "2026-04-16", "125,34", "", sod="SOD-NB", status="Rozliczona"),
+            _mk_inv("FK-STALE-1", "FK/2026/04/1", "FK", "42214823", "2026-04-16", "2026-04-16", "-125,34", "", sod="SOD-FK", status="Rozliczona"),
+            # Second meter (PPE2)
+            _mk_inv("PPE2-S", "E/TM2/UG214726/0002/26", "FV", "42214726", "2026-07-23", "2026-08-06", "17,22", "2", sod="SOD-P2", dl="/pdf/p2"),
+        ]
+
+        def _mk_pdf(txt: str) -> bytes:
+            st = zlib.compress(f"BT /F1 10 Tf ({txt}) Tj ET".encode("cp1250", errors="ignore"))
+            return b"%PDF-1.4\n1 0 obj << /Filter /FlateDecode >>\nstream\n" + st + b"\nendstream\nendobj\n%%EOF"
+
+        pdfs = {
+            "/pdf/jan": _mk_pdf(
+                "PPE 590322415103789403 za okres od 15.07.2025 do 14.01.2026 "
+                "Twoje zuzycie Odczyt Zdalny z dnia 14.01.2026 2 532 kWh "
+                "3. Wynik rozliczenia (1+2) 2 695,56 zl 4. Wartosc prognozy z poprzedniej faktury -2 164,96 zl "
+                "Niedoplata (3+4) 530,60 zl "
+                "Informacje o wystawionych prognozach "
+                "E/TM2/UG214823/0001/26/1 15.01.2026 - 28.02.2026 618 653,57 "
+                "E/TM2/UG214823/0001/26/2 01.03.2026 - 31.03.2026 426 450,00 "
+                "E/TM2/UG214823/0001/26/3 01.04.2026 - 30.04.2026 412 450,00 "
+                "E/TM2/UG214823/0001/26/4 01.05.2026 - 31.05.2026 426 450,00 "
+                "E/TM2/UG214823/0001/26/5 01.06.2026 - 30.06.2026 412 450,00"
+            ),
+            "/pdf/jul": _mk_pdf(
+                "PPE 590322415103789403 za okres od 15.01.2026 do 14.07.2026 "
+                "Twoje zuzycie Odczyt Zdalny z dnia 14.07.2026 2 371 kWh "
+                "3. Wynik rozliczenia (1+2) 2 450,20 zl 4. Wartosc prognozy z poprzedniej faktury -2 453,57 zl "
+                "Nadplata (3+4) -3,37 zl "
+                "Informacje o wystawionych prognozach "
+                "E/TM2/UG214823/0002/26/1 15.07.2026 - 31.08.2026 482 518,40 "
+                "E/TM2/UG214823/0002/26/2 01.09.2026 - 30.09.2026 303 330,10 "
+                "E/TM2/UG214823/0002/26/3 01.10.2026 - 31.10.2026 312 340,20 "
+                "E/TM2/UG214823/0002/26/4 01.11.2026 - 30.11.2026 303 330,10 "
+                "E/TM2/UG214823/0002/26/5 01.12.2026 - 31.12.2026 312 340,20"
+            ),
+            "/pdf/p2": _mk_pdf(
+                "PPE 590322415103658112 za okres od 15.01.2026 do 14.07.2026 "
+                "Twoje zuzycie Odczyt Zdalny z dnia 14.07.2026 2 kWh "
+                "3. Wynik rozliczenia (1+2) 93,67 zl 4. Wartosc prognozy z poprzedniej faktury -76,45 zl "
+                "Niedoplata (3+4) 17,22 zl"
+            ),
+        }
+        pdf_dl_calls: list[str] = []
+
+        class _FakeSemiTauronClient:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+            def iter_invoices(self, **kw):
+                yield from invs
+
+            def get_energy_consumption(self, **kw):
+                return []
+
+            def download_invoice_pdf(self, inv):
+                if inv.download_url in pdfs:
+                    pdf_dl_calls.append(inv.download_url)
+                    return pdfs[inv.download_url]
+                return None
+
+        svc = EReceiptSyncService(pg=pg, asset_store=assets)
+        with patch.object(tc.MojTauronClient, "from_session_dict", return_value=_FakeSemiTauronClient()):
+            res = svc.sync_account(aid, days=0)
+        self.assertTrue(res["ok"])
+        # 13 real docs saved (12 for PPE1 + 1 for PPE2); 2 zero-net NB/FK excluded; stale NB purged!
+        self.assertEqual(res["saved_new"], 13)
+        self.assertEqual(len(pg.expenses), 13)
+        self.assertFalse(any(e.get("external_receipt_key") == "tauron:PL:NB/2026/04/1" for e in pg.expenses))
+        # Each bundle PDF downloaded strictly ONCE!
+        self.assertEqual(len(pdf_dl_calls), 3)
+
+        # Verify negative overpayment settlement (-3.37 zł) was saved natively!
+        jul_row = next(e for e in pg.expenses if e.get("document_number") == "E/TM2/UG214823/0002/26")
+        self.assertEqual(float(jul_row["amount"]), -3.37)
+        self.assertEqual(jul_row["utility_meta"]["billing_role"], "settlement")
+        self.assertEqual(jul_row["utility_meta"]["settlement_actual_kwh"], 2371.0)
+        self.assertEqual(jul_row["utility_meta"]["settlement_actual_cost_pln"], 2450.20)
+
+        # Verify exact cash-flow identity for PPE1 H1 2026: 5 forecasts (2453.57) + Jul settlement (-3.37) == 2450.20!
+        h1_cash = sum(
+            float(e["amount"])
+            for e in pg.expenses
+            if e.get("document_number", "").startswith("E/TM2/UG214823/0001/26/")
+            or e.get("document_number") == "E/TM2/UG214823/0002/26"
+        )
+        self.assertAlmostEqual(h1_cash, 2450.20, places=2)
+
+        # Verify next_due_date moved to next semi-annual settlement (Jan 2027) because all H2 forecasts are paid!
+        self.assertEqual(pg.recurring[0]["next_due_date"], dt.date(2027, 1, 20))
+
+        # Verify Analiza mediów (`allocation_mode='period'`) has ZERO double-counting & filters by meter!
+        an_all = emgr.get_utilities_analytics(
+            utility_type="electricity",
+            period_mode="year",
+            year=2026,
+            today_override=dt.date(2026, 12, 29),
+        )
+        self.assertTrue(an_all["has_semi_annual_billing"])
+        self.assertEqual(len(an_all["available_meters"]), 2)
+
+        an_main = emgr.get_utilities_analytics(
+            utility_type="electricity",
+            period_mode="year",
+            year=2026,
+            agreement_number="42214823",
+            today_override=dt.date(2026, 12, 29),
+        )
+        # Reconciled H1 forecasts must be flagged `reconciled_by_settlement=True` and NOT double-counted!
+        h1_fc_invs = [r for r in an_main["invoices"] if r["document_number"].startswith("E/TM2/UG214823/0001/26/")]
+        self.assertEqual(len(h1_fc_invs), 5)
+        self.assertTrue(all(r["reconciled_by_settlement"] for r in h1_fc_invs))
+        # Open H2 forecasts must NOT be reconciled!
+        h2_fc_invs = [r for r in an_main["invoices"] if r["document_number"].startswith("E/TM2/UG214823/0002/26/")]
+        self.assertEqual(len(h2_fc_invs), 5)
+        self.assertTrue(all(not r["reconciled_by_settlement"] for r in h2_fc_invs))
+
+        # Total 2026 cost for PPE1 = ~14/184 of Jan settlement + 100% of Jul settlement (2450.20) + H2 forecasts (1859.00)
+        # Must NOT include H1 forecasts (2453.57) a second time!
+        tot_2026_pln = an_main["kpis"]["current"]["cost_pln"]
+        self.assertGreater(tot_2026_pln, 4300.0)
+        self.assertLess(tot_2026_pln, 4650.0)  # Would be ~7000 if double-counted!
+        # March 2026 (settled) must have has_forecast=False; October 2026 (open forecast) must have has_forecast=True!
+        by_m = {m["month"]: m for m in an_main["months"]}
+        self.assertFalse(by_m["2026-03"]["has_forecast"])
+        self.assertTrue(by_m["2026-03"]["has_actual"])
+        self.assertTrue(by_m["2026-10"]["has_forecast"])
+        # Semi-annual settlements list: open H2 2026 first, then Jul 2026 (overpayment) and Jan 2026 (underpayment)
+        sa = an_main["semi_annual_settlements"]
+        self.assertGreaterEqual(len(sa), 3)
+        self.assertEqual(sa[0]["status"], "in_progress")
+        self.assertEqual(sa[0]["forecasts_count"], 5)
+        self.assertEqual(sa[1]["status"], "settled")
+        self.assertEqual(sa[1]["balance_type"], "overpayment")
+        self.assertAlmostEqual(sa[1]["balance_pln"], -3.37, places=2)
+        self.assertAlmostEqual(sa[1]["actual_cost_pln"], 2450.20, places=2)
+        self.assertEqual(sa[2]["balance_type"], "underpayment")
+        self.assertAlmostEqual(sa[2]["balance_pln"], 530.60, places=2)
+
+        # Verify list_recurring enriches "Prąd" with semi-annual `utility_schedule`!
+        recs_out = emgr.list_recurring(include_vaults=True)
+        prad_rec = next(r for r in recs_out if r["recurring_id"] == elec_rid)
+        us = prad_rec.get("utility_schedule")
+        self.assertIsNotNone(us)
+        self.assertEqual(us["billing_cycle"], "semi_annual_with_forecasts")
+        self.assertEqual(us["settlement_months"], [1, 7])
+        self.assertEqual(us["meters_count"], 2)
+        self.assertEqual(us["next_settlement_label"], "Styczeń 2027")
+        self.assertIsNotNone(us["last_settlement"])
+        self.assertIsNotNone(us["current_forecasts"])
+        self.assertEqual(us["current_forecasts"]["installments_count"], 5)
+        self.assertEqual(us["current_forecasts"]["paid_count"], 5)
 
 
 if __name__ == "__main__":

@@ -5819,6 +5819,7 @@ class AdminExtensions:
         include_forecasts: bool = True,
         include_interest_notes: bool = False,
         allocation_mode: str = "period",
+        agreement_number: str = "",
         scope: str = "",
     ) -> dict[str, Any]:
         mgr = ExpenseManager(self.ctx.pg)
@@ -5829,6 +5830,7 @@ class AdminExtensions:
             include_forecasts=bool(include_forecasts),
             include_interest_notes=bool(include_interest_notes),
             allocation_mode=allocation_mode or "period",
+            agreement_number=agreement_number or "",
             scope=scope,
             include_vaults=bool(self.ctx.debug_mode),
         )
