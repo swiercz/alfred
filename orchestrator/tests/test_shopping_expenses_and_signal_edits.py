@@ -1479,6 +1479,150 @@ class TestExpensesOverviewFlexiblePeriodAndDecoupling(unittest.TestCase):
         self.assertEqual(st["transfer_to"], "przemek")
         self.assertAlmostEqual(st["transfer_amount_pln"], 700.0, places=2)
 
+    def test_category_produce_weight_luz_false_positives_and_direct_fastpath(self) -> None:
+        from orchestrator.household_ledger import ExpenseManager
+        from orchestrator.privacy import HouseMode, L3Fact, PrivacyState
+        from orchestrator.turn_handler import TurnHandler
+
+        # 1. Spoken Polish STT years (including misheard "Hafret" & "dwa tysiący dwadził szóstym")
+        p26 = ExpenseManager.infer_period_from_query(
+            "Hafret, ile kupiliśmy jajek w dwa tysiący dwadził szóstym roku?",
+            today_override=dt.date(2026, 12, 29),
+        )
+        self.assertTrue(p26["explicit"])
+        self.assertEqual(p26["year"], 2026)
+
+        p25 = ExpenseManager.infer_period_from_query(
+            "Ile bananów kupiliśmy w dwa tysiące dwudziestym piątym roku?",
+            today_override=dt.date(2026, 12, 29),
+        )
+        self.assertTrue(p25["explicit"])
+        self.assertEqual(p25["year"], 2025)
+
+        # 2. Sample receipt items exercising all real-world edge cases from live 2026 receipts
+        sample_exps = [
+            {
+                "expense_id": 101,
+                "expense_date": "2026-12-28",
+                "merchant": "Lidl — ul. Hubska",
+                "title": "Lidl",
+                "amount": 60.0,
+                "currency": "PLN",
+                "category": "spożywcze",
+                "items": [
+                    # Unitless loose bananas & apples (must count in kg!)
+                    {"name": "Banany luz", "quantity": 1.1, "unit": "", "amount": 7.66, "unit_price": 6.99},
+                    {"name": "Jabłka czerwone luz", "quantity": 0.66, "unit": "", "amount": 2.98, "unit_price": 4.49},
+                    # Biedronka/Lidl loose with 'szt.' unit (must NOT round 0.645 -> 1!)
+                    {"name": "Jabł Jonagold luz", "quantity": 0.645, "unit": "szt.", "amount": 1.93, "unit_price": 2.99},
+                    # Abbreviated early potatoes + weighed onion + bunch onion
+                    {"name": "Ziemn.wcz. PL luz", "quantity": 2.0, "unit": "kg", "amount": 6.00, "unit_price": 3.00},
+                    {"name": "Cebula żółta luz", "quantity": 1.5, "unit": "kg", "amount": 4.50, "unit_price": 3.00},
+                    {"name": "Cebula dymka pęczek", "quantity": 2, "unit": "szt.", "amount": 4.00, "unit_price": 2.00},
+                    # Tomato with fruit-named cultivar ("malinowe" -> MUST be vegetable, NOT fruit/mixed!)
+                    {"name": "Pomidory malin.PL500", "quantity": 1, "unit": "szt.", "amount": 9.99, "unit_price": 9.99},
+                    # False positives that MUST NEVER count as fruit/veg/bananas/onions!
+                    {"name": "MetCebulSokoł170g", "quantity": 1, "unit": "szt.", "amount": 5.19, "unit_price": 5.19},
+                    {"name": "OwsiaLubBananTru100g", "quantity": 2, "unit": "szt.", "amount": 5.98, "unit_price": 2.99},
+                    {"name": "Skyr owocowy 150g", "quantity": 2, "unit": "szt.", "amount": 4.98, "unit_price": 2.49},
+                    {"name": "Rolki owocowe", "quantity": 1, "unit": "szt.", "amount": 3.29, "unit_price": 3.29},
+                ],
+            }
+        ]
+        mgr = ExpenseManager(MagicMock())
+        with unittest.mock.patch.object(mgr, "list_expenses", return_value=sample_exps):
+            # Category: "owoce i warzywa" aggregates ALL 7 real produce items (excludes Skyr, Rolki, Metka, Owsianka!)
+            r_all = mgr.query_purchase_items(query="Ile kilogramów owoców i warzyw kupiliśmy w 2026 roku?", allowed_scopes=["HOUSEHOLD"])
+            self.assertEqual(r_all["mode"], "category")
+            self.assertEqual(r_all["receipt_lines_count"], 7)
+            # Weight: 1.1 + 0.66 + 0.645 + 2.0 + 1.5 = 5.905 kg (plus 2 non-weight lines: dymka & Pomidory malin.PL500)
+            self.assertAlmostEqual(r_all["total_weight_kg"], 5.905, places=3)
+            self.assertEqual(r_all["non_weight_lines_count"], 2)
+
+            # Subcategory: "samych owoców" -> bananas + 2 apples = 2.405 kg
+            r_fr = mgr.query_purchase_items(query="Ile kilogramów samych owoców kupiliśmy w 2026 roku?", allowed_scopes=["HOUSEHOLD"])
+            self.assertEqual(r_fr["mode"], "category")
+            self.assertEqual(r_fr["receipt_lines_count"], 3)
+            self.assertAlmostEqual(r_fr["total_weight_kg"], 2.405, places=3)
+
+            # Subcategory: "warzyw" -> potatoes + 2 onions + Pomidory malin. = 4 items, 3.5 kg
+            r_vg = mgr.query_purchase_items(query="Ile kilogramów warzyw kupiliśmy w 2026 roku?", allowed_scopes=["HOUSEHOLD"])
+            self.assertEqual(r_vg["mode"], "category")
+            self.assertEqual(r_vg["receipt_lines_count"], 4)
+            self.assertAlmostEqual(r_vg["total_weight_kg"], 3.5, places=3)
+
+            # Individual: Banany -> excludes OwsiaLubBananTru100g, counts unitless luz 1.1 kg!
+            r_ban = mgr.query_purchase_items(query="Ile kilogramów bananów kupiliśmy w 2026 roku?", allowed_scopes=["HOUSEHOLD"])
+            self.assertEqual(r_ban["receipt_lines_count"], 1)
+            self.assertTrue(r_ban["all_weight_lines"])
+            self.assertAlmostEqual(r_ban["total_weight_kg"], 1.1, places=3)
+
+            # Individual: Cebula -> excludes MetCebulSokoł170g, separates 1.5 kg + 2 szt.!
+            r_ceb = mgr.query_purchase_items(query="Ile kilogramów cebuli kupiliśmy w 2026 roku?", allowed_scopes=["HOUSEHOLD"])
+            self.assertEqual(r_ceb["receipt_lines_count"], 2)
+            self.assertAlmostEqual(r_ceb["total_weight_kg"], 1.5, places=3)
+            self.assertEqual(r_ceb["non_weight_lines_count"], 1)
+
+            # Individual: Ziemniaki -> picks up abbreviated "Ziemn.wcz. PL luz"!
+            r_pot = mgr.query_purchase_items(query="Ile kilogramów ziemniaków kupiliśmy w 2026 roku?", allowed_scopes=["HOUSEHOLD"])
+            self.assertEqual(r_pot["receipt_lines_count"], 1)
+            self.assertAlmostEqual(r_pot["total_weight_kg"], 2.0, places=3)
+
+        # 3. Direct-query eligibility & natural Polish voice rendering
+        self.assertTrue(ExpenseManager.is_direct_purchase_query("Ile kilogramów owoców i warzyw kupiliśmy w 2026 roku?"))
+        self.assertTrue(ExpenseManager.is_direct_purchase_query("Kiedy ostatnio kupiliśmy masło?"))
+        self.assertFalse(ExpenseManager.is_direct_purchase_query("Ile wydaliśmy na pieluchy w listopadzie i ile wynosi rozliczenie?"))
+        self.assertFalse(ExpenseManager.is_direct_purchase_query("Dlaczego wydaliśmy tyle na warzywa?"))
+
+        ans = ExpenseManager.build_direct_voice_answer("Ile kilogramów owoców i warzyw kupiliśmy w 2026 roku?", r_all)
+        self.assertIsNotNone(ans)
+        self.assertIn("5,9 kg owoców i warzyw", ans or "")
+
+        # 4. TurnHandler uses `ledger_direct` fast-path (ZERO Bocian calls) AND strips finance L3 bloat on LLM path!
+        from orchestrator.safety import SafetyPolicy
+
+        fake_llm = MagicMock()
+        handler = TurnHandler(local_llm=fake_llm, safety=SafetyPolicy(), gemini=None, pg=None)
+        priv = PrivacyState(
+            mode=HouseMode.SOLO_PRZEMEK,
+            present_ids=frozenset({"przemek"}),
+        )
+        res = handler.handle_turn(
+            question="Ile kilogramów owoców i warzyw kupiliśmy w 2026 roku?",
+            requester_id="przemek",
+            speaker_name="Przemek",
+            zone="biuro",
+            channel="public",
+            privacy=priv,
+            domain_context=[
+                {
+                    "kind": "expenses_ledger",
+                    "title": "Wydatki, rachunki i paragony",
+                    "scope": "HOUSEHOLD",
+                    "category": "finance",
+                    "strict_local": True,
+                    "text": "DOKŁADNE ZESTAWIENIE",
+                    "direct_answer": ans,
+                }
+            ],
+        )
+        self.assertEqual(res.backend, "ledger_direct")
+        self.assertIn("5,9 kg owoców i warzyw", res.text)
+        fake_llm.assert_not_called()
+
+        # Verify redundant category='finance' L3 receipt facts are stripped when expenses_ledger domain_context is present
+        formatted = TurnHandler._format_facts(
+            facts=[
+                L3Fact(fact_id=1, scope="HOUSEHOLD", owner_id="przemek", category="finance", content="Wydatek (2026-04-11): Biedronka..."),
+                L3Fact(fact_id=2, scope="HOUSEHOLD", owner_id="przemek", category="preferences", content="Przemek lubi jabłka Gala"),
+            ],
+            l2_summary="",
+            private_note=None,
+            domain_context=[{"kind": "expenses_ledger", "title": "Wydatki", "text": "Podsumowanie z bazy"}],
+        )
+        self.assertNotIn("Biedronka", formatted)
+        self.assertIn("Przemek lubi jabłka Gala", formatted)
+
 
 if __name__ == "__main__":
     unittest.main()

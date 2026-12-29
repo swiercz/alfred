@@ -3772,10 +3772,32 @@ class ExpenseManager:
         return t
 
     @staticmethod
+    def _normalize_spoken_pl_years(folded: str) -> str:
+        """Normalize Polish spoken years (incl. STT typos like 'dwa tysiacy dwadzil szostym') into 4-digit years."""
+        ones = {
+            "pierwsz": 1, "jeden": 1, "drug": 2, "dwa": 2, "trzec": 3, "trzy": 3,
+            "czwart": 4, "cztery": 4, "piat": 5, "piec": 5, "szost": 6, "szesc": 6,
+            "siodm": 7, "siedem": 7, "osm": 8, "osiem": 8, "dziewiat": 9, "dziewiec": 9,
+        }
+
+        def _repl(m: re.Match[str]) -> str:
+            u_tok = m.group(1)
+            for pref, digit in ones.items():
+                if u_tok.startswith(pref):
+                    return f"202{digit}"
+            return m.group(0)
+
+        return re.sub(
+            r"\bdwa\s+tysiac\w*\s+dw(?:udz\w*|adz\w*)\s+([a-z]+)\b",
+            _repl,
+            folded,
+        )
+
+    @staticmethod
     def infer_period_from_query(query: str, *, today_override: dt.date | None = None) -> dict[str, Any]:
         """Parse Polish period expressions ('w 2026 roku', 'w zeszłym miesiącu', 'ostatnie 30 dni', 'w ogóle') into structured bounds."""
         q_raw = (query or "").strip()
-        q = ExpenseManager._fold_pl(q_raw)
+        q = ExpenseManager._normalize_spoken_pl_years(ExpenseManager._fold_pl(q_raw))
         today = today_override or dt.date.today()
         default_month = f"{today.year:04d}-{today.month:02d}"
         out: dict[str, Any] = {
@@ -4075,7 +4097,7 @@ class ExpenseManager:
         """
         today = today_override or dt.date.today()
         q_clean = (query or "").strip()
-        q_fold = self._fold_pl(q_clean)
+        q_fold = self._normalize_spoken_pl_years(self._fold_pl(q_clean))
 
         # 1. Resolve time bounds
         if period_mode or month or year or date_from or date_to:
@@ -4153,84 +4175,366 @@ class ExpenseManager:
                 ],
             }
 
+        # 2b. Purchase-category specs (e.g. "owoce i warzywa", "owoce", "warzywa", "nabiał", "mięso", "słodycze", "chemia")
+        # Evaluated BEFORE literal substring matching so "owoce i warzywa" aggregates ALL 600+ produce items instead of "Skyr owocowy"!
+        category_specs: list[dict[str, Any]] = [
+            {
+                "key": "cat_warzywa_owoce",
+                "cat_id": "warzywa_owoce",
+                "subkind": None,
+                "label": "Owoce i warzywa",
+                "genitive": "owoców i warzyw",
+                "q_re": re.compile(r"\b(?:owoc\w*\s+i\s+warzyw\w*|warzyw\w*\s+i\s+owoc\w*)\b"),
+            },
+            {
+                "key": "cat_owoce",
+                "cat_id": "warzywa_owoce",
+                "subkind": "fruit",
+                "label": "Owoce",
+                "genitive": "owoców",
+                "q_re": re.compile(r"\bowoc(?:e|ow|y|ami|ach)?\b(?!\s+morza)"),
+            },
+            {
+                "key": "cat_warzywa",
+                "cat_id": "warzywa_owoce",
+                "subkind": "vegetable",
+                "label": "Warzywa",
+                "genitive": "warzyw",
+                "q_re": re.compile(r"\bwarzyw(?:a|o|ach|ami)?\b"),
+            },
+            {
+                "key": "cat_ryby",
+                "cat_id": "ryby_owoce_morza",
+                "subkind": None,
+                "label": "Ryby i owoce morza",
+                "genitive": "ryb i owoców morza",
+                "q_re": re.compile(r"\b(?:ryb(?:y|a|e|ach|ami)?|owoc\w*\s+morza)\b"),
+            },
+            {
+                "key": "cat_mieso",
+                "cat_id": "mieso_wedliny",
+                "subkind": None,
+                "label": "Mięso i wędliny",
+                "genitive": "mięsa i wędlin",
+                "q_re": re.compile(r"\b(?:mies(?:o|a|ie|em)?|wedlin\w*|drobi\w*)\b"),
+            },
+            {
+                "key": "cat_nabial",
+                "cat_id": "nabial_jaja",
+                "subkind": None,
+                "label": "Nabiał i jaja",
+                "genitive": "nabiału i jaj",
+                "q_re": re.compile(r"\bnabial\w*\b"),
+            },
+            {
+                "key": "cat_pieczywo",
+                "cat_id": "pieczywo",
+                "subkind": None,
+                "label": "Pieczywo",
+                "genitive": "pieczywa",
+                "q_re": re.compile(r"\bpieczyw\w*\b"),
+            },
+            {
+                "key": "cat_slodycze",
+                "cat_id": "slodycze_przekaski",
+                "subkind": None,
+                "label": "Słodycze i przekąski",
+                "genitive": "słodyczy i przekąsek",
+                "q_re": re.compile(r"\b(?:slodycz\w*|przekask\w*|slodkosc\w*)\b"),
+            },
+            {
+                "key": "cat_napoje",
+                "cat_id": "napoje",
+                "subkind": None,
+                "label": "Napoje",
+                "genitive": "napojów",
+                "q_re": re.compile(r"\bnapoj\w*\b"),
+            },
+            {
+                "key": "cat_alkohol",
+                "cat_id": "alkohol",
+                "subkind": None,
+                "label": "Alkohol",
+                "genitive": "alkoholu",
+                "q_re": re.compile(r"\balkohol\w*\b"),
+            },
+            {
+                "key": "cat_chemia",
+                "cat_id": "chemia_domowa",
+                "subkind": None,
+                "label": "Chemia domowa",
+                "genitive": "chemii domowej",
+                "q_re": re.compile(r"\bchemi\w*(?:\s+domow\w*)?\b"),
+            },
+            {
+                "key": "cat_higiena",
+                "cat_id": "higiena_kosmetyki",
+                "subkind": None,
+                "label": "Higiena i kosmetyki",
+                "genitive": "kosmetyków i higieny",
+                "q_re": re.compile(r"\b(?:kosmetyk\w*|higien\w*)\b"),
+            },
+            {
+                "key": "cat_zabawki",
+                "cat_id": "zabawki_gry",
+                "subkind": None,
+                "label": "Zabawki i gry",
+                "genitive": "zabawek i gier",
+                "q_re": re.compile(r"\bzabawk\w*\b"),
+            },
+            {
+                "key": "cat_zwierzeta",
+                "cat_id": "zwierzeta",
+                "subkind": None,
+                "label": "Zwierzęta i karma",
+                "genitive": "karmy i rzeczy dla zwierząt",
+                "q_re": re.compile(r"\b(?:karm[ayeu]\w*(?:\s+dla)?|zwierz\w*)\b"),
+            },
+            {
+                "key": "cat_dania_gotowe",
+                "cat_id": "dania_gotowe",
+                "subkind": None,
+                "label": "Dania gotowe i mrożonki",
+                "genitive": "dań gotowych i mrożonek",
+                "q_re": re.compile(r"\b(?:mrozonk\w*|dani\w*\s+gotow\w*)\b"),
+            },
+            {
+                "key": "cat_spizarnia",
+                "cat_id": "spizarnia_sypkie",
+                "subkind": None,
+                "label": "Spiżarnia i sypkie",
+                "genitive": "produktów ze spiżarni",
+                "q_re": re.compile(r"\b(?:spizarni\w*|sypki\w*)\b"),
+            },
+            {
+                "key": "cat_ubrania",
+                "cat_id": "ubrania_obuwie",
+                "subkind": None,
+                "label": "Ubrania i obuwie",
+                "genitive": "ubrań i obuwia",
+                "q_re": re.compile(r"\b(?:ubran\w*|odziez\w*|obuwi\w*)\b"),
+            },
+            {
+                "key": "cat_apteka",
+                "cat_id": "apteka_zdrowie",
+                "subkind": None,
+                "label": "Apteka i zdrowie",
+                "genitive": "leków i apteki",
+                "q_re": re.compile(r"\b(?:aptek\w*|lek(?:i|ow)\b)\b"),
+            },
+        ]
+
+        matched_category: dict[str, Any] | None = None
+        for cspec in category_specs:
+            if cspec["q_re"].search(q_fold):
+                matched_category = cspec
+                break
+
         # 3. Canonical household product specs (Polish declensions + exclusion guards against false positives!)
         canonical_specs: list[dict[str, Any]] = [
             {
                 "key": "jajka",
                 "label": "Jajka",
+                "genitive": "jajek",
                 "is_egg": True,
                 "q_re": re.compile(r"\b(?:jajk(?:a|i|o|u|em|ach|ami)?|jajek|jaja|jaj)\b"),
                 "item_re": re.compile(r"(?:\b(?:jajk(?:a|i|o|u|em|ach|ami)?|jajek|jaja|jaj)\b|\bjajawol\w*)"),
                 "excl_re": re.compile(r"(?:makaron|maka\d*jaj|niteczk|swiderk|klusk|kinder|niesp|czekolad|likier|advocaat|ajerkoniak|majonez|biszkopt|babk[ai]|ciast|zup[ay]|szampon)"),
-                "excl_cats": {"spizarnia_sypkie", "slodycze_przekaski", "alkohol", "chemia_dom", "zabawki", "kosmetyki_higiena"},
+                "excl_cats": {"spizarnia_sypkie", "slodycze_przekaski", "alkohol", "chemia_domowa", "zabawki_gry", "higiena_kosmetyki"},
             },
             {
                 "key": "mleko",
                 "label": "Mleko",
+                "genitive": "mleka",
                 "q_re": re.compile(r"\bmlek(?:o|a|u|iem)?\b"),
                 "item_re": re.compile(r"\bmlek(?:o|a|u)?\b"),
                 "excl_re": re.compile(r"(?:czekolad|baton|kinder|ciastk|wafel|cukierk|balsam|krem|demakij|mleczk)"),
-                "excl_cats": {"slodycze_przekaski", "kosmetyki_higiena", "chemia_dom"},
+                "excl_cats": {"slodycze_przekaski", "higiena_kosmetyki", "chemia_domowa"},
             },
             {
                 "key": "maslo",
                 "label": "Masło",
+                "genitive": "masła",
                 "q_re": re.compile(r"\bmasl(?:o|a|u|em)?\b"),
                 "item_re": re.compile(r"\bmasl(?:o|a)?\b"),
                 "excl_re": re.compile(r"(?:orzech|migdal|kokos|shea|kakaow|balsam|krem|ciastk|croissant|rogal|bulka)"),
-                "excl_cats": {"kosmetyki_higiena", "chemia_dom"},
+                "excl_cats": {"higiena_kosmetyki", "chemia_domowa", "spizarnia_sypkie"},
             },
             {
                 "key": "banany",
                 "label": "Banany",
+                "genitive": "bananów",
                 "q_re": re.compile(r"\bbanan\w*\b"),
                 "item_re": re.compile(r"\bbanan\w*\b"),
-                "excl_re": re.compile(r"(?:jogurt|mus\b|sok|nektar|chips|baton|lody|ciast)"),
-                "excl_cats": {"slodycze_przekaski", "napoje"},
+                "excl_re": re.compile(r"(?:jogurt|mus\b|sok|nektar|chips|baton|lody|ciast|owsia|kaszk|musli|granola|smoothie)"),
+                "excl_cats": {"slodycze_przekaski", "napoje", "spizarnia_sypkie", "dziecko_niemowle", "nabial_jaja"},
             },
             {
                 "key": "jablka",
                 "label": "Jabłka",
+                "genitive": "jabłek",
                 "q_re": re.compile(r"\bjabl(?:k\w*|ek)\b"),
-                "item_re": re.compile(r"\bjabl(?:k\w*|ek)\b"),
-                "excl_re": re.compile(r"(?:sok|nektar|mus\b|cydr|ocet|ciast|szarlot|herbata)"),
-                "excl_cats": {"napoje", "alkohol", "slodycze_przekaski"},
+                "item_re": re.compile(r"\bjabl(?:k\w*|ek|\b)\b"),
+                "excl_re": re.compile(r"(?:sok|nektar|mus\b|cydr|ocet|ciast|szarlot|herbata|owsia|kaszk)"),
+                "excl_cats": {"napoje", "alkohol", "slodycze_przekaski", "spizarnia_sypkie", "dziecko_niemowle", "nabial_jaja"},
             },
             {
                 "key": "ziemniaki",
                 "label": "Ziemniaki",
+                "genitive": "ziemniaków",
                 "q_re": re.compile(r"\bziemniak\w*\b"),
-                "item_re": re.compile(r"\bziemniak\w*\b"),
+                "item_re": re.compile(r"\b(?:ziemniak\w*|ziemniacz\w*|ziemn\b)"),
                 "excl_re": re.compile(r"(?:skrobia|maka|chips|frytk|plack|klusk|kopytk)"),
-                "excl_cats": {"slodycze_przekaski"},
+                "excl_cats": {"slodycze_przekaski", "spizarnia_sypkie", "dania_gotowe"},
+            },
+            {
+                "key": "cebula",
+                "label": "Cebula",
+                "genitive": "cebuli",
+                "q_re": re.compile(r"\bcebul\w*\b"),
+                "item_re": re.compile(r"\bcebul\w*\b"),
+                "excl_re": re.compile(r"(?:metk|sokolow|chips|pasztet|sledz|kielbas|szynk|parowk|kabanos|sos\b|bulka|paluszk|krakers|ser\b|serek)"),
+                "excl_cats": {"mieso_wedliny", "ryby_owoce_morza", "slodycze_przekaski", "pieczywo", "spizarnia_sypkie", "nabial_jaja", "dania_gotowe"},
+            },
+            {
+                "key": "marchew",
+                "label": "Marchew",
+                "genitive": "marchwi",
+                "q_re": re.compile(r"\bmarchew\w*|marchwi\w*\b"),
+                "item_re": re.compile(r"\bmarchew\w*"),
+                "excl_re": re.compile(r"(?:sok|kubus|ciast|mus\b)"),
+                "excl_cats": {"napoje", "slodycze_przekaski", "dziecko_niemowle"},
+            },
+            {
+                "key": "papryka",
+                "label": "Papryka",
+                "genitive": "papryki",
+                "q_re": re.compile(r"\bpapryk\w*\b"),
+                "item_re": re.compile(r"\bpapryk\w*\b"),
+                "excl_re": re.compile(r"(?:slodk|ostra|wedzon|przypraw|kamis|prymat|chips|pasztet|kielbas|serek|paprykarz)"),
+                "excl_cats": {"spizarnia_sypkie", "mieso_wedliny", "ryby_owoce_morza", "slodycze_przekaski", "nabial_jaja"},
+            },
+            {
+                "key": "borowki",
+                "label": "Borówki",
+                "genitive": "borówek",
+                "q_re": re.compile(r"\bborow(?:k\w*|ek)\b"),
+                "item_re": re.compile(r"\bborow\w*\b"),
+                "excl_re": re.compile(r"(?:jogurt|skyr|mus\b|dzem|sok|ciast|muffin)"),
+                "excl_cats": {"nabial_jaja", "slodycze_przekaski", "napoje", "spizarnia_sypkie"},
+            },
+            {
+                "key": "truskawki",
+                "label": "Truskawki",
+                "genitive": "truskawek",
+                "q_re": re.compile(r"\btruskaw(?:k\w*|ek)\b"),
+                "item_re": re.compile(r"\btruskaw\w*\b"),
+                "excl_re": re.compile(r"(?:jogurt|skyr|mus\b|dzem|sok|liofiliz|owsia|lody|galaretk|ciast)"),
+                "excl_cats": {"nabial_jaja", "slodycze_przekaski", "napoje", "spizarnia_sypkie", "dziecko_niemowle"},
+            },
+            {
+                "key": "pomarancze",
+                "label": "Pomarańcze",
+                "genitive": "pomarańczy",
+                "q_re": re.compile(r"\bpomarancz\w*\b"),
+                "item_re": re.compile(r"\bpomarancz\w*\b"),
+                "excl_re": re.compile(r"(?:sok|nektar|napoj|czekolad|delicj|herbata|plyn|mydl)"),
+                "excl_cats": {"napoje", "slodycze_przekaski", "chemia_domowa", "higiena_kosmetyki", "spizarnia_sypkie"},
+            },
+            {
+                "key": "mandarynki",
+                "label": "Mandarynki",
+                "genitive": "mandarynek",
+                "q_re": re.compile(r"\bmandaryn(?:k\w*|ek)|klementyn(?:k\w*|ek)\b"),
+                "item_re": re.compile(r"\b(?:mandaryn\w*|klementyn\w*)\b"),
+                "excl_re": re.compile(r"(?:sok|puszk|syrop)"),
+                "excl_cats": {"napoje", "slodycze_przekaski", "spizarnia_sypkie"},
+            },
+            {
+                "key": "cytryny",
+                "label": "Cytryny",
+                "genitive": "cytryn",
+                "q_re": re.compile(r"\bcytryn\w*\b"),
+                "item_re": re.compile(r"\bcytryn\w*\b"),
+                "excl_re": re.compile(r"(?:sok|napoj|woda|plyn|herbata|ciast|lody|cukierk)"),
+                "excl_cats": {"napoje", "chemia_domowa", "slodycze_przekaski", "higiena_kosmetyki", "spizarnia_sypkie"},
+            },
+            {
+                "key": "gruszki",
+                "label": "Gruszki",
+                "genitive": "gruszek",
+                "q_re": re.compile(r"\bgrusz(?:k\w*|ek)\b"),
+                "item_re": re.compile(r"\bgrusz\w*\b"),
+                "excl_re": re.compile(r"(?:sok|mus\b|jogurt|ciast)"),
+                "excl_cats": {"napoje", "nabial_jaja", "slodycze_przekaski", "dziecko_niemowle"},
+            },
+            {
+                "key": "winogrona",
+                "label": "Winogrona",
+                "genitive": "winogron",
+                "q_re": re.compile(r"\bwinogron\w*\b"),
+                "item_re": re.compile(r"\b(?:winogron\w*|winogr\w*|win\s+bezpestk)"),
+                "excl_re": re.compile(r"(?:olej|sok|pestk\w*\s+dyn)"),
+                "excl_cats": {"spizarnia_sypkie", "napoje", "alkohol"},
             },
             {
                 "key": "awokado",
                 "label": "Awokado",
+                "genitive": "awokado",
                 "q_re": re.compile(r"\bawokad\w*\b"),
                 "item_re": re.compile(r"\bawokad\w*\b"),
                 "excl_re": re.compile(r"(?:olej|krem|szampon|pasta|guacamole)"),
-                "excl_cats": {"kosmetyki_higiena"},
+                "excl_cats": {"higiena_kosmetyki", "spizarnia_sypkie", "dania_gotowe"},
             },
             {
                 "key": "pomidory",
                 "label": "Pomidory",
+                "genitive": "pomidorów",
                 "q_re": re.compile(r"\bpomidor\w*\b"),
-                "item_re": re.compile(r"\bpomidor\w*\b"),
-                "excl_re": re.compile(r"(?:ketchup|sos\b|zupa|koncentrat|passat|przecier|sok\b)"),
-                "excl_cats": {"napoje"},
+                "item_re": re.compile(r"\b(?:pomidor\w*|pomid\w*)\b"),
+                "excl_re": re.compile(r"(?:ketchup|sos\b|zupa|koncentrat|passat|przecier|sok\b|pelat|puszk|chips)"),
+                "excl_cats": {"napoje", "spizarnia_sypkie", "dania_gotowe", "slodycze_przekaski"},
             },
             {
                 "key": "ogorki",
                 "label": "Ogórki",
+                "genitive": "ogórków",
                 "q_re": re.compile(r"\bogor(?:ek|k\w*)\b"),
                 "item_re": re.compile(r"\bogor(?:ek|k\w*)\b"),
                 "excl_re": re.compile(r"(?:zupa|krem)"),
-                "excl_cats": {"kosmetyki_higiena"},
+                "excl_cats": {"higiena_kosmetyki", "dania_gotowe"},
+            },
+            {
+                "key": "kurczak",
+                "label": "Kurczak",
+                "genitive": "kurczaka",
+                "q_re": re.compile(r"\bkurczak\w*\b"),
+                "item_re": re.compile(r"\bkurczak\w*\b"),
+                "excl_re": re.compile(r"(?:karma|dla\s+kot|dla\s+psa|bulion|przypraw|zupk|chips)"),
+                "excl_cats": {"zwierzeta", "spizarnia_sypkie", "slodycze_przekaski"},
+            },
+            {
+                "key": "indyk",
+                "label": "Indyk",
+                "genitive": "indyka",
+                "q_re": re.compile(r"\bindyk\w*\b"),
+                "item_re": re.compile(r"\bindyk\w*\b"),
+                "excl_re": re.compile(r"(?:karma|dla\s+kot|dla\s+psa)"),
+                "excl_cats": {"zwierzeta"},
+            },
+            {
+                "key": "losos",
+                "label": "Łosoś",
+                "genitive": "łososia",
+                "q_re": re.compile(r"\blosos\w*\b"),
+                "item_re": re.compile(r"\blosos\w*\b"),
+                "excl_re": re.compile(r"(?:karma|dla\s+kot|dla\s+psa)"),
+                "excl_cats": {"zwierzeta"},
             },
             {
                 "key": "chleb",
                 "label": "Chleb",
+                "genitive": "chleba",
                 "q_re": re.compile(r"\bchleb\w*\b"),
                 "item_re": re.compile(r"\bchleb\w*\b"),
                 "excl_re": re.compile(r"(?:chrupk|tostow\w*\s+ser|przypraw)"),
@@ -4239,14 +4543,16 @@ class ExpenseManager:
             {
                 "key": "bulki",
                 "label": "Bułki",
+                "genitive": "bułek",
                 "q_re": re.compile(r"\b(?:bulk\w*|bulek|kajzerk\w*|grahamk\w*)\b"),
                 "item_re": re.compile(r"\b(?:bulk\w*|kajzerk\w*|grahamk\w*|ciabatt\w*)\b"),
                 "excl_re": re.compile(r"(?:tarta|panierk)"),
-                "excl_cats": set(),
+                "excl_cats": {"spizarnia_sypkie"},
             },
             {
                 "key": "kawa",
                 "label": "Kawa",
+                "genitive": "kawy",
                 "q_re": re.compile(r"\bkaw(?:a|y|e|ie|o|u)?\b"),
                 "item_re": re.compile(r"\bkaw(?:a|y|e)?\b"),
                 "excl_re": re.compile(r"(?:mleczn\w*\s+napoj|lody|cukierk|czekolad|ciast|likier|syrop)"),
@@ -4255,30 +4561,34 @@ class ExpenseManager:
             {
                 "key": "piwo",
                 "label": "Piwo",
+                "genitive": "piwa",
                 "q_re": re.compile(r"\bpiw(?:o|a|u|em|ek)?\b"),
                 "item_re": re.compile(r"(?:\bpiw(?:o|a)?\b|\bpiwo\w*|tyskie|zywiec|lech\b|okocim|ksiazece|perla|heineken|carlsberg|pilsner|corona|desperados|kormoran|miloslaw)"),
                 "excl_re": re.compile(r"(?:kaucj|butelk|puszk|szklank|ksiazeczk|ksiazk|zdroj)"),
-                "excl_cats": {"zabawki", "kosmetyki_higiena", "chemia_dom"},
+                "excl_cats": {"zabawki_gry", "higiena_kosmetyki", "chemia_domowa", "kaucje_opakowania"},
             },
             {
                 "key": "wino",
                 "label": "Wino",
+                "genitive": "wina",
                 "q_re": re.compile(r"\bwin(?:o|a|u|em)?\b"),
                 "item_re": re.compile(r"(?:\bwin(?:o|a)?\b|\bwinor\w*|prosecco|riesling|chardonnay|merlot|cabernet|primitivo|sauvignon|pinot)"),
                 "excl_re": re.compile(r"(?:winogron|ocet\s+winn|kaucj)"),
-                "excl_cats": {"warzywa_owoce"},
+                "excl_cats": {"warzywa_owoce", "kaucje_opakowania"},
             },
             {
                 "key": "woda",
                 "label": "Woda",
+                "genitive": "wody",
                 "q_re": re.compile(r"\bwod(?:a|y|e|zie|o)?\b"),
                 "item_re": re.compile(r"\bwod(?:a|y)\b|cisowiank|zywiec\s+zdroj|muszyniank|saguaro|polaris|na[lł]eczowiank"),
                 "excl_re": re.compile(r"(?:toalet|perfum|micelar|utlenion|kolo[nń]sk|kaucj|but\s+plastik)"),
-                "excl_cats": {"kosmetyki_higiena", "chemia_dom"},
+                "excl_cats": {"higiena_kosmetyki", "chemia_domowa", "kaucje_opakowania"},
             },
             {
                 "key": "pieluchy",
                 "label": "Pieluchy",
+                "genitive": "pieluch",
                 "q_re": re.compile(r"\b(?:pieluch\w*|pampers\w*|dada\b)\b"),
                 "item_re": re.compile(r"\b(?:pieluch\w*|pampers\w*|dada\b|lupilu\s+piel)\b"),
                 "excl_re": re.compile(r"(?:chusteczk|krem)"),
@@ -4287,6 +4597,7 @@ class ExpenseManager:
             {
                 "key": "papier_toaletowy",
                 "label": "Papier toaletowy",
+                "genitive": "papieru toaletowego",
                 "q_re": re.compile(r"\bpapier\w*\s+toalet\w*\b"),
                 "item_re": re.compile(r"\bpapier\w*\s+toalet\w*\b|pap\.\s*toal|queen\s+toal|floralys\s+toal"),
                 "excl_re": re.compile(r"(?:recznik|kuchen|pieczen|sniadani)"),
@@ -4295,18 +4606,20 @@ class ExpenseManager:
             {
                 "key": "ser",
                 "label": "Ser",
+                "genitive": "sera",
                 "q_re": re.compile(r"\bser(?:a|y|ow|em|ek|ka|ki|kow)?\b"),
                 "item_re": re.compile(r"(?:\bser(?:ek)?\b|\bser[a-z]{3,}|\bgouda\b|\bcheddar\b|\bedamsk|\bmozzarell|\bburrat|\bparmezan|\bcamembert|\bbrie\b|\bfeta\b|\bmascarpone|\bricott|\bpodlask|\bradamer)"),
                 "excl_re": re.compile(r"(?:serwetk|serwis|serum|serial)"),
-                "excl_cats": {"chemia_dom", "kosmetyki_higiena"},
+                "excl_cats": {"chemia_domowa", "higiena_kosmetyki"},
             },
         ]
 
         matched_spec: dict[str, Any] | None = None
-        for spec in canonical_specs:
-            if spec["q_re"].search(q_fold):
-                matched_spec = spec
-                break
+        if matched_category is None:
+            for spec in canonical_specs:
+                if spec["q_re"].search(q_fold):
+                    matched_spec = spec
+                    break
 
         # 4. Extract clean non-stop query tokens for generic item / merchant search
         stop_words = {
@@ -4327,7 +4640,9 @@ class ExpenseManager:
             "kwiecien", "kwietnia", "kwietniu", "maj", "maja", "maju", "czerwiec", "czerwca", "czerwcu",
             "lipiec", "lipca", "lipcu", "sierpien", "sierpnia", "sierpniu", "wrzesien", "wrzesnia", "wrzesniu",
             "pazdziernik", "pazdziernika", "pazdzierniku", "listopad", "listopada", "listopadzie",
-            "grudzien", "grudnia", "grudniu", "alfred", "alfredzie", "powiedz", "sprawdz", "policz", "podaj",
+            "grudzien", "grudnia", "grudniu", "alfred", "alfredzie", "hafret", "alfreta",
+            "powiedz", "sprawdz", "policz", "podaj",
+            "dwa", "tysiace", "tysiacy", "dwudziestym", "dwadziescia", "dwadzil", "samych", "same", "tylko",
         }
         # Dynamically add household resident names to stop words (so "Przemek"/"Marta"/"Romek" aren't searched as products)
         try:
@@ -4345,8 +4660,8 @@ class ExpenseManager:
         ]
         stems = list(dict.fromkeys(self._pl_stem(t) for t in raw_toks if len(self._pl_stem(t)) >= 3))[:5]
 
-        # If no canonical spec and no product/store token -> not a targeted item query
-        if matched_spec is None and not stems:
+        # If no category, canonical spec, and no product/store token -> not a targeted item query
+        if matched_category is None and matched_spec is None and not stems:
             return {
                 "matched": False,
                 "mode": "none",
@@ -4358,6 +4673,12 @@ class ExpenseManager:
             }
 
         # 5. Match against ALL expenses & receipt line items in the resolved period
+        from .purchase_categories import (  # noqa: PLC0415
+            _fold_pl as _pc_fold_pl,
+            classify_produce_subkind,
+            classify_purchase_item,
+        )
+
         is_egg = bool(matched_spec and matched_spec.get("is_egg"))
         matched_items: list[dict[str, Any]] = []
         matched_expense_ids: set[int] = set()
@@ -4373,17 +4694,18 @@ class ExpenseManager:
             ex_date = str(ex.get("expense_date") or "")
             ex_shop_raw = str(ex.get("merchant") or ex.get("title") or "Sklep")
             ex_shop_fold = self._fold_pl(ex_shop_raw)
+            ex_cat_str = str(ex.get("category") or "")
             # Clean short store brand for grouping ("Lidl — ul. Hubska..." -> "Lidl", "Biedronka — ul. ..." -> "Biedronka")
             store_short = re.split(r"\s*[—–-]\s*|\s+sp\.\s*z\s*o", ex_shop_raw, maxsplit=1)[0].strip() or ex_shop_raw
             cur = str(ex.get("currency") or "PLN")
 
-            # If query asks ONLY about a store (e.g. "Ile wydaliśmy w Lidlu w 2026?") with no product spec or non-store token
-            if matched_spec is None and query_store_stems and not non_store_stems:
+            # If query asks ONLY about a store (e.g. "Ile wydaliśmy w Lidlu w 2026?") with no category/product spec or non-store token
+            if matched_category is None and matched_spec is None and query_store_stems and not non_store_stems:
                 if any(s in ex_shop_fold or s in self._fold_pl(str(ex.get("title") or "")) for s in query_store_stems):
                     merchant_only_expenses.append(ex)
                 continue
 
-            # If query mentions BOTH a product AND a store ("Ile jajek kupiliśmy w Lidlu?"), filter by store too
+            # If query mentions BOTH a product/category AND a store ("Ile jajek kupiliśmy w Lidlu?"), filter by store too
             if query_store_stems and not any(s in ex_shop_fold for s in query_store_stems):
                 continue
 
@@ -4396,10 +4718,25 @@ class ExpenseManager:
                 if not nm:
                     continue
                 nm_fold = self._fold_pl(nm)
-                eff_cat = str(it.get("effective_category") or it.get("item_category") or "").strip().lower()
+                eff_cat = str(it.get("effective_category") or "").strip().lower()
+                if not eff_cat:
+                    eff_cat = classify_purchase_item(
+                        nm,
+                        explicit=str(it.get("item_category") or ""),
+                        expense_category=ex_cat_str,
+                        merchant=ex_shop_raw,
+                    )
 
                 is_hit = False
-                if matched_spec is not None:
+                if matched_category is not None:
+                    if eff_cat == matched_category["cat_id"]:
+                        req_sub = matched_category.get("subkind")
+                        if req_sub is None:
+                            is_hit = True
+                        else:
+                            item_sub = classify_produce_subkind(_pc_fold_pl(nm))
+                            is_hit = item_sub == req_sub
+                elif matched_spec is not None:
                     if eff_cat in matched_spec["excl_cats"]:
                         is_hit = False
                     elif matched_spec["excl_re"].search(nm_fold):
@@ -4422,17 +4759,34 @@ class ExpenseManager:
                 amt_f = float(amt_v or 0.0)
                 up_f = float(it.get("unit_price") or 0.0)
                 unit_raw = str(it.get("unit") or "").strip()
-                eff_qty = self._effective_receipt_qty(it.get("quantity"), unit_raw, amt_f, up_f)
+                u_fold = self._fold_pl(unit_raw).strip(".")
+                # Detect loose weighed items (e.g. Biedronka/Lidl "Jabłka czerwone luz", "Banany luz") whose unit arrived empty or "szt."
+                is_luz_weight = (
+                    bool(re.search(r"\bluz(?:em)?\b", nm_fold))
+                    and u_fold in ("", "szt", "op", "opa")
+                    and not re.search(r"\b(?:szt\.?|sztuk\w*|peczek)\b", nm_fold)
+                )
+                if is_luz_weight:
+                    try:
+                        eff_qty = float(it.get("quantity") if it.get("quantity") is not None else 1.0)
+                    except (TypeError, ValueError):
+                        eff_qty = 1.0
+                    if eff_qty <= 0:
+                        eff_qty = 1.0
+                    unit_eff = "kg"
+                    is_weight_line = True
+                else:
+                    eff_qty = self._effective_receipt_qty(it.get("quantity"), unit_raw, amt_f, up_f)
+                    unit_eff = unit_raw or "szt."
+                    is_weight_line = u_fold in ("kg", "g", "gr", "dag", "dkg")
                 pack_cnt = self._extract_item_pack_count(nm, is_egg=is_egg)
                 meas_val, meas_unit = self._extract_item_measure(nm)
 
-                u_fold = self._fold_pl(unit_raw).strip(".")
-                is_weight_line = u_fold in ("kg", "g", "gr", "dag", "dkg")
                 is_vol_line = u_fold in ("l", "litr", "ml")
                 eff_weight_kg: float | None = None
                 eff_vol_l: float | None = None
                 if is_weight_line:
-                    scale = 1.0 if u_fold == "kg" else (0.01 if u_fold in ("dag", "dkg") else 0.001)
+                    scale = 1.0 if (is_luz_weight or u_fold == "kg") else (0.01 if u_fold in ("dag", "dkg") else 0.001)
                     eff_weight_kg = round(eff_qty * scale, 4)
                 elif meas_unit == "kg" and meas_val:
                     eff_weight_kg = round(eff_qty * meas_val, 4)
@@ -4464,7 +4818,7 @@ class ExpenseManager:
                         "currency": cur,
                         "unit_price": round(up_f, 2) if up_f else None,
                         "raw_qty": it.get("quantity"),
-                        "unit": unit_raw or "szt.",
+                        "unit": unit_eff,
                         "eff_qty": round(eff_qty, 3),
                         "pack_count": pack_cnt,
                         "confirmed_pieces": int(round(eff_qty * pack_cnt)) if pack_cnt is not None else None,
@@ -4479,7 +4833,16 @@ class ExpenseManager:
             if not hit_any_item and not ex_items:
                 ex_hay = self._fold_pl(f"{ex.get('title') or ''} {ex.get('notes') or ''}")
                 manual_hit = False
-                if matched_spec is not None:
+                if matched_category is not None:
+                    m_cat = classify_purchase_item(
+                        str(ex.get("title") or ""),
+                        expense_category=ex_cat_str,
+                        merchant=ex_shop_raw,
+                    )
+                    if m_cat == matched_category["cat_id"]:
+                        req_sub = matched_category.get("subkind")
+                        manual_hit = (req_sub is None) or (classify_produce_subkind(_pc_fold_pl(str(ex.get("title") or ""))) == req_sub)
+                elif matched_spec is not None:
                     if not matched_spec["excl_re"].search(ex_hay) and matched_spec["item_re"].search(ex_hay):
                         manual_hit = True
                 elif non_store_stems and all(s in ex_hay for s in non_store_stems):
@@ -4535,19 +4898,30 @@ class ExpenseManager:
                 ],
             }
 
-        target_label = matched_spec["label"] if matched_spec is not None else " ".join(raw_toks[:3])
+        target_label = (
+            matched_category["label"]
+            if matched_category is not None
+            else (matched_spec["label"] if matched_spec is not None else " ".join(raw_toks[:3]))
+        )
+        target_genitive = (
+            matched_category.get("genitive")
+            if matched_category is not None
+            else (matched_spec.get("genitive") if matched_spec is not None else target_label.lower())
+        ) or target_label.lower()
+        res_mode = "category" if matched_category is not None else "items"
         if not matched_items:
             return {
                 "matched": False,
-                "mode": "items",
+                "mode": res_mode,
                 "target_label": target_label,
+                "target_genitive": target_genitive,
                 "period": p_info,
                 "purchases_count": 0,
                 "receipt_lines_count": 0,
                 "total_spent_pln": 0.0,
             }
 
-        # 6. Aggregate exact totals, pack-size breakdown, weight/volume, variants & stores
+        # 6. Aggregate exact totals, pack-size breakdown, weight/volume (NEVER mixing kg with pieces!), variants & stores
         total_spent = round(sum(x["amount"] for x in matched_items), 2)
         total_packs = round(sum(x["eff_qty"] for x in matched_items), 3)
         confirmed_pieces = 0
@@ -4556,9 +4930,12 @@ class ExpenseManager:
         est_unlabeled_pieces = 0
         total_kg = 0.0
         total_l = 0.0
+        weight_lines_count = 0
+        non_weight_lines_count = 0
+        non_weight_packs = 0.0
+        vol_lines_count = 0
+        non_vol_lines_count = 0
         has_pack_sizes = any(x["pack_count"] is not None for x in matched_items)
-        all_weight_lines = all(self._fold_pl(str(x.get("unit") or "")).strip(".") in ("kg", "g", "gr", "dag", "dkg") for x in matched_items)
-        all_volume_lines = all(self._fold_pl(str(x.get("unit") or "")).strip(".") in ("l", "litr", "ml") for x in matched_items)
 
         by_variant: dict[str, dict[str, Any]] = {}
         by_store: dict[str, dict[str, Any]] = {}
@@ -4572,8 +4949,15 @@ class ExpenseManager:
                     est_unlabeled_pieces += int(x["est_pieces"])
             if x["weight_kg"]:
                 total_kg += float(x["weight_kg"])
+                weight_lines_count += 1
+            else:
+                non_weight_lines_count += 1
+                non_weight_packs += float(x["eff_qty"])
             if x["volume_l"]:
                 total_l += float(x["volume_l"])
+                vol_lines_count += 1
+            else:
+                non_vol_lines_count += 1
 
             vk = x["name"]
             ve = by_variant.setdefault(
@@ -4612,17 +4996,71 @@ class ExpenseManager:
                 se["volume_l"] = round(se["volume_l"] + float(x["volume_l"]), 3)
             se["spent_pln"] = round(se["spent_pln"] + float(x["amount"]), 2)
 
+        all_weight_lines = bool(matched_items) and non_weight_lines_count == 0 and total_kg > 0
+        all_volume_lines = bool(matched_items) and non_vol_lines_count == 0 and total_l > 0
+
+        # For category queries (e.g. "owoce i warzywa"), also roll up top canonical products with clean Polish labels
+        top_groups: list[dict[str, Any]] = []
+        if matched_category is not None:
+            _pl_group_labels = {
+                "jablka": "jabłka", "ogorki": "ogórki", "borowki": "borówki", "pomarancze": "pomarańcze",
+                "losos": "łosoś", "maslo": "masło", "bulki": "bułki", "twarog": "twaróg", "smietana": "śmietana",
+                "wedliny": "wędliny", "kielbasa": "kiełbasa", "wedlina": "wędlina", "cwiartka kurczat": "ćwiartki z kurczaka",
+                "podudz kurcz xxl": "podudzia z kurczaka", "poledwiczka wieprz": "polędwiczka wieprzowa",
+                "salata": "sałata", "brokuly": "brokuły", "kapusta": "kapusta", "cebula": "cebula",
+                "banany": "banany", "ziemniaki": "ziemniaki", "pomidory": "pomidory", "marchew": "marchew",
+                "cytrusy": "cytrusy", "kurczak": "kurczak", "indyk": "indyk", "wieprzowina": "wieprzowina",
+                "wolowina": "wołowina",
+            }
+            try:
+                from .pantry_agent import canonicalize_grocery_item  # noqa: PLC0415
+            except Exception:
+                canonicalize_grocery_item = None  # type: ignore[assignment]
+            grp_map: dict[str, dict[str, Any]] = {}
+            for x in matched_items:
+                g_name = ""
+                if canonicalize_grocery_item is not None:
+                    try:
+                        cg = canonicalize_grocery_item(x["name"])
+                        if isinstance(cg, dict) and cg.get("canonical_name"):
+                            g_name = str(cg["canonical_name"])
+                    except Exception:
+                        g_name = ""
+                if not g_name:
+                    g_name = re.sub(r"\b(?:luz|szt\.?|bio|eco|pol\w*|ziel\w*|czerw\w*|zolt\w*|\d+(?:[.,]\d+)?\s*(?:g|kg|ml|l))\b", "", self._fold_pl(x["name"])).strip()
+                    g_name = " ".join(g_name.split()[:2]) or x["name"].lower()
+                g_clean = re.sub(r"[_\s]+", " ", g_name).strip().lower()
+                if "kurcz" in g_clean:
+                    g_clean = "kurczak"
+                elif "indyk" in g_clean:
+                    g_clean = "indyk"
+                elif "kaczk" in g_clean or "kacz" in g_clean:
+                    g_clean = "kaczka"
+                elif "ziemn" in g_clean:
+                    g_clean = "ziemniaki"
+                elif "jabl" in g_clean:
+                    g_clean = "jablka"
+                g_disp = _pl_group_labels.get(g_clean, g_clean)
+                ge = grp_map.setdefault(g_disp, {"name": g_disp, "spent_pln": 0.0, "weight_kg": 0.0, "lines": 0})
+                ge["spent_pln"] = round(ge["spent_pln"] + float(x["amount"]), 2)
+                ge["lines"] += 1
+                if x["weight_kg"]:
+                    ge["weight_kg"] = round(ge["weight_kg"] + float(x["weight_kg"]), 3)
+            top_groups = sorted(grp_map.values(), key=lambda g: (g["weight_kg"], g["spent_pln"]), reverse=True)[:8]
+
         dates = sorted([x["date"] for x in matched_items if x["date"]])
         top_variants = sorted(by_variant.values(), key=lambda v: (v["spent_pln"], v["packs"]), reverse=True)
         top_stores = sorted(by_store.values(), key=lambda v: v["spent_pln"], reverse=True)
 
         return {
             "matched": True,
-            "mode": "items",
+            "mode": res_mode,
+            "category_id": matched_category["cat_id"] if matched_category is not None else None,
             "is_egg": is_egg,
             "all_weight_lines": all_weight_lines,
             "all_volume_lines": all_volume_lines,
             "target_label": target_label,
+            "target_genitive": target_genitive,
             "period": p_info,
             "period_expenses_count": len(exps),
             "period_expenses_total_pln": round(sum(float(e.get("amount") or 0) for e in exps), 2),
@@ -4630,6 +5068,9 @@ class ExpenseManager:
             "receipt_lines_count": len(matched_items),
             "total_spent_pln": total_spent,
             "total_packs": total_packs,
+            "weight_lines_count": weight_lines_count,
+            "non_weight_lines_count": non_weight_lines_count,
+            "non_weight_packs": round(non_weight_packs, 3),
             "has_pack_sizes": has_pack_sizes,
             "confirmed_pieces": confirmed_pieces,
             "confirmed_packs": round(confirmed_packs, 3),
@@ -4640,6 +5081,7 @@ class ExpenseManager:
             "total_volume_l": round(total_l, 3) if total_l > 0 else None,
             "first_date": dates[0] if dates else "",
             "last_date": dates[-1] if dates else "",
+            "top_groups": top_groups,
             "top_variants": top_variants[:10],
             "by_store": top_stores[:6],
             "recent_samples": matched_items[:8],
@@ -4650,6 +5092,325 @@ class ExpenseManager:
         if abs(val - round(val)) <= 1e-4:
             return str(int(round(val)))
         return f"{val:.3f}".rstrip("0").rstrip(".").replace(".", ",")
+
+    @staticmethod
+    def _fmt_spoken_measure(val: float) -> str:
+        if abs(val - round(val)) < 0.05:
+            return str(int(round(val)))
+        return f"{val:.1f}".rstrip("0").rstrip(".").replace(".", ",")
+
+    @staticmethod
+    def _pl_plural(n: int, one: str, few: str, many: str) -> str:
+        an = abs(int(n))
+        if an == 1:
+            return one
+        if 2 <= (an % 10) <= 4 and not (12 <= (an % 100) <= 14):
+            return few
+        return many
+
+    @staticmethod
+    def _spoken_period_prefix(p_info: Mapping[str, Any]) -> str:
+        mode = str(p_info.get("period_mode") or "")
+        lbl = str(p_info.get("period_label") or "")
+        if mode == "year" and p_info.get("year"):
+            return f"W {int(p_info['year'])} roku"
+        if mode == "all":
+            return "W całej historii"
+        if mode == "month" and re.fullmatch(r"\d{4}-\d{2}", str(p_info.get("month") or "")):
+            yr, mo = map(int, str(p_info["month"]).split("-"))
+            m_loc = {
+                1: "styczniu", 2: "lutym", 3: "marcu", 4: "kwietniu", 5: "maju", 6: "czerwcu",
+                7: "lipcu", 8: "sierpniu", 9: "wrześniu", 10: "październiku", 11: "listopadzie", 12: "grudniu",
+            }.get(mo, str(mo))
+            return f"W {m_loc} {yr}"
+        if lbl:
+            return f"W okresie {lbl}"
+        return "W tym okresie"
+
+    @staticmethod
+    def is_direct_purchase_query(query: str) -> bool:
+        """True when `query` is a clean single-intent factual receipt/purchase lookup eligible for sub-250ms direct response."""
+        q = ExpenseManager._normalize_spoken_pl_years(ExpenseManager._fold_pl(query))
+        if not q or len(q) > 160:
+            return False
+        if not re.search(r"\b(ile\b|kiedy\s+(?:ostatnio\s+)?(?:kup\w*|tank\w*)|ostatni\s+raz\s+(?:kup\w*|tank\w*)|czy\s+kup\w*|jak\s+duzo|za\s+ile)\b", q):
+            return False
+        # Complex / multi-topic / analytical queries go to Bocian LLM
+        if re.search(
+            r"\b(dlaczego|czemu|porown\w*|polec\w*|przepis\w*|ugotow\w*|rozliczen\w*|budzet\w*|"
+            r"oplat\w*|rachun\w*|cykliczn\w*|powtarzaln\w*|kalendarz\w*|spotkan\w*|wiadomosc\w*|"
+            r"nastroj\w*|sentyment\w*|spizarn\w*|starczy|skoncz\w*|kto\s+(?:zaplac|wydal)|"
+            r"najdrozsz\w*|najtansz\w*|srednio\s+miesieczn|trend\w*|wykres\w*|podziel\w*|udzial\w*|"
+            r"lista\s+zakup\w*|liscie\s+zakup\w*)\b",
+            q,
+        ):
+            return False
+        if re.search(r"\b(?:i|a|oraz)\s+(?:ile|czy|kiedy|co|gdzie|jak)\b", q):
+            return False
+        return True
+
+    @classmethod
+    def build_direct_voice_answer(cls, query: str, res: Mapping[str, Any]) -> str | None:
+        """Render a crisp, grammatically natural Polish voice reply directly from `query_purchase_items` (<1 ms, 0 LLM)."""
+        if not res or res.get("mode") not in ("items", "category", "fuel", "merchant"):
+            return None
+        q_fold = cls._normalize_spoken_pl_years(cls._fold_pl(query))
+        p_info = res.get("period") or {}
+        per_s = cls._spoken_period_prefix(p_info)
+        t_lbl = str(res.get("target_label") or "").strip()
+        t_gen = str(res.get("target_genitive") or t_lbl.lower()).strip()
+        mode = str(res.get("mode") or "")
+
+        if not res.get("matched"):
+            if mode == "merchant":
+                return f"{per_s} nie ma zapisanych wydatków w sklepie {t_lbl}."
+            if mode == "fuel":
+                return f"{per_s} nie ma zapisanych tankowań paliwa."
+            return f"{per_s} nie znalazłem na paragonach żadnych zakupów {t_gen}."
+
+        # Recency query: "Kiedy ostatnio kupiliśmy ...?"
+        if re.search(r"\b(kiedy\s+(?:ostatnio\s+)?(?:kup\w*|tank\w*)|ostatni\s+raz)\b", q_fold):
+            samples = res.get("recent_samples") or []
+            if samples:
+                last = samples[0]
+                d_iso = str(last.get("date") or res.get("last_date") or "")
+                d_pl = d_iso
+                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d_iso):
+                    y_s, m_s, day_s = d_iso.split("-")
+                    d_pl = f"{day_s}.{m_s}.{y_s}"
+                shop = str(last.get("store") or last.get("merchant") or "sklepie")
+                amt_s = format_pln(last.get("amount", 0))
+                if mode == "fuel":
+                    lit = last.get("fuel_liters")
+                    lit_s = f" ({cls._fmt_spoken_measure(float(lit))} l)" if lit else ""
+                    return f"Ostatnie tankowanie było {d_pl} w {shop}{lit_s} za {amt_s}."
+                if mode == "merchant":
+                    return f"Ostatnie zakupy w {shop} były {d_pl} za {amt_s}."
+                nm = str(last.get("name") or t_lbl)
+                return f"Ostatni zakup ({t_lbl.lower()}): {d_pl} w sklepie {shop} — {nm} za {amt_s}."
+
+        if mode == "fuel":
+            cnt = int(res.get("purchases_count") or 0)
+            tot_l = cls._fmt_spoken_measure(float(res.get("total_liters") or 0))
+            tot_pln = format_pln(res.get("total_spent_pln", 0))
+            avg = res.get("avg_price_per_liter")
+            avg_s = f", średnio {format_pln(avg)} za litr" if avg else ""
+            t_w = cls._pl_plural(cnt, "tankowaniu", "tankowaniach", "tankowaniach")
+            return f"{per_s} zatankowaliśmy {tot_l} litra paliwa w {cnt} {t_w} za {tot_pln}{avg_s}."
+
+        if mode == "merchant":
+            cnt = int(res.get("purchases_count") or 0)
+            tot_pln = format_pln(res.get("total_spent_pln", 0))
+            avg_pln = format_pln(res.get("avg_receipt_pln", 0))
+            p_w = cls._pl_plural(cnt, "paragon", "paragony", "paragonów")
+            return f"{per_s} wydaliśmy w sklepie {t_lbl} łącznie {tot_pln} ({cnt} {p_w}, średnio {avg_pln} za zakupy)."
+
+        tot_pln = format_pln(res.get("total_spent_pln", 0))
+        rec_cnt = int(res.get("purchases_count") or 0)
+        p_w = cls._pl_plural(rec_cnt, "paragonie", "paragonach", "paragonach")
+
+        # Eggs special-case (confirmed pieces + estimated unlabeled packs)
+        if res.get("is_egg"):
+            pks = int(round(float(res.get("total_packs") or 0)))
+            pk_w = cls._pl_plural(pks, "opakowanie", "opakowania", "opakowań")
+            c_pcs = int(res.get("confirmed_pieces") or 0)
+            est_tot = res.get("estimated_total_pieces")
+            if est_tot and int(est_tot) > c_pcs:
+                return (
+                    f"{per_s} kupiliśmy {pks} {pk_w} jajek za {tot_pln}. "
+                    f"To dokładnie {c_pcs} potwierdzonych sztuk, a z pozostałymi opakowaniami szacunkowo około {int(est_tot)} sztuk."
+                )
+            if c_pcs > 0:
+                return f"{per_s} kupiliśmy dokładnie {c_pcs} sztuk jajek ({pks} {pk_w}) za {tot_pln}."
+            return f"{per_s} kupiliśmy {pks} {pk_w} jajek za {tot_pln}."
+
+        # Category summary (e.g. "owoce i warzywa", "mięso i wędliny", "nabiał")
+        if mode == "category":
+            tot_kg = res.get("total_weight_kg")
+            tot_l = res.get("total_volume_l")
+            nw_cnt = int(res.get("non_weight_lines_count") or 0)
+            lines_cnt = int(res.get("receipt_lines_count") or 0)
+            cat_id = str(res.get("category_id") or "")
+            top_g = res.get("top_groups") or []
+            top_names = [
+                f"{g['name']} ({cls._fmt_spoken_measure(float(g['weight_kg']))} kg)"
+                if g.get("weight_kg")
+                else f"{g['name']} ({format_pln(g['spent_pln'])})"
+                for g in top_g[:3]
+                if g.get("name")
+            ]
+            top_tail = f" Najwięcej było: {', '.join(top_names)}." if top_names else ""
+            asks_weight = bool(re.search(r"\b(kilogram\w*|kilo|kg|wagi|wazy\w*)\b", q_fold))
+            asks_money = bool(re.search(r"\b(wydali\w*|wydal\w*|zaplac\w*|koszt\w*|za\s+ile)\b", q_fold)) and not asks_weight
+            nw_kind = "na sztuki i pęczki" if cat_id == "warzywa_owoce" else "na sztuki i opakowania"
+            if asks_money:
+                wt_tail = f", w tym {cls._fmt_spoken_measure(float(tot_kg))} kg ważonych produktów" if tot_kg else ""
+                return f"{per_s} wydaliśmy na {t_lbl.lower()} łącznie {tot_pln} ({lines_cnt} pozycji na {rec_cnt} {p_w}{wt_tail}).{top_tail}"
+            if tot_kg and (asks_weight or cat_id in ("warzywa_owoce", "mieso_wedliny", "ryby_owoce_morza")):
+                kg_s = cls._fmt_spoken_measure(float(tot_kg))
+                extra_s = ""
+                if nw_cnt > 0:
+                    nw_w = cls._pl_plural(nw_cnt, "pozycję", "pozycje", "pozycji")
+                    extra_s = f" oraz {nw_cnt} {nw_w} {nw_kind}"
+                return f"{per_s} kupiliśmy {kg_s} kg {t_gen}{extra_s} — łącznie {lines_cnt} pozycji za {tot_pln}.{top_tail}"
+            if tot_l and cat_id in ("napoje", "alkohol"):
+                l_s = cls._fmt_spoken_measure(float(tot_l))
+                return f"{per_s} kupiliśmy {l_s} l {t_gen} ({lines_cnt} pozycji na {rec_cnt} {p_w}) za {tot_pln}.{top_tail}"
+            return f"{per_s} wydaliśmy na {t_lbl.lower()} łącznie {tot_pln} ({lines_cnt} pozycji na {rec_cnt} {p_w}).{top_tail}"
+
+        # Individual product summary
+        tot_kg = res.get("total_weight_kg")
+        tot_l = res.get("total_volume_l")
+        nw_cnt = int(res.get("non_weight_lines_count") or 0)
+        nw_pks = float(res.get("non_weight_packs") or 0.0)
+        if res.get("all_weight_lines") and tot_kg:
+            kg_s = cls._fmt_spoken_measure(float(tot_kg))
+            return f"{per_s} kupiliśmy {kg_s} kg {t_gen} (na {rec_cnt} {p_w}) za {tot_pln}."
+        if res.get("all_volume_lines") and tot_l:
+            l_s = cls._fmt_spoken_measure(float(tot_l))
+            return f"{per_s} kupiliśmy {l_s} l {t_gen} (na {rec_cnt} {p_w}) za {tot_pln}."
+        if tot_kg and nw_cnt > 0:
+            kg_s = cls._fmt_spoken_measure(float(tot_kg))
+            nw_i = max(1, int(round(nw_pks)))
+            nw_w = cls._pl_plural(nw_i, "sztukę", "sztuki", "sztuk")
+            return f"{per_s} kupiliśmy {kg_s} kg {t_gen} oraz dodatkowo {nw_i} {nw_w} bez podanej wagi (na {rec_cnt} {p_w}, łącznie {tot_pln})."
+        if tot_kg:
+            kg_s = cls._fmt_spoken_measure(float(tot_kg))
+            return f"{per_s} kupiliśmy {kg_s} kg {t_gen} (na {rec_cnt} {p_w}) za {tot_pln}."
+        if tot_l:
+            l_s = cls._fmt_spoken_measure(float(tot_l))
+            return f"{per_s} kupiliśmy {l_s} l {t_gen} (na {rec_cnt} {p_w}) za {tot_pln}."
+        pks_f = float(res.get("total_packs") or 0)
+        pks_i = int(round(pks_f))
+        if abs(pks_f - pks_i) < 0.05:
+            pk_w = cls._pl_plural(pks_i, "sztukę", "sztuki", "sztuk")
+            return f"{per_s} kupiliśmy {pks_i} {pk_w} {t_gen} (na {rec_cnt} {p_w}) za {tot_pln}."
+        return f"{per_s} kupiliśmy {cls._fmt_qty_num(pks_f)} opakowań {t_gen} (na {rec_cnt} {p_w}) za {tot_pln}."
+
+    def format_targeted_result_for_llm(self, targeted_result: Mapping[str, Any], *, fallback_label: str = "", fallback_period: str = "") -> str:
+        """Render a `query_purchase_items` result into a compact, unambiguous context block for LLM prompts."""
+        lines: list[str] = []
+        t_lbl = str(targeted_result.get("target_label") or fallback_label)
+        t_per = str((targeted_result.get("period") or {}).get("period_label") or fallback_period)
+        t_df = str((targeted_result.get("period") or {}).get("date_from") or "")
+        t_dt = str((targeted_result.get("period") or {}).get("date_to") or "")
+        span_s = f", {t_df} – {t_dt}" if (t_df and t_dt) else ""
+        if not targeted_result.get("matched"):
+            lines.append(
+                f"Wynik zapytania w bazie paragonów i wydatków dla „{t_lbl}” ({t_per}{span_s}): "
+                "brak dopasowanych zakupów w wybranym okresie."
+            )
+        elif targeted_result["mode"] == "fuel":
+            avg_s = f", średnio {format_pln(targeted_result['avg_price_per_liter'])}/L" if targeted_result.get("avg_price_per_liter") else ""
+            lines.append(
+                f"Tankowania i paliwo ({t_per}{span_s}): {targeted_result['purchases_count']} tankowań, "
+                f"łącznie {self._fmt_qty_num(float(targeted_result.get('total_liters') or 0))} L za "
+                f"{format_pln(targeted_result['total_spent_pln'])}{avg_s} "
+                f"(od {targeted_result.get('first_date') or '?'} do {targeted_result.get('last_date') or '?'})."
+            )
+        elif targeted_result["mode"] == "merchant":
+            lines.append(
+                f"Zakupy w sklepie {t_lbl} ({t_per}{span_s}): {targeted_result['purchases_count']} paragonów/wydatków, "
+                f"łącznie {format_pln(targeted_result['total_spent_pln'])} "
+                f"(średnio {format_pln(targeted_result.get('avg_receipt_pln', 0))}/paragon, "
+                f"od {targeted_result.get('first_date') or '?'} do {targeted_result.get('last_date') or '?'})."
+            )
+        else:
+            is_all_wt = bool(targeted_result.get("all_weight_lines"))
+            is_all_vol = bool(targeted_result.get("all_volume_lines"))
+            nw_cnt = int(targeted_result.get("non_weight_lines_count") or 0)
+            nw_pks = float(targeted_result.get("non_weight_packs") or 0)
+            lines.append(f"DOKŁADNE ZESTAWIENIE Z PARAGONÓW — {t_lbl} ({t_per}{span_s}):")
+            if is_all_wt and targeted_result.get("total_weight_kg"):
+                primary_qty_s = f"{self._fmt_qty_num(float(targeted_result['total_weight_kg']))} kg"
+            elif is_all_vol and targeted_result.get("total_volume_l"):
+                primary_qty_s = f"{self._fmt_qty_num(float(targeted_result['total_volume_l']))} L"
+            elif targeted_result.get("total_weight_kg") and nw_cnt > 0:
+                primary_qty_s = (
+                    f"{self._fmt_qty_num(float(targeted_result['total_weight_kg']))} kg "
+                    f"(+ {self._fmt_qty_num(nw_pks)} szt./opak. z {nw_cnt} pozycji bez podanej wagi)"
+                )
+            elif targeted_result.get("total_weight_kg"):
+                primary_qty_s = f"{self._fmt_qty_num(float(targeted_result['total_weight_kg']))} kg"
+            else:
+                packs_s = self._fmt_qty_num(float(targeted_result.get("total_packs") or 0))
+                extra_meas: list[str] = []
+                if targeted_result.get("total_volume_l"):
+                    extra_meas.append(f"objętość: {self._fmt_qty_num(float(targeted_result['total_volume_l']))} L")
+                meas_tail = f" ({', '.join(extra_meas)})" if extra_meas else ""
+                primary_qty_s = f"{packs_s} szt./opakowań{meas_tail}"
+            lines.append(
+                f"- Łącznie kupiono: {primary_qty_s} ({targeted_result['receipt_lines_count']} pozycji na "
+                f"{targeted_result['purchases_count']} paragonach) za {format_pln(targeted_result['total_spent_pln'])} "
+                f"(od {targeted_result.get('first_date') or '?'} do {targeted_result.get('last_date') or '?'})."
+            )
+            if targeted_result.get("recent_samples"):
+                last_s = targeted_result["recent_samples"][0]
+                lines.append(
+                    f"- Ostatni zakup: {last_s.get('date') or '?'} w {last_s.get('store') or '?'} — "
+                    f"{last_s.get('name')} ({format_pln(last_s.get('amount', 0))})."
+                )
+            if targeted_result.get("has_pack_sizes"):
+                c_pcs = int(targeted_result.get("confirmed_pieces") or 0)
+                c_pks = self._fmt_qty_num(float(targeted_result.get("confirmed_packs") or 0))
+                u_pks_f = float(targeted_result.get("unlabeled_packs") or 0)
+                if u_pks_f > 0:
+                    u_pks = self._fmt_qty_num(u_pks_f)
+                    est_u = targeted_result.get("estimated_unlabeled_pieces")
+                    est_tot = targeted_result.get("estimated_total_pieces")
+                    est_part = (
+                        f" (szacunkowo wg ceny ~{est_u} szt., czyli łącznie ok. {est_tot} sztuk)"
+                        if (est_u and est_tot)
+                        else ""
+                    )
+                    lines.append(
+                        f"- Liczba pojedynczych sztuk: dokładnie {c_pcs} sztuk potwierdzonych z {c_pks} opakowań z podaną wielkością na paragonie "
+                        f"+ {u_pks} opakowań bez liczby sztuk w nazwie paragonu{est_part}."
+                    )
+                else:
+                    lines.append(f"- Dokładna liczba pojedynczych sztuk: {c_pcs} sztuk (z {c_pks} opakowań).")
+            if targeted_result.get("top_groups"):
+                g_bits = [
+                    f"{g['name']} ({self._fmt_qty_num(float(g['weight_kg']))} kg, {format_pln(g['spent_pln'])})"
+                    if g.get("weight_kg")
+                    else f"{g['name']} ({g['lines']} poz., {format_pln(g['spent_pln'])})"
+                    for g in targeted_result["top_groups"][:6]
+                ]
+                lines.append("- Najczęstsze produkty w kategorii: " + "; ".join(g_bits) + ".")
+            elif targeted_result.get("top_variants"):
+                v_bits: list[str] = []
+                for v in targeted_result["top_variants"][:6]:
+                    vp = self._fmt_qty_num(float(v["packs"]))
+                    if v.get("confirmed_pieces"):
+                        det = f"{vp} op. = {v['confirmed_pieces']} szt."
+                    elif v.get("weight_kg"):
+                        det = f"{self._fmt_qty_num(float(v['weight_kg']))} kg"
+                    elif v.get("volume_l"):
+                        det = f"{self._fmt_qty_num(float(v['volume_l']))} L"
+                    else:
+                        det = f"{vp} op. (brak liczby szt. w nazwie)" if targeted_result.get("is_egg") else f"{vp} szt."
+                    v_bits.append(f"{v['name']} ({det}, {format_pln(v['spent_pln'])})")
+                lines.append("- Warianty z paragonów: " + "; ".join(v_bits) + ".")
+            if targeted_result.get("by_store"):
+                st_bits: list[str] = []
+                for s in targeted_result["by_store"][:4]:
+                    if is_all_wt and s.get("weight_kg"):
+                        sq = f"{self._fmt_qty_num(float(s['weight_kg']))} kg"
+                    elif is_all_vol and s.get("volume_l"):
+                        sq = f"{self._fmt_qty_num(float(s['volume_l']))} L"
+                    elif s.get("weight_kg"):
+                        sq = f"{self._fmt_qty_num(float(s['weight_kg']))} kg"
+                    else:
+                        sq = f"{s['lines']} poz."
+                    st_bits.append(f"{s['store']}: {sq} / {format_pln(s['spent_pln'])}")
+                lines.append("- Sklepy: " + ", ".join(st_bits) + ".")
+        if targeted_result.get("period_expenses_count") is not None:
+            lines.append(
+                f"(Kontekst okresu {t_per}: wszystkie wydatki łącznie "
+                f"{format_pln(targeted_result.get('period_expenses_total_pln', 0))}, "
+                f"wpisów: {targeted_result.get('period_expenses_count', 0)}.)"
+            )
+        return "\n".join(lines)
 
     def format_for_llm_context(self, *, allowed_scopes: Sequence[str], month: str = "", query: str = "") -> str:
         p_info = self.infer_period_from_query(query) if not month else {
@@ -4664,10 +5425,13 @@ class ExpenseManager:
 
         lines: list[str] = []
 
-        # 1. PRIORITY-FIRST: Targeted product / receipt line-item / fuel / store analytics
-        # Placed AT THE VERY TOP so TurnHandler._format_facts budget (2400 chars) NEVER clips the direct answer!
+        # 1. PRIORITY-FIRST: Targeted product / category / fuel / store analytics
         targeted_result: dict[str, Any] | None = None
         q_clean = (query or "").strip()
+        q_fold = self._fold_pl(q_clean)
+        wants_budget_extras = bool(
+            re.search(r"\b(rozliczen\w*|czynsz\w*|rachun\w*|oplat\w*|powtarzaln\w*|cykliczn\w*|budzet\w*)\b", q_fold)
+        )
         if q_clean:
             try:
                 targeted_result = self.query_purchase_items(
@@ -4679,114 +5443,16 @@ class ExpenseManager:
                 log.debug("query_purchase_items failed: %s", exc)
                 targeted_result = None
 
-        if targeted_result and targeted_result.get("mode") in ("items", "fuel", "merchant"):
-            t_lbl = targeted_result.get("target_label") or q_clean
-            t_per = (targeted_result.get("period") or {}).get("period_label") or p_info.get("period_label") or ""
-            t_df = (targeted_result.get("period") or {}).get("date_from") or ""
-            t_dt = (targeted_result.get("period") or {}).get("date_to") or ""
-            span_s = f", {t_df} – {t_dt}" if (t_df and t_dt) else ""
-            if not targeted_result.get("matched"):
-                lines.append(
-                    f"Wynik zapytania w bazie paragonów i wydatków dla „{t_lbl}” ({t_per}{span_s}): "
-                    "brak dopasowanych zakupów w wybranym okresie."
+        if targeted_result and targeted_result.get("mode") in ("items", "category", "fuel", "merchant"):
+            lines.append(
+                self.format_targeted_result_for_llm(
+                    targeted_result,
+                    fallback_label=q_clean,
+                    fallback_period=str(p_info.get("period_label") or ""),
                 )
-            elif targeted_result["mode"] == "fuel":
-                avg_s = f", średnio {format_pln(targeted_result['avg_price_per_liter'])}/L" if targeted_result.get("avg_price_per_liter") else ""
-                lines.append(
-                    f"Tankowania i paliwo ({t_per}{span_s}): {targeted_result['purchases_count']} tankowań, "
-                    f"łącznie {self._fmt_qty_num(float(targeted_result.get('total_liters') or 0))} L za "
-                    f"{format_pln(targeted_result['total_spent_pln'])}{avg_s} "
-                    f"(od {targeted_result.get('first_date') or '?'} do {targeted_result.get('last_date') or '?'})."
-                )
-            elif targeted_result["mode"] == "merchant":
-                lines.append(
-                    f"Zakupy w sklepie {t_lbl} ({t_per}{span_s}): {targeted_result['purchases_count']} paragonów/wydatków, "
-                    f"łącznie {format_pln(targeted_result['total_spent_pln'])} "
-                    f"(średnio {format_pln(targeted_result.get('avg_receipt_pln', 0))}/paragon, "
-                    f"od {targeted_result.get('first_date') or '?'} do {targeted_result.get('last_date') or '?'})."
-                )
-            else:
-                packs_s = self._fmt_qty_num(float(targeted_result.get("total_packs") or 0))
-                is_all_wt = bool(targeted_result.get("all_weight_lines"))
-                is_all_vol = bool(targeted_result.get("all_volume_lines"))
-                lines.append(
-                    f"DOKŁADNE ZESTAWIENIE Z PARAGONÓW — {t_lbl} ({t_per}{span_s}):"
-                )
-                if is_all_wt and targeted_result.get("total_weight_kg"):
-                    primary_qty_s = f"{self._fmt_qty_num(float(targeted_result['total_weight_kg']))} kg"
-                elif is_all_vol and targeted_result.get("total_volume_l"):
-                    primary_qty_s = f"{self._fmt_qty_num(float(targeted_result['total_volume_l']))} L"
-                else:
-                    extra_meas: list[str] = []
-                    if targeted_result.get("total_weight_kg"):
-                        extra_meas.append(f"waga: {self._fmt_qty_num(float(targeted_result['total_weight_kg']))} kg")
-                    if targeted_result.get("total_volume_l"):
-                        extra_meas.append(f"objętość: {self._fmt_qty_num(float(targeted_result['total_volume_l']))} L")
-                    meas_tail = f" ({', '.join(extra_meas)})" if extra_meas else ""
-                    primary_qty_s = f"{packs_s} szt./opakowań{meas_tail}"
-                lines.append(
-                    f"- Łącznie kupiono: {primary_qty_s} ({targeted_result['receipt_lines_count']} pozycji na "
-                    f"{targeted_result['purchases_count']} paragonach) za {format_pln(targeted_result['total_spent_pln'])} "
-                    f"(od {targeted_result.get('first_date') or '?'} do {targeted_result.get('last_date') or '?'})."
-                )
-                if targeted_result.get("recent_samples"):
-                    last_s = targeted_result["recent_samples"][0]
-                    lines.append(
-                        f"- Ostatni zakup: {last_s.get('date') or '?'} w {last_s.get('store') or '?'} — "
-                        f"{last_s.get('name')} ({format_pln(last_s.get('amount', 0))})."
-                    )
-                if targeted_result.get("has_pack_sizes"):
-                    c_pcs = int(targeted_result.get("confirmed_pieces") or 0)
-                    c_pks = self._fmt_qty_num(float(targeted_result.get("confirmed_packs") or 0))
-                    u_pks_f = float(targeted_result.get("unlabeled_packs") or 0)
-                    if u_pks_f > 0:
-                        u_pks = self._fmt_qty_num(u_pks_f)
-                        est_u = targeted_result.get("estimated_unlabeled_pieces")
-                        est_tot = targeted_result.get("estimated_total_pieces")
-                        est_part = (
-                            f" (szacunkowo wg ceny ~{est_u} szt., czyli łącznie ok. {est_tot} sztuk)"
-                            if (est_u and est_tot)
-                            else ""
-                        )
-                        lines.append(
-                            f"- Liczba pojedynczych sztuk: dokładnie {c_pcs} sztuk potwierdzonych z {c_pks} opakowań z podaną wielkością na paragonie "
-                            f"+ {u_pks} opakowań bez liczby sztuk w nazwie paragonu{est_part}."
-                        )
-                    else:
-                        lines.append(f"- Dokładna liczba pojedynczych sztuk: {c_pcs} sztuk (z {c_pks} opakowań).")
-                if targeted_result.get("top_variants"):
-                    v_bits: list[str] = []
-                    for v in targeted_result["top_variants"][:6]:
-                        vp = self._fmt_qty_num(float(v["packs"]))
-                        if v.get("confirmed_pieces"):
-                            det = f"{vp} op. = {v['confirmed_pieces']} szt."
-                        elif v.get("weight_kg"):
-                            det = f"{self._fmt_qty_num(float(v['weight_kg']))} kg"
-                        elif v.get("volume_l"):
-                            det = f"{self._fmt_qty_num(float(v['volume_l']))} L"
-                        else:
-                            det = f"{vp} op. (brak liczby szt. w nazwie)" if targeted_result.get("is_egg") else f"{vp} szt."
-                        v_bits.append(f"{v['name']} ({det}, {format_pln(v['spent_pln'])})")
-                    lines.append("- Warianty z paragonów: " + "; ".join(v_bits) + ".")
-                if targeted_result.get("by_store"):
-                    st_bits: list[str] = []
-                    for s in targeted_result["by_store"][:4]:
-                        if is_all_wt and s.get("weight_kg"):
-                            sq = f"{self._fmt_qty_num(float(s['weight_kg']))} kg"
-                        elif is_all_vol and s.get("volume_l"):
-                            sq = f"{self._fmt_qty_num(float(s['volume_l']))} L"
-                        else:
-                            sq = f"{self._fmt_qty_num(float(s['packs']))} op."
-                        st_bits.append(f"{s['store']}: {sq} / {format_pln(s['spent_pln'])}")
-                    lines.append("- Sklepy: " + ", ".join(st_bits) + ".")
-            # Zero-cost period total already computed from the exact same `exps` list (0 ms extra SQL!)
-            if targeted_result.get("period_expenses_count") is not None:
-                lines.append(
-                    f"(Kontekst okresu {t_per}: wszystkie wydatki łącznie "
-                    f"{format_pln(targeted_result.get('period_expenses_total_pln', 0))}, "
-                    f"wpisów: {targeted_result.get('period_expenses_count', 0)}.)"
-                )
-            return "\n".join(lines)
+            )
+            if not wants_budget_extras:
+                return "\n".join(lines)
 
         # 2. General budget / spending / bills / vehicles overview (period-aware: month / year / range / all!)
         an = self.get_analytics(

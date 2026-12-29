@@ -519,6 +519,31 @@ class TurnHandler:
             audit_future = _AUDIT_POOL.submit(_run_audits)
 
         try:
+            # Ultra-fast deterministic direct-answer path for clean factual purchase/receipt/category lookups (<150ms!)
+            direct_ledger_ans = ""
+            if (
+                route != RouteTarget.LOCAL_HA
+                and domain_ctx_list
+                and not agenda_list
+                and not raw_chat_msgs
+                and not digests_list
+                and not hist_l2_list
+                and not recent_l1_list
+            ):
+                for _dc in domain_ctx_list:
+                    if isinstance(_dc, Mapping) and _dc.get("kind") == "expenses_ledger" and _dc.get("direct_answer"):
+                        direct_ledger_ans = str(_dc.get("direct_answer") or "").strip()
+                        break
+            if direct_ledger_ans:
+                sents, has_more = self._emit_text(direct_ledger_ans, on_sentence)
+                return TurnResult(
+                    route=RouteTarget.LOCAL_PRIVATE,
+                    backend="ledger_direct",
+                    sentences=sents,
+                    has_more=has_more,
+                    private_channel_note=private_note,
+                )
+
             if route == RouteTarget.LOCAL_HA:
                 return self._handle_ha_turn(
                     question=question,
@@ -1285,7 +1310,16 @@ class TurnHandler:
                 summ = _clip_text(sanitize_untrusted(str(item.get("summary") or "")), 240)
                 head = f"[{day} | {z}]" if day else f"[{z}]"
                 lines.append(f"- {head} {topic}: {summ}" if summ else f"- {head} {topic}")
-        for f in facts[:6]:
+        has_expenses_domain = any(
+            isinstance(item, Mapping) and str(item.get("kind") or "") == "expenses_ledger"
+            for item in (domain_context or ())
+        )
+        eff_facts = (
+            [f for f in facts if str(getattr(f, "category", "") or "").lower() != "finance"]
+            if has_expenses_domain
+            else facts
+        )
+        for f in eff_facts[:6]:
             src_tag = f"[{f.source_date}] " if getattr(f, "source_date", None) else ""
             lines.append(f"- {src_tag}{_clip_text(f.content, 260)}")
         if message_digests:

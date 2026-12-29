@@ -68,14 +68,14 @@ _EXPENSE_READ_RE = re.compile(
     r"bud[żz]et\w*|sta[łl]e\s+op[łl]at\w*|rachun(?:ek|ki|k[óo]w)|faktur\w*|subskrypcj\w*|abonament\w*|paragon\w*|"
     r"czynsz\w*|kiedy\s+p[łl]acimy|pojazd\w*|przegl[ąa]d\w*\s+techn|ubezpieczeni\w*\s+(?:oc|ac|samoch|aut|motocykl)|"
     r"zatankowali[śs]my|zatankowa[łl]\w*|tankowali[śs]my|tankowa[łl]\w*|litr[óo]w\s+paliw\w*)\b"
-    r"|\bile\b.{0,45}\b(?:kupili[śs]my|kupi[łl](?:em|am|a)?|kupowali[śs]my|kupowa[łl]\w*|zjedli[śs]my|wypili[śs]my|zu[żz]yli[śs]my|zatankow\w*|tankow\w*)\b"
+    r"|\b(?:ile|za\s+ile|jak\s+du[żz]o)\b.{0,55}\b(?:kupili[śs]my|kupi[łl](?:em|am|a)?|kupowali[śs]my|kupowa[łl]\w*|wydali[śs]my|wyda[łl]\w*|zjedli[śs]my|wypili[śs]my|zu[żz]yli[śs]my|zatankow\w*|tankow\w*)\b"
     r"|\b(?:kiedy\s+(?:ostatnio\s+)?|co\s+|czy\s+(?:ostatnio\s+)?|gdzie\s+)(?:kupili[śs]my|kupi[łl](?:em|am|a)?|kupowali[śs]my|zatankow\w*)\b"
     r"|\b(?:w\s+(?:lidlu|biedronce|[żz]abce|auchan|kaufland\w*|carrefour\w*|rossmann\w*|orlen\w*|dino|ikei|allegro))\b"
     r")",
     re.IGNORECASE,
 )
 _INTERROGATIVE_PREFIX_RE = re.compile(
-    r"^\s*(?:alfred(?:zie)?[\s,]*)?(?:ile|kiedy|co|czy|jakie|jaki|jaka|gdzie|kto|jak\s+du[żz]o|jak\s+cz[ęe]sto)\b",
+    r"^\s*(?:[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,12}[\s,]+)?(?:ile|za\s+ile|kiedy|co|czy|jakie|jaki|jaka|gdzie|kto|jak\s+du[żz]o|jak\s+cz[ęe]sto)\b",
     re.IGNORECASE,
 )
 _EXPLICIT_WRITE_VERB_RE = re.compile(
@@ -279,6 +279,69 @@ class FastMemoryRetriever:
                 cache_hits=cache_hits,
                 timings_ms=timings,
             )
+
+        # ------------------------------------------------------------------
+        # T0b: Direct Ledger Fast-Path (<120 ms total!) for clean factual purchase/receipt/category/store/fuel lookups.
+        # Skips ONNX E5 embedding (~100-500ms), L3 vector search (~110ms), AND Bocian LLM prefill (~14,000ms)!
+        # Strictly enforces privacy `allowed_scopes` and falls through seamlessly on complex/unmatched queries.
+        # ------------------------------------------------------------------
+        if (
+            is_expense_read
+            and allowed_scopes
+            and self.pg is not None
+            and hasattr(self.pg, "_tx")
+            and not is_agenda
+            and not is_shopping_read
+            and not is_pantry_query
+            and not is_contact_query
+            and not is_sentiment_query
+            and not explicit_chat
+            and not explicit_verbatim
+            and not wants_recent_l1
+            and not _PAST_RECALL_LEXICAL_RE.search(q)
+            and ExpenseManager.is_direct_purchase_query(q)
+        ):
+            t_ld0 = time.perf_counter()
+            try:
+                em_fast = ExpenseManager(self.pg)
+                q_res = em_fast.query_purchase_items(query=q, allowed_scopes=allowed_scopes)
+                if q_res and q_res.get("mode") in ("items", "category", "fuel", "merchant"):
+                    direct_ans = em_fast.build_direct_voice_answer(q, q_res)
+                    if direct_ans:
+                        ctx_txt = em_fast.format_targeted_result_for_llm(q_res, fallback_label=q)
+                        has_priv = any(s.startswith("PRIVATE:") for s in allowed_scopes)
+                        syn_scope = f"PRIVATE:{requester_id}" if has_priv else "HOUSEHOLD"
+                        timings["context_fetch_ms"] = round((time.perf_counter() - t_ld0) * 1000, 2)
+                        fast_dec = RouteDecision(
+                            target=RouteTarget.LOCAL_PRIVATE,
+                            reason=f"ledger_direct_fastpath ({q_res.get('mode')}:{q_res.get('target_label') or ''})",
+                            needs_house_context=True,
+                            allow_cloud=False,
+                            confidence=0.98,
+                        )
+                        return RetrievalBundle(
+                            pre_decision=fast_dec,
+                            allowed_scopes=allowed_scopes,
+                            domain_context=[
+                                {
+                                    "kind": "expenses_ledger",
+                                    "title": "Wydatki, rachunki i paragony",
+                                    "scope": syn_scope,
+                                    "category": "finance",
+                                    "strict_local": True,
+                                    "text": ctx_txt,
+                                    "direct_answer": direct_ans,
+                                }
+                            ],
+                            vault_used=has_priv,
+                            max_tier_reached="T0_LEDGER_DIRECT",
+                            stopped_early=True,
+                            stop_reason="ledger_direct_fastpath",
+                            cache_hits=cache_hits,
+                            timings_ms=timings,
+                        )
+            except Exception as exc:
+                log.debug("T0 ledger direct fast-path skipped: %s", exc)
 
         if (
             not is_agenda

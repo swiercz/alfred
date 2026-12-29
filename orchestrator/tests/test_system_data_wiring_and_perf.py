@@ -106,31 +106,46 @@ class _FakeLedgerCursor:
             ]
             self.rowcount = 1
         elif s.startswith("INSERT INTO expenses"):
-            eff_d = params[7] if isinstance(params[7], dt.date) else dt.date.today()
-            self._rows = [
-                (
-                    88,
-                    str(params[0]),
-                    float(params[1]),
-                    str(params[2]),
-                    str(params[3]),
-                    str(params[4]),
-                    str(params[5]),
-                    str(params[6]),
-                    eff_d,
-                    str(params[8]),
-                    params[9],
-                    params[10],
-                    params[11],
-                    [],
-                    None,
-                    str(params[13] or ""),
-                    now,
-                    now,
-                    str(params[14] or "wspolne"),
-                )
-            ]
+            eff_d = params[9] if isinstance(params[9], dt.date) else dt.date.today()
+            row = (
+                88,
+                str(params[0]),
+                float(params[1]),
+                str(params[2]),
+                str(params[3]),
+                str(params[4]),
+                str(params[5]),
+                str(params[6]),
+                eff_d,
+                str(params[10]),
+                params[14],
+                params[16],
+                params[17],
+                [],
+                None,
+                str(params[24] or ""),
+                now,
+                now,
+                str(params[8] or "wspolne"),
+                str(params[11] or "purchases"),
+                str(params[12] or "other"),
+                str(params[13] or ""),
+                params[18],
+                str(params[19] or ""),
+                params[20],
+                params[21],
+                params[22],
+                "",
+                "",
+                [],
+            )
+            self.pg.last_expense_row = row
+            self._rows = [(88,)]
             self.rowcount = 1
+        elif s.startswith("SELECT e.expense_id,") and "FROM expenses e" in s:
+            last = getattr(self.pg, "last_expense_row", None)
+            self._rows = [last] if last is not None else []
+            self.rowcount = len(self._rows)
         else:
             self._rows = []
 

@@ -11,6 +11,7 @@ Castorama, etc.) and always honors manual per-item category overrides stored in 
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from typing import Any, Mapping, Sequence
@@ -285,8 +286,8 @@ _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"spray\s+do\s+(?:kuchni|lazienk|szyb|mebli|piekarn)|plyn\s+(?:uniwer|do\s+(?:naczyn|pran|pluk|podlog|szyb|wc|toalet|kuchni|lazienk)|cytrynow\w*)|"
             r"kapsulk\w*\s+do\s+(?:pran|zmywark)|proszek\s+do\s+pran\w*|zel\s+do\s+(?:pran|wc|toalet)|"
             r"tabletk\w*\s+do\s+zmywark|sol\s+do\s+zmywark|nablyszczacz|odkamieniacz\w*|odswiezacz\w*|wybielacz\w*|"
-            r"worki\s*(?:\d+\s*l)?\s*(?:na\s+smiec|flex|strong|hd\b|ld\b|jan\s+niezb|do\s+smiec)|"
-            r"papier\w*\s+toalet\w*|recznik\w*\s+papier\w*|folia\s+(?:alum|spozyw)|papier\s+do\s+piecz|"
+            r"worki\s*(?:\d+\s*l)?\s*(?:na\s+smiec|flex|strong|hd\b|ld\b|jan\s+niezb|do\s+smiec)|worki\s+z\s+tasm\w*|"
+            r"papier\w*\s+toalet\w*|pap\.?\s*toal\w*|recznik\w*\s+papier\w*|reczn\w*\s*(?:queen|mega|turbo|kuchen)|velvet\s+turbo|folia\s+(?:alum|spozyw)|papier\s+do\s+piecz|"
             r"gabk\w*\s*(?:kuchen|do\s+nacz)|zmywak\w*|sciereczk\w*|rekawic\w*\s+gumow|zapalk\w*|zapalniczk\w*)\b"
         ),
     ),
@@ -333,10 +334,16 @@ _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"octenisept|termometr\w*|test\s+antygen|masc\s+(?:na|z)|krople\s+do\s+(?:oczu|nosa|uszu)|tabletki\s+na\s+gardlo)\b"
         ),
     ),
-    # 8b. Explicit spice/seasoning brands (BEFORE dairy/veg so "Kamis posypka truflowo-ser" stays in spizarnia!)
+    # 8b. Explicit spice/seasoning brands & processed pantry items that mention fruit/veg words
+    # (BEFORE dairy/veg so "Kamis posypka", "Koncentrat pomidor.", "OwsiaLubBananTru100g" stay in spizarnia!)
     (
         "spizarnia_sypkie",
-        _rx(r"\b(?:kamis\b|prymat\b|kotanyi\b|przypraw\w*|posypk\w*|vegeta\b|kucharek\b|maggi\b)\b"),
+        _rx(
+            r"\b(?:kamis\b|prymat\b|kotanyi\b|przypraw\w*|posypk\w*|vegeta\b|kucharek\b|maggi\b|"
+            r"koncentrat\w*\s+pomidor\w*|przecier\w*\s+pomidor\w*|pulpa\s+pomidor\w*|passat\w*|"
+            r"pom\s+mut\s*pelat|sos\s*pizz|sos\s+pomidor\w*|ketchup\w*|ocet\w*|"
+            r"owsiank\w*|owsia\s+lub\w*|musli|granola|kasza\b|zurawin\w*\s+susz\w*)\b"
+        ),
     ),
     # 9. Fish & seafood (BEFORE meat so "filet z łososia/halibuta" doesn't match meat!)
     (
@@ -351,12 +358,13 @@ _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "mieso_wedliny",
         _rx(
-            r"\b(?:kurczak\w*|indyk\w*|kacz\w*|ges\w*|drob\w*|wolow\w*|wieprz\w*|cielec\w*|jagniec\w*|"
-            r"tatar\w*|schab\w*|karkowk\w*|polendwic\w*|poledwic\w*|szynk\w*|boczek|boczku|slonin\w*|zeberk\w*|"
-            r"golonk\w*|watrobk\w*|mies\w*\s+(?:mielon|gulasz|roso)|filet\s+z\s+(?:piersi|kurcz|indyk|kacz)|"
-            r"piers\w*\s+z\s+(?:kurcz|indyk|kacz)|udk[oa]\b|skrzydelk\w*|wedlin\w*|kielbas\w*|kabanos\w*|"
-            r"parowk\w*|frankfurterk\w*|salami|mortadel\w*|pasztet\w*|kaszank\w*|metk\w*|kindziuk|krakowsk\w*|"
-            r"sokolow|tarczynski|morliny|berlinki|pikok|kraina\s+wedlin|krajana\s+kabanos)\b"
+            r"\b(?:kurcz\w*|indyk\w*|kacz\w*|ges\w*|drob(?:iu|iow\w*)?\b|wolow\w*|wieprz\w*|cielec\w*|jagniec\w*|"
+            r"tatar\w*|schab\w*|karkowk\w*|polendwic\w*|poledwic\w*|szynk\w*|szyn\s+pie\w*|boczek|boczku|bekon\w*|slonin\w*|zeberk\w*|"
+            r"golonk\w*|watrobk\w*|mies\w*\s+(?:miel\w*|gulasz|roso|z\s+nogi)|filet\s+z\s+(?:piersi|kurcz|indyk|kacz)|fil\s+kur\w*|"
+            r"zielone\s+fermy\s+filet|piers\w*\s+z\s+(?:kurcz|indyk|kacz)|udk[oa]\b|podudz\w*|cwiartk\w*|skrzydelk\w*|"
+            r"wedlin\w*|kielbas\w*|kabanos\w*|kaban\s+gryz\w*|kab\s+pie\w*|spianat\w*|pancett\w*|"
+            r"parowk\w*|frankfurterk\w*|salami|mortadel\w*|pasztet\w*|kaszank\w*|metk\w*|met\s+cebul\w*|kindziuk|krakowsk\w*|"
+            r"sokolow|sokol\b|tarczynski|morliny|berlinki|pikok|kraina\s+wedlin|krajana\s+kabanos)\b"
         ),
     ),
     # 11. Dairy & eggs (BEFORE sweets/bakery so "masło", "skyr owocowy", "ser", "high protein kaszka" match dairy!)
@@ -366,10 +374,10 @@ _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\b(?:mlek[oa]\w*|mle\s+twoj|twoj\s+kubek|masl[oa]\w*|masl\b|oselk\w*|margaryn\w*|rama\b|delma\b|"
             r"jajk\w*|jaja\b|zielononozk\w*|ser\b|serek\w*|sery\b|twarog\w*|twarozek\w*|"
             r"radamer|edam\w*|gouda|cheddar|maasdam|emental\w*|parmezan|grana\s+padano|mozzarell\w*|feta\b|"
-            r"ricotta|mascarpone|camembert|brie\b|halloumi|oscypek|burrata|bieluch|piatnica|serenada|"
+            r"ricotta|mascarpone|camembert|brie\b|halloumi|oscypek|burrata|gorgonzol\w*|bieluch|piatnica|serenada|"
             r"hochland|almette|philadelphia|wielun\s+twaroz|pilos|milbona|mlekovita|mlekpol|laciate|"
-            r"jogurt\w*|skyr\w*|bakoma|danone|activia|fantasia|monte\b|kefir\w*|maslank\w*|zsiadl\w*|"
-            r"smietan\w*|kremowk\w*|deser\s+mlecz|kaszk\w*\s*(?:mlecz|protein|manna)?|high\s+protein\s+kaszk)\b"
+            r"jogurt\w*|jog\b|skyr\w*|bakoma|danone|activia|fantasia|monte\b|kefir\w*|maslank\w*|zsiadl\w*|"
+            r"smietan\w*|smiet\b|kremowk\w*|deser\s+mlecz|kaszk\w*\s*(?:mlecz|protein|manna)?|high\s+protein\s+kaszk)\b"
         ),
     ),
     # 12. Sweets & snacks (BEFORE bakery/fruits so "św. Mikołaj", "śliwka nałęczowska", "rogal Wedel", "praliny" match sweets!)
@@ -380,8 +388,9 @@ _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"sliwka\s+naleczowsk\w*|mikolaj\b|sw\s*\.?\s*mikolaj|kinder\b|ferrero|raffaello|nutella|"
             r"ciastk\w*|herbatnik\w*|biszkopt\w*|wafelk\w*|wafel\b|prince\s+polo|knoppers|oreo|delicje|jezyki|"
             r"rogal\s*wedel|rogalik\w*\s*(?:7\s*days|czekol|krem)|paczek|paczki|donut\w*|muffin\w*|brownie|sernik\w*|szarlotk\w*|"
-            r"baton\w*|snickers|mars\b|twix|bounty|kit\s*kat|zelk\w*|haribo|cukierk\w*|lizak\w*|kr[o]wk\w*|cha[l]w\w*|"
-            r"chips\w*|lays|pringles|chrupk\w*|paluszk\w*|precelk\w*|krakers\w*|nachos|popcorn|orzeszk\w*\s+sol|"
+            r"baton\w*|snickers|mars\b|twix|bounty|kit\s*kat|zelk\w*|haribo|cukierk\w*|cuk\s+michal\w*|cukier\s+michal\w*|michalk\w*|lizak\w*|kr[o]wk\w*|cha[l]w\w*|"
+            r"chips\w*|lays|pringles|chrupk\w*|paluszk\w*|precelk\w*|talark\w*|krakers\w*|nachos|popcorn|orzeszk\w*\s+sol|"
+            r"przekask\w*\s+owoc\w*|rolk\w*\s+owoc\w*|galaretk\w*\s+owoc\w*|liofiliz\w*|"
             r"lody\b|lod\s+na\s+patyk|magnum\b|koral\b|grycan|haagen)\b"
         ),
     ),
@@ -391,21 +400,21 @@ _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         _rx(
             r"\b(?:chleb\w*|bochen\w*|bulk\w*|kajzerk\w*|grahamk\w*|bagietk\w*|polbagietk\w*|ciabatt\w*|"
             r"chalk\w*|rogal\b|rogalik\w*|croissant\w*|drozdzowk\w*|jagodziank\w*|precel\b|obwarzanek|"
-            r"tortill\w*|pita\b|lawasz|pieczyw\w*|tostow\w*|grzank\w*|suchar\w*|wafl\w*\s+ryz)\b"
+            r"tortill\w*|pita\b|piad[ay]\b|bajgiel|bajgl\w*|lawasz|pieczyw\w*|tostow\w*|grzank\w*|suchar\w*|wafl\w*\s+ryz)\b"
         ),
     ),
     # 14. Vegetables, fruits & mushrooms
     (
         "warzywa_owoce",
         _rx(
-            r"\b(?:warzyw\w*|owoc\w*|jablk\w*|jabl\b|gruszk\w*|banan\w*|pomarancz\w*|mandarynk\w*|klementynk\w*|"
-            r"cytryn\w*|limonk\w*|grejpfrut\w*|kiwi\b|mango\b|ananas\w*|awokad\w*|granat\b|winogron\w*|"
-            r"truskawk\w*|malin\w*|borowk\w*|jagod\w*|jezyn\w*|porzeczk\w*|agrest\w*|wisni\w*|czeresni\w*|"
-            r"sliwk\w*|brzoskwini\w*|nektarynk\w*|morel\w*|arbuz\w*|melon\w*|fig[ai]\b|daktyl\w*|"
-            r"pomidor\w*|ogor[ek]\w*|papryk\w*|cebul\w*|czosn[ek]\w*|ziemniak\w*|batat\w*|marchew\w*|pietruszk\w*|"
-            r"seler\w*|por\b|pory\b|burak\w*|kapust\w*|kap\s+kiszon|kiszon\w*|kalafior\w*|brokul\w*|brukselk\w*|"
-            r"cukini\w*|baklazan\w*|dyni\w*|rzodkiew\w*|kalarep\w*|szparag\w*|fasolk\w*\s+szparag|groszek\w*|"
-            r"kukurydz\w*|salat[ay]\w*|rukol\w*|roszponk\w*|szpinak\w*|jarmuz\w*|szczypior\w*|koper\w*|natk\w*|"
+            r"\b(?:warzyw\w*|owoc\w*|jablk\w*|jabl\b|gruszk\w*|gru\s+kon|banan\w*|pomarancz\w*|mandarynk\w*|klementynk\w*|"
+            r"cytryn\w*|limonk\w*|limetk\w*|grejpfrut\w*|kiwi\b|mango\b|ananas\w*|awokad\w*|granat\b|winogron\w*|winogr\w*|win\s+bezpestk|"
+            r"truskawk\w*|trus\s+polsk|malin\w*|borowk\w*|jagod\w*|jezyn\w*|pol\s*jez|porzeczk\w*|agrest\w*|wisni\w*|czeresni\w*|"
+            r"sliwk\w*|brzoskwin\w*|nektarynk\w*|morel\w*|arbuz\w*|melon\w*|fig[ai]\b|daktyl\w*|kaki\b|zurawin\w*|rabarbar\w*|"
+            r"pomidor\w*|ogor[ek]\w*|papryk\w*|papryczk\w*|cebul\w*|czosn[ek]\w*|ziemniak\w*|ziemniaczk\w*|ziemn\b|batat\w*|marchew\w*|pietruszk\w*|"
+            r"seler\w*|por\b|pory\b|burak\w*|bur\s+got\w*|kapust\w*|kap\s+kiszon|kiszon\w*|kalafior\w*|brokul\w*|brukselk\w*|"
+            r"cukini\w*|baklazan\w*|dyni\w*|rzodkiew\w*|kalarep\w*|szparag\w*|fasolk\w*\s+szparag|groszek\w*|bob\b|"
+            r"kukurydz\w*|salat[ay]\w*|rukol\w*|roszponk\w*|szpinak\w*|jarmuz\w*|szczypior\w*|koper\w*|natk\w*|wloszczyzn\w*|zielenin\w*|"
             r"surowk\w*|coleslaw|pieczark\w*|grzyb\w*|boczniak\w*|kurk[ai]\b|imbir\w*|bazyli\w*\s+donicz)\b"
         ),
     ),
@@ -496,11 +505,48 @@ def normalize_purchase_category(raw: str | None) -> str:
     return alias_map.get(s, "")
 
 
+@functools.lru_cache(maxsize=4096)
 def _classify_by_rules_only(folded: str) -> str:
     for cat_id, pat in _RULES:
         if pat.search(folded):
             return cat_id
     return ""
+
+
+_FRUIT_PRODUCE_RE = _rx(
+    r"\b(?:owoc\w*|jablk\w*|jabl\b|gruszk\w*|gru\s+kon|banan\w*|pomarancz\w*|mandarynk\w*|klementynk\w*|"
+    r"cytryn\w*|limonk\w*|limetk\w*|grejpfrut\w*|kiwi\b|mango\b|ananas\w*|granat\b|winogron\w*|winogr\w*|win\s+bezpestk|"
+    r"truskawk\w*|trus\s+polsk|malin\w*|borowk\w*|jagod\w*|jezyn\w*|pol\s*jez|porzeczk\w*|agrest\w*|wisni\w*|czeresni\w*|"
+    r"sliwk\w*|brzoskwin\w*|nektarynk\w*|morel\w*|arbuz\w*|melon\w*|fig[ai]\b|daktyl\w*|kaki\b|awokad\w*|"
+    r"zurawin\w*|rabarbar\w*|liczi|marakuj\w*|papaj\w*)\b"
+)
+_VEG_PRODUCE_RE = _rx(
+    r"\b(?:warzyw\w*|pomidor\w*|pomid\w*|ogor[ek]\w*|papryk\w*|papryczk\w*|cebul\w*|czosn[ek]\w*|"
+    r"ziemniak\w*|ziemniacz\w*|ziemn\b|batat\w*|"
+    r"marchew\w*|pietruszk\w*|seler\w*|por\b|pory\b|burak\w*|bur\s+got|kapust\w*|kap\s+kiszon|kiszon\w*|"
+    r"kalafior\w*|brokul\w*|brukselk\w*|cukini\w*|baklazan\w*|dyni\w*|rzodkiew\w*|kalarep\w*|"
+    r"szparag\w*|fasolk\w*|groszek\w*|bob\b|kukurydz\w*|salat[ay]\w*|salatk\w*\s+szwedz|rukol\w*|roszponk\w*|"
+    r"szpinak\w*|jarmuz\w*|szczypior\w*|koper\w*|natk\w*|zielenin\w*|wloszczyzn\w*|surowk\w*|sur\s+smak|coleslaw|"
+    r"pieczark\w*|grzyb\w*|boczniak\w*|kurk[ai]\b|imbir\w*|bazyli\w*)\b"
+)
+_TOMATO_PRIMARY_RE = _rx(r"\b(?:pomidor\w*|pomid\w*)\b")
+
+
+@functools.lru_cache(maxsize=4096)
+def classify_produce_subkind(folded: str) -> str:
+    """Split `warzywa_owoce` items cleanly into `'fruit'`, `'vegetable'`, or `'mixed'`."""
+    # Tomatoes ("pomidory malinowe", "pomidor śliwkowy") are always vegetables despite fruit-named cultivars!
+    if _TOMATO_PRIMARY_RE.search(folded):
+        return "vegetable"
+    has_f = bool(_FRUIT_PRODUCE_RE.search(folded))
+    has_v = bool(_VEG_PRODUCE_RE.search(folded))
+    if has_f and has_v:
+        return "mixed"
+    if has_f:
+        return "fruit"
+    if has_v:
+        return "vegetable"
+    return "mixed"
 
 
 def _classify_by_merchant_fallback(*, merchant: str = "", expense_category: str = "") -> str:
