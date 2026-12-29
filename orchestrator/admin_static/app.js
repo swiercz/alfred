@@ -11565,34 +11565,70 @@ document.addEventListener("DOMContentLoaded", () => {
   } catch {}
   $("#btn-toggle-sidebar")?.addEventListener("click", toggleSidebar);
   $("#btn-cmd-palette")?.addEventListener("click", openCommandPalette);
-  $("#cmd-palette")?.addEventListener("click", (e) => {
-    if (e.target === $("#cmd-palette")) closeCommandPalette();
-  });
+  $("#btn-cmd-palette-close")?.addEventListener("click", closeCommandPalette);
   $("#cmd-input")?.addEventListener("input", _debounce(() => { cmdPaletteIdx = 0; renderCommandPalette(); }, 90));
 
-  // Global ESC key closes topmost modal/drawer (never closes locked PIN auth gate)
-  document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
-    const authGate = $("#auth-gate-overlay");
-    if (authGate && !authGate.classList.contains("hidden")) return;
-    if ($(".app-shell")?.classList.contains("mobile-sidebar-open")) {
-      _closeMobileSidebar();
-      return;
+  // Unified modal / drawer / jobs-tray closer (handles cleanup callbacks + any future .modal-backdrop)
+  function closeModalElement(el) {
+    if (!el || el.classList.contains("hidden")) return false;
+    switch (el.id) {
+      case "person-360-backdrop": window.AlfredWorkspace?.closePerson360?.(); return true;
+      case "cmd-palette": closeCommandPalette(); return true;
+      case "pair-modal": closePairModal(); return true;
+      case "media-lightbox-modal": closeMediaLightbox(); return true;
+      case "person-modal": closePersonModal(); return true;
+      case "person-merge-modal": closePersonMergeModal(); return true;
+      case "voiceprint-modal": closeVoiceprintModal(); return true;
+      case "quick-link-person-modal": closeQuickLinkModal(); return true;
+      case "edit-item-modal": closeEditItemModal(); return true;
+      case "lineage-modal": closeLineageModal(); return true;
+      case "ignore-chat-modal": closeIgnoreChatModal(); return true;
+      case "reclassify-modal": closeReclassifyModal(); return true;
+      case "sent-edit-modal": closeSentimentEditModal(); return true;
+      default:
+        el.classList.add("hidden");
+        return true;
     }
-    const openModals = $$(".modal-backdrop:not(.hidden), #person-360-backdrop:not(.hidden)");
-    if (!openModals.length) return;
-    const top = openModals[openModals.length - 1];
-    if (top.id === "person-360-backdrop") {
-      window.AlfredWorkspace?.closePerson360?.();
-    } else if (top.id === "cmd-palette") {
-      closeCommandPalette();
-    } else if (top.id === "reclassify-modal") {
-      closeReclassifyModal();
-    } else if (top.id === "sent-edit-modal") {
-      closeSentimentEditModal();
-    } else {
-      top.classList.add("hidden");
+  }
+  function getTopmostOpenModal() {
+    const openModals = $$(".modal-backdrop:not(.hidden), .drawer-backdrop:not(.hidden)");
+    if (!openModals.length) return null;
+    let top = openModals[0];
+    let topZ = Number.parseInt(window.getComputedStyle(top).zIndex || "0", 10) || 0;
+    for (let i = 1; i < openModals.length; i += 1) {
+      const m = openModals[i];
+      const z = Number.parseInt(window.getComputedStyle(m).zIndex || "0", 10) || 0;
+      if (z >= topZ) {
+        top = m;
+        topZ = z;
+      }
     }
+    return top;
+  }
+
+  // Click-outside dismissal:
+  // 1) Background jobs modal (#jobs-tray) closes immediately on pointerdown anywhere outside it
+  //    (capture phase ensures it closes even on elements that call stopPropagation() or on iOS Safari).
+  // 2) All .modal-backdrop / .drawer-backdrop modals close when clicking outside the modal card
+  //    (drag-safe: dragging text inside a modal and releasing over the backdrop won't discard edits).
+  let _modalPointerDownTarget = null;
+  document.addEventListener("pointerdown", (e) => {
+    _modalPointerDownTarget = e.target;
+    const jobsTray = $("#jobs-tray");
+    if (jobsTray && jobsTray.open) {
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+      if (!path.includes(jobsTray) && !jobsTray.contains(e.target)) {
+        jobsTray.open = false;
+      }
+    }
+  }, true);
+  document.addEventListener("click", (e) => {
+    const target = e.target;
+    const downTarget = _modalPointerDownTarget;
+    _modalPointerDownTarget = null;
+    if (!target || !target.matches?.(".modal-backdrop, .drawer-backdrop")) return;
+    if (downTarget && downTarget !== target) return;
+    closeModalElement(target);
   });
   $("#cmd-input")?.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") { e.preventDefault(); cmdPaletteIdx = (cmdPaletteIdx + 1) % Math.max(1, cmdPaletteItems.length); renderCommandPalette(); }
@@ -11668,6 +11704,8 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     if (e.key === "Escape") {
+      const authGate = $("#auth-gate-overlay");
+      if (authGate && !authGate.classList.contains("hidden")) return;
       if (micRecorder && micRecorder.state === "recording") { e.preventDefault(); toggleMicRecording(true); return; }
       if (audioQueue.playing || currentChatAbort) {
         e.preventDefault();
@@ -11680,22 +11718,29 @@ document.addEventListener("DOMContentLoaded", () => {
         homeListener.disarmWindow();
         return;
       }
-      if (!$("#person-360-backdrop")?.classList.contains("hidden")) { window.AlfredWorkspace?.closePerson360?.(); return; }
-      if (!$("#cmd-palette")?.classList.contains("hidden")) { closeCommandPalette(); return; }
-      if (!$("#pair-modal")?.classList.contains("hidden")) { closePairModal(); return; }
-      if (!$("#media-lightbox-modal")?.classList.contains("hidden")) { closeMediaLightbox(); return; }
-      if (!$("#person-modal")?.classList.contains("hidden")) { closePersonModal(); return; }
-      if (!$("#person-merge-modal")?.classList.contains("hidden")) { closePersonMergeModal(); return; }
-      if (!$("#voiceprint-modal")?.classList.contains("hidden")) { closeVoiceprintModal(); return; }
-      if (!$("#quick-link-person-modal")?.classList.contains("hidden")) { closeQuickLinkModal(); return; }
-      if (!$("#edit-item-modal")?.classList.contains("hidden")) { closeEditItemModal(); return; }
-      if (!$("#lineage-modal")?.classList.contains("hidden")) { closeLineageModal(); return; }
-      if (!$("#ignore-chat-modal")?.classList.contains("hidden")) { closeIgnoreChatModal(); return; }
-      if (!$("#reclassify-modal")?.classList.contains("hidden")) { closeReclassifyModal(); return; }
-      if (!$("#manual-l3-modal")?.classList.contains("hidden")) { $("#manual-l3-modal").classList.add("hidden"); return; }
-      if (!$("#timeline-modal")?.classList.contains("hidden")) { $("#timeline-modal").classList.add("hidden"); return; }
-      if (!$("#chat-thread-modal")?.classList.contains("hidden")) { $("#chat-thread-modal").classList.add("hidden"); return; }
-      if (!$("#sent-edit-modal")?.classList.contains("hidden")) { closeSentimentEditModal(); return; }
+      const topModal = getTopmostOpenModal();
+      if (topModal) {
+        e.preventDefault();
+        closeModalElement(topModal);
+        return;
+      }
+      const jobsTray = $("#jobs-tray");
+      if (jobsTray && jobsTray.open) {
+        e.preventDefault();
+        jobsTray.open = false;
+        return;
+      }
+      const openDds = $$("details.archive-dd[open]");
+      if (openDds.length) {
+        e.preventDefault();
+        openDds.forEach((d) => { d.open = false; });
+        return;
+      }
+      if ($(".app-shell")?.classList.contains("mobile-sidebar-open")) {
+        e.preventDefault();
+        _closeMobileSidebar();
+        return;
+      }
       if (activeTab === "chat" && document.activeElement === $("#chat-input")) { $("#chat-input").blur(); return; }
       if (activeTab === "memory" && activeSubtabs.memory === "kg" && kgExplorer) { kgExplorer.clearPath(true); kgExplorer.selectNodeById(null, true); }
       return;
@@ -12180,7 +12225,6 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#btn-vp-close")?.addEventListener("click", closeVoiceprintModal);
   $("#btn-vp-done")?.addEventListener("click", closeVoiceprintModal);
-  $("#voiceprint-modal")?.addEventListener("click", (e) => { if (e.target.id === "voiceprint-modal") closeVoiceprintModal(); });
   $("#btn-vp-record")?.addEventListener("click", () => toggleVoiceprintEnrollmentRecording());
   $("#btn-vp-delete")?.addEventListener("click", async () => {
     if (!vpModalState) return;
@@ -12930,9 +12974,6 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#btn-persons-merge-open")?.addEventListener("click", () => openPersonMergeModal(null));
   $("#btn-person-merge-close")?.addEventListener("click", closePersonMergeModal);
   $("#btn-person-merge-cancel")?.addEventListener("click", closePersonMergeModal);
-  $("#person-merge-modal")?.addEventListener("click", (e) => {
-    if (e.target === $("#person-merge-modal")) closePersonMergeModal();
-  });
   $("#pm-source")?.addEventListener("change", () => previewPersonMerge().catch(() => {}));
   $("#pm-target")?.addEventListener("change", () => previewPersonMerge().catch(() => {}));
   $("#pm-merge-vp")?.addEventListener("change", () => previewPersonMerge().catch(() => {}));
@@ -12956,15 +12997,9 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#btn-person-modal-close")?.addEventListener("click", closePersonModal);
   $("#btn-person-modal-cancel")?.addEventListener("click", closePersonModal);
-  $("#person-modal")?.addEventListener("click", (e) => {
-    if (e.target === $("#person-modal")) closePersonModal();
-  });
   $("#person-form")?.addEventListener("submit", (e) => savePersonForm(e).catch((err) => showToast(err.message, true)));
   $("#btn-ql-close")?.addEventListener("click", closeQuickLinkModal);
   $("#btn-ql-cancel")?.addEventListener("click", closeQuickLinkModal);
-  $("#quick-link-person-modal")?.addEventListener("click", (e) => {
-    if (e.target === $("#quick-link-person-modal")) closeQuickLinkModal();
-  });
   $("#btn-ql-confirm")?.addEventListener("click", () => submitQuickLinkModal().catch((err) => showToast(err.message, true)));
   $("#btn-ql-create-new")?.addEventListener("click", () => {
     const ctx = quickLinkCtx ? { ...quickLinkCtx } : { platform: "whatsapp", senderId: "", senderName: "", phone: "" };
@@ -13013,16 +13048,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Media Lightbox Modal controls
   $("#btn-lightbox-close")?.addEventListener("click", closeMediaLightbox);
-  $("#media-lightbox-modal")?.addEventListener("click", (e) => {
-    if (e.target === $("#media-lightbox-modal")) closeMediaLightbox();
-  });
 
   // Edit Item Modal handlers
   $("#btn-edit-item-close")?.addEventListener("click", closeEditItemModal);
   $("#btn-edit-item-cancel")?.addEventListener("click", closeEditItemModal);
-  $("#edit-item-modal")?.addEventListener("click", (e) => {
-    if (e.target === $("#edit-item-modal")) closeEditItemModal();
-  });
   $("#edit-item-form")?.addEventListener("submit", (e) => saveEditItem(e).catch((err) => showToast(err.message, true)));
 
   // Dedicated Cleanup Tab (System → Usuwanie danych) controls
@@ -13134,9 +13163,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Pairing Modal controls
   $("#btn-pair-close")?.addEventListener("click", closePairModal);
-  $("#pair-modal")?.addEventListener("click", (e) => {
-    if (e.target === $("#pair-modal")) closePairModal();
-  });
   $("#btn-pair-regen")?.addEventListener("click", () => {
     if (pairModalState) {
       if (pairModalState.platform === "whatsapp") pairModalState.mode = "qr";
@@ -13175,16 +13201,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Lineage Modal close handlers
   $("#btn-lineage-close")?.addEventListener("click", closeLineageModal);
-  $("#lineage-modal")?.addEventListener("click", (e) => {
-    if (e.target === $("#lineage-modal")) closeLineageModal();
-  });
 
   // Reclassification Modal controls
   $("#btn-recl-close")?.addEventListener("click", closeReclassifyModal);
   $("#btn-recl-cancel")?.addEventListener("click", closeReclassifyModal);
-  $("#reclassify-modal")?.addEventListener("click", (e) => {
-    if (e.target === $("#reclassify-modal")) closeReclassifyModal();
-  });
   ["#recl-scope", "#recl-cascade"].forEach((sel) => {
     $(sel)?.addEventListener("change", () => {
       if (sel === "#recl-scope" && reclState) reclState.selectedPreset = null;
@@ -13557,9 +13577,6 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#btn-ignored-goto-catalog")?.addEventListener("click", () => switchSectionSubtab("bridges", "backfill"));
   $("#btn-ign-modal-close")?.addEventListener("click", closeIgnoreChatModal);
   $("#btn-ign-modal-cancel")?.addEventListener("click", closeIgnoreChatModal);
-  $("#ignore-chat-modal")?.addEventListener("click", (e) => {
-    if (e.target === $("#ignore-chat-modal")) closeIgnoreChatModal();
-  });
   $("#ign-modal-del-db")?.addEventListener("change", updateIgnoreModalBtnLabel);
   $("#ign-modal-del-mem")?.addEventListener("change", updateIgnoreModalBtnLabel);
   $("#btn-ign-modal-confirm")?.addEventListener("click", () => submitIgnoreChatModal());
@@ -14113,9 +14130,6 @@ document.addEventListener("DOMContentLoaded", () => {
   // Sentiment Manual Edit Modal wiring
   $("#btn-sent-edit-close")?.addEventListener("click", closeSentimentEditModal);
   $("#btn-sent-edit-cancel")?.addEventListener("click", closeSentimentEditModal);
-  $("#sent-edit-modal")?.addEventListener("click", (e) => {
-    if (e.target === $("#sent-edit-modal")) closeSentimentEditModal();
-  });
   $("#sent-edit-label-btns")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-sent-edit-lbl]");
     if (!btn || !sentimentEditCtx) return;

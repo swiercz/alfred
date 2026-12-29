@@ -75,6 +75,15 @@
           <details id="jobs-tray" class="jobs-tray">
             <summary id="jobs-tray-pill" class="pill pill-muted" title="Aktywne zadania w tle, przypisanie do modeli LLM i wizualna zajętość slotów">⚙️ 0 w tle</summary>
             <div id="jobs-tray-pop" class="jobs-tray-pop">
+              <div class="jobs-pop-head">
+                <div class="jobs-pop-head-top">
+                  <div class="jobs-pop-head-title">
+                    <span>⚙️ Zadania i sloty modeli</span>
+                    <span class="pill pill-muted">0 akt.</span>
+                  </div>
+                  <button type="button" class="modal-close-x jobs-pop-close" data-jobs-modal-close="1" aria-label="Zamknij okno zadań w tle" title="Zamknij (Esc)">×</button>
+                </div>
+              </div>
               <div class="jobs-pop-body"><div class="muted-note">Brak aktywnych zadań w tle.</div></div>
             </div>
           </details>
@@ -5780,7 +5789,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2 id="recl-title">🏷️ Przekwalifikuj poziom prywatności</h2>
           <div id="recl-subtitle" class="muted-note mt-4"></div>
         </div>
-        <button type="button" id="btn-recl-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-recl-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
 
       <div id="recl-item-preview" class="alert alert-info mt-4"></div>
@@ -5839,7 +5848,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2 id="pair-modal-title">📷 Parowanie komunikatora</h2>
           <div id="pair-modal-sub" class="muted-note mt-4"></div>
         </div>
-        <button type="button" id="btn-pair-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-pair-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
 
       <div class="inline-controls mt-8" style="flex-wrap:wrap">
@@ -5891,7 +5900,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         </div>
         <div class="btn-row">
           <button type="button" id="btn-lineage-recl" class="btn btn-secondary btn-sm hidden">🏷️ Prywatność</button>
-          <button type="button" id="btn-lineage-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+          <button type="button" id="btn-lineage-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
         </div>
       </div>
       <div id="lineage-item-box" class="mt-4"></div>
@@ -5908,7 +5917,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2 id="vp-modal-title">🧬 Wzór głosu (biometria lokalna)</h2>
           <div id="vp-modal-sub" class="muted-note mt-4">Nagraj 2–3 naturalne zdania (po 2–5 s) lub wgraj plik audio (WAV/MP3/M4A/OGG/Opus). Zapisane próbki WAV możesz odsłuchać, pobrać na dysk albo usuwać pojedynczo.</div>
         </div>
-        <button type="button" id="btn-vp-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-vp-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <div id="vp-status-pills" class="dbg-pills mt-8"></div>
       <div class="bio-phrase-box mt-12">
@@ -5947,7 +5956,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2 id="person-modal-title">👤 Edycja osoby w katalogu</h2>
           <div id="person-modal-sub" class="muted-note mt-4">Mapowanie numeru telefonu (WhatsApp / Signal) i konta Messenger</div>
         </div>
-        <button type="button" id="btn-person-modal-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-person-modal-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <form id="person-form" class="mt-8">
         <div class="grid-2" style="gap:8px">
@@ -6087,7 +6096,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2>🔀 Scal dwa kontakty w Katalogu osób</h2>
           <div class="muted-note mt-4">Przenosi wszystkie telefony, ID WhatsApp/Messenger/Signal, aliasy, wiadomości, wypowiedzi L1/L2/L3, sentyment, próbki głosu i encję KG z kontaktu źródłowego do docelowego, a następnie usuwa duplikat.</div>
         </div>
-        <button type="button" id="btn-person-merge-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-person-merge-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <div class="grid-2 mt-12" style="gap:10px;align-items:end">
         <div class="edit-field-row" style="margin:0">
@@ -6127,7 +6136,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2 id="ql-title">🔗 Przypisz nadawcę do Katalogu osób</h2>
           <div id="ql-subtitle" class="muted-note mt-4">Połącz wykryty kontakt z istniejącą osobą albo utwórz nowy profil</div>
         </div>
-        <button type="button" id="btn-ql-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-ql-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <div id="ql-contact-preview" class="alert alert-info mt-8"></div>
       <div class="edit-field-row mt-8">
@@ -6156,7 +6165,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2 id="edit-item-title">✏️ Edycja wpisu pamięci</h2>
           <div id="edit-item-subtitle" class="muted-note mt-4"></div>
         </div>
-        <button type="button" id="btn-edit-item-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-edit-item-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <form id="edit-item-form" class="mt-8">
         <div id="edit-item-fields"></div>
@@ -6178,7 +6187,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         </div>
         <div class="btn-row">
           <a id="lightbox-download" class="btn btn-secondary btn-sm" download>⬇️ Pobierz</a>
-          <button type="button" id="btn-lightbox-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+          <button type="button" id="btn-lightbox-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
         </div>
       </div>
       <div class="lightbox-stage mt-8">
@@ -6195,6 +6204,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         <span>🔍</span>
         <input type="text" id="cmd-input" placeholder="Przejdź do zakładki, osoby z katalogu, encji KG albo uruchom akcję… (↑/↓ Enter, Esc)" autocomplete="off" />
         <kbd>Esc</kbd>
+        <button type="button" id="btn-cmd-palette-close" class="modal-close-x" aria-label="Zamknij wyszukiwarkę" title="Zamknij (Esc)">×</button>
       </div>
       <div id="cmd-results" class="cmd-results"></div>
     </div>
@@ -6208,7 +6218,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2 id="exp-edit-modal-title">✏️ Edycja wydatku</h2>
           <div id="exp-edit-modal-sub" class="muted-note mt-4">Zmiany od razu aktualizują tabelę wydatków, kartę pojazdu oraz pamięć L3 (<code>finance</code>).</div>
         </div>
-        <button type="button" id="btn-exp-edit-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-exp-edit-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <form id="expense-edit-form" class="mt-8">
         <input type="hidden" id="exp-edit-id" />
@@ -6368,7 +6378,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2 id="rec-edit-modal-title">✏️ Edycja opłaty</h2>
           <div class="muted-note mt-4">Możesz zmienić wszystkie pola — w tym przełączyć między kwotą stałą a zmienną, ustawić jako jednorazową lub powiązać z pojazdem.</div>
         </div>
-        <button type="button" id="btn-rec-edit-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-rec-edit-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <form id="recurring-edit-form" class="mt-8">
         <input type="hidden" id="rec-edit-id" />
@@ -6553,7 +6563,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2 id="veh-edit-modal-title">🚗 Dodaj pojazd</h2>
           <div class="muted-note mt-4">Samochód lub motocykl — służy do śledzenia paliwa, serwisu, ubezpieczenia OC/AC i przeglądów technicznych.</div>
         </div>
-        <button type="button" id="btn-veh-edit-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-veh-edit-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <form id="vehicle-edit-form" class="mt-8">
         <input type="hidden" id="veh-edit-id" value="" />
@@ -6652,7 +6662,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2>💸 Zaksięguj płatność cykliczną</h2>
           <div id="rec-log-title-sub" class="muted-note mt-4"></div>
         </div>
-        <button type="button" id="btn-rec-log-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-rec-log-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <form id="recurring-log-form" class="mt-8">
         <input type="hidden" id="rec-log-id" />
@@ -6714,7 +6724,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2>📅 Zaksięguj stałe opłaty wstecz (Backfill)</h2>
           <div class="muted-note mt-4">Automatycznie generuje brakujące wpisy historyczne dla zaznaczonych <strong>stałych opłat cyklicznych</strong> w wybranym okresie. Już zaksięgowane miesiące są bezpiecznie pomijane (nigdy nie są nadpisywane). Jeśli stawka zmieniała się w czasie, Alfred dobierze kwotę z <strong>historii stawek</strong> lub możesz wpisać tymczasową kwotę obok opłaty.</div>
         </div>
-        <button type="button" id="btn-rec-bf-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-rec-bf-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <div class="mt-8">
         <div class="quick-prompts" style="gap:6px;flex-wrap:wrap;align-items:center">
@@ -6768,7 +6778,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2>➕ Zapamiętaj stały fakt w pamięci L3</h2>
           <div class="muted-note mt-4">Fakt zostanie od razu potwierdzony (<code>confirmed=true</code>) i zindeksowany wektorem E5 (<code>pgvector 1024-dim</code>).</div>
         </div>
-        <button type="button" id="btn-manual-l3-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-manual-l3-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <form id="manual-l3-form" class="mt-8">
         <div class="edit-field-row">
@@ -6833,7 +6843,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2 id="timeline-title">🕒 Oś czasu pamięci</h2>
           <div id="timeline-subtitle" class="muted-note mt-4"></div>
         </div>
-        <button type="button" id="btn-timeline-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-timeline-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <div id="timeline-filters" class="quick-prompts mt-4"></div>
       <div id="timeline-list" class="timeline-list mt-12"></div>
@@ -6850,7 +6860,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         </div>
         <div class="btn-row">
           <span id="thread-scope-pill" class="pill pill-muted"></span>
-          <button type="button" id="btn-thread-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+          <button type="button" id="btn-thread-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
         </div>
       </div>
       <div id="thread-stage" class="thread-stage mt-8"></div>
@@ -6865,7 +6875,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2 id="sent-edit-title">✏️ Ręczna korekta sentymentu</h2>
           <div id="sent-edit-subtitle" class="muted-note mt-4"></div>
         </div>
-        <button type="button" id="btn-sent-edit-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-sent-edit-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
 
       <div id="sent-edit-preview" class="alert alert-info mt-8" style="font-size:12.5px;line-height:1.5;max-height:130px;overflow-y:auto"></div>
@@ -6949,7 +6959,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <h2 id="ign-modal-title">🚫 Ignoruj czat</h2>
           <div id="ign-modal-sub" class="muted-note mt-4"></div>
         </div>
-        <button type="button" id="btn-ign-modal-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        <button type="button" id="btn-ign-modal-close" class="modal-close-x" aria-label="Zamknij" title="Zamknij (Esc)">×</button>
       </div>
       <p class="muted-note mt-8">
         Ignorowany czat zostanie dodany do trwałej listy wykluczeń (<code>ignored_chats</code>). Alfred <strong>nie będzie już archiwizować nowych wiadomości, backfilować historii ani importować tego czatu</strong>.
@@ -6997,7 +7007,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         </div>
         <div class="btn-row">
           <button type="button" id="btn-p360-edit" class="btn btn-secondary btn-xs">✏️ Edytuj</button>
-          <button type="button" id="btn-p360-close" class="btn btn-secondary btn-sm" aria-label="Zamknij kartę 360">✖ Zamknij</button>
+          <button type="button" id="btn-p360-close" class="modal-close-x" aria-label="Zamknij kartę 360" title="Zamknij (Esc)">×</button>
         </div>
       </div>
       <div class="subtab-bar mt-8" id="p360-tabs">

@@ -2380,11 +2380,8 @@
       }
     } catch {}
 
-    // Person 360° drawer events
+    // Person 360° drawer events (backdrop click handled globally in app.js with drag-protection)
     $("#btn-p360-close")?.addEventListener("click", () => ws.closePerson360());
-    $("#person-360-backdrop")?.addEventListener("click", (e) => {
-      if (e.target === $("#person-360-backdrop")) ws.closePerson360();
-    });
     $("#btn-p360-edit")?.addEventListener("click", () => {
       const pid = p360Data?.person?.person_id;
       if (!pid) return;

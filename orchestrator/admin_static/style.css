@@ -1192,6 +1192,52 @@ code {
   padding: 18px 20px;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
 }
+.modal-card > .card-header,
+.drawer-panel > .card-header {
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.modal-card > .card-header > div:first-child,
+.drawer-panel > .card-header > div:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.modal-card > .card-header > .btn-row,
+.drawer-panel > .card-header > .btn-row {
+  flex: 0 0 auto;
+  width: auto;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+}
+.modal-close-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(148, 163, 184, 0.10);
+  color: var(--text-muted);
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+.modal-close-x:hover {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.52);
+  color: #fecdd3;
+}
+.modal-close-x:active { transform: scale(0.94); }
+.modal-close-x:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .recl-presets-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -1869,6 +1915,8 @@ kbd {
   background: var(--bg-elev);
 }
 .cmd-input-row input {
+  flex: 1 1 auto;
+  min-width: 0;
   border: none;
   background: transparent;
   padding: 2px 0;
@@ -2410,14 +2458,18 @@ tr.row-highlight {
 }
 .jobs-pop-head {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 7px;
   padding: 9px 11px;
   background: rgba(15, 23, 42, 0.96);
   border-bottom: 1px solid rgba(56, 189, 248, 0.22);
   flex: 0 0 auto;
+}
+.jobs-pop-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .jobs-pop-head-title {
   display: flex;
@@ -2426,6 +2478,12 @@ tr.row-highlight {
   font-size: 12px;
   font-weight: 700;
   color: var(--text);
+  min-width: 0;
+}
+.jobs-pop-close {
+  width: 28px;
+  height: 28px;
+  font-size: 18px;
 }
 .jobs-pop-head-actions {
   display: flex;
@@ -3903,6 +3961,26 @@ body.mobile-drawer-open {
     max-height: 92dvh;
     border-radius: 14px 14px 10px 10px;
     padding: 14px;
+  }
+  .modal-card > .card-header,
+  .drawer-panel > .card-header {
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: flex-start !important;
+  }
+  .modal-card > .card-header > .btn-row,
+  .drawer-panel > .card-header > .btn-row {
+    width: auto !important;
+  }
+  .modal-close-x {
+    width: 36px;
+    height: 36px;
+    font-size: 22px;
+  }
+  .jobs-pop-close {
+    width: 34px;
+    height: 34px;
+    font-size: 20px;
   }
   .drawer-panel { width: 100vw !important; max-width: 100vw !important; }
 

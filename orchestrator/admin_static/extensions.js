@@ -615,9 +615,12 @@
 
     const cancellableActive = items.filter((j) => j.cancellable !== false && !j.cancel_requested && j.status !== "cancelling");
     const headHtml = `<div class="jobs-pop-head">
-      <div class="jobs-pop-head-title">
-        <span>⚙️ Zadania i sloty modeli</span>
-        <span class="pill ${cnt > 0 ? "pill-blue" : "pill-muted"}">${cnt} akt.</span>
+      <div class="jobs-pop-head-top">
+        <div class="jobs-pop-head-title">
+          <span>⚙️ Zadania i sloty modeli</span>
+          <span class="pill ${cnt > 0 ? "pill-blue" : "pill-muted"}">${cnt} akt.</span>
+        </div>
+        <button type="button" class="modal-close-x jobs-pop-close" data-jobs-modal-close="1" aria-label="Zamknij okno zadań w tle" title="Zamknij (Esc)">×</button>
       </div>
       <div class="jobs-pop-head-actions">
         ${cancellableActive.length > 1 ? `<button type="button" class="btn btn-danger btn-xs" data-jobs-cancel-all="1" title="Zatrzymaj wszystkie aktywne zadania w tle">⏹ Zatrzymaj wszystkie</button>` : ""}
@@ -2409,6 +2412,13 @@
         return;
       }
 
+      if (t.closest?.("[data-jobs-modal-close]")) {
+        e.preventDefault();
+        e.stopPropagation();
+        const dt = $("#jobs-tray");
+        if (dt) dt.open = false;
+        return;
+      }
       if (t.closest?.("[data-jobs-modal-clear]")) {
         e.preventDefault();
         e.stopPropagation();

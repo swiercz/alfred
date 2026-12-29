@@ -5497,13 +5497,10 @@
       }
     });
 
-    // Modal wiring: Edit Single Expense
+    // Modal wiring: Edit Single Expense (backdrop click handled globally in app.js with drag-protection)
     const closeExpModal = () => $("#expense-edit-modal")?.classList.add("hidden");
     $("#btn-exp-edit-close")?.addEventListener("click", closeExpModal);
     $("#btn-exp-edit-cancel")?.addEventListener("click", closeExpModal);
-    $("#expense-edit-modal")?.addEventListener("click", (e) => {
-      if (e.target === $("#expense-edit-modal")) closeExpModal();
-    });
     $("#btn-exp-edit-receipt-upload")?.addEventListener("click", () => $("#exp-edit-receipt-file")?.click());
     $("#btn-exp-edit-receipt-remove")?.addEventListener("click", () => {
       $("#exp-edit-receipt-uri").value = "";
@@ -5602,9 +5599,6 @@
     const closeRecModal = () => $("#recurring-edit-modal")?.classList.add("hidden");
     $("#btn-rec-edit-close")?.addEventListener("click", closeRecModal);
     $("#btn-rec-edit-cancel")?.addEventListener("click", closeRecModal);
-    $("#recurring-edit-modal")?.addEventListener("click", (e) => {
-      if (e.target === $("#recurring-edit-modal")) closeRecModal();
-    });
     $("#recurring-edit-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
@@ -5674,9 +5668,6 @@
     const closeVehModal = () => $("#vehicle-edit-modal")?.classList.add("hidden");
     $("#btn-veh-edit-close")?.addEventListener("click", closeVehModal);
     $("#btn-veh-edit-cancel")?.addEventListener("click", closeVehModal);
-    $("#vehicle-edit-modal")?.addEventListener("click", (e) => {
-      if (e.target === $("#vehicle-edit-modal")) closeVehModal();
-    });
     $("#vehicle-edit-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
@@ -5715,9 +5706,6 @@
     const closeLogModal = () => $("#recurring-log-modal")?.classList.add("hidden");
     $("#btn-rec-log-close")?.addEventListener("click", closeLogModal);
     $("#btn-rec-log-cancel")?.addEventListener("click", closeLogModal);
-    $("#recurring-log-modal")?.addEventListener("click", (e) => {
-      if (e.target === $("#recurring-log-modal")) closeLogModal();
-    });
     $("#recurring-log-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
@@ -5902,7 +5890,6 @@
     $("#btn-rec-bf-close")?.addEventListener("click", closeBackfillModal);
     $("#btn-rec-bf-cancel")?.addEventListener("click", closeBackfillModal);
     $("#recurring-backfill-modal")?.addEventListener("click", (e) => {
-      if (e.target === $("#recurring-backfill-modal")) closeBackfillModal();
       const pr = e.target.closest?.("[data-rec-bf-preset]");
       if (pr) applyRecBackfillPreset(pr.getAttribute("data-rec-bf-preset"));
     });

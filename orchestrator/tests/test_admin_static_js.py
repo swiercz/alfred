@@ -700,6 +700,47 @@ class TestAdminStaticJs(unittest.TestCase):
         ):
             self.assertIn(sel, css_src, f"Missing TAURON semi-annual CSS selector {sel!r}")
 
+    def test_all_modals_and_jobs_tray_have_corner_x_and_outside_click_close(self) -> None:
+        html_src = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        app_src = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+        ext_src = (STATIC_DIR / "extensions.js").read_text(encoding="utf-8")
+        css_src = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+
+        # 1. Background jobs modal has corner × in both static HTML & dynamic renderJobsTray, plus close handler
+        self.assertIn('data-jobs-modal-close="1"', html_src)
+        self.assertIn('data-jobs-modal-close="1"', ext_src)
+        self.assertIn('[data-jobs-modal-close]', ext_src)
+        self.assertIn(".jobs-pop-head-top", css_src)
+        self.assertIn(".modal-close-x", css_src)
+
+        # 2. Every .modal-backdrop / .drawer-backdrop in index.html must contain a .modal-close-x button
+        modal_starts = [
+            (m.group(1), m.start())
+            for m in re.finditer(r'<div id="([^"]+)" class="(?:modal-backdrop|drawer-backdrop)[^"]*"', html_src)
+        ]
+        self.assertGreaterEqual(len(modal_starts), 20)
+        for i, (mid, pos) in enumerate(modal_starts):
+            end_pos = modal_starts[i + 1][1] if i + 1 < len(modal_starts) else len(html_src)
+            block = html_src[pos:end_pos]
+            self.assertIn(
+                'class="modal-close-x',
+                block,
+                f"Modal/drawer #{mid} is missing a corner .modal-close-x button",
+            )
+            self.assertNotIn(
+                "✖ Zamknij",
+                block,
+                f"Modal/drawer #{mid} still uses legacy '✖ Zamknij' text button instead of corner ×",
+            )
+
+        # 3. Unified outside-click & Escape dismissal covers #jobs-tray and all .modal-backdrop / .drawer-backdrop
+        self.assertIn("#btn-cmd-palette-close", app_src)
+        self.assertIn("function closeModalElement", app_src)
+        self.assertIn("function getTopmostOpenModal", app_src)
+        self.assertIn('target.matches?.(".modal-backdrop, .drawer-backdrop")', app_src)
+        self.assertIn('const jobsTray = $("#jobs-tray")', app_src)
+        self.assertIn("jobsTray.open = false", app_src)
+
 
 if __name__ == "__main__":
     unittest.main()
