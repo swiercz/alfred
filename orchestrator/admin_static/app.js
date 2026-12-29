@@ -11478,8 +11478,14 @@ document.addEventListener("DOMContentLoaded", () => {
     e.target.value = "";
     if (f) await runBiometricsVerifyFile(f);
   });
-  $("#bio-samples-person-filter")?.addEventListener("change", renderBiometricsSamplesTable);
-  $("#bio-samples-search")?.addEventListener("input", _debounce(renderBiometricsSamplesTable, 160));
+  const _wireSearch = (cfg) =>
+    window.AlfredListKit?.wireExplicitSearchBar ? window.AlfredListKit.wireExplicitSearchBar(cfg) : { clearDirty: () => {} };
+
+  _wireSearch({
+    controls: ["#bio-samples-person-filter", "#bio-samples-search"],
+    button: "#btn-bio-samples-search",
+    onSearch: renderBiometricsSamplesTable,
+  });
   $("#bio-inbox-show-recognized")?.addEventListener("change", () => loadBiometricsInbox());
   $("#bio-inbox-show-assigned")?.addEventListener("change", () => loadBiometricsInbox());
   $("#btn-bio-inbox-refresh")?.addEventListener("click", () => loadBiometricsInbox());
@@ -11515,12 +11521,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const box = document.querySelector(`[data-bio-cl-new-box="${CSS.escape(cid)}"]`);
     if (box) box.classList.toggle("hidden", sel.value !== "__new__");
   });
-  $("#btn-bio-l1-refresh")?.addEventListener("click", () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)));
-  $("#bio-l1-speaker-filter")?.addEventListener("change", () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)));
-  $("#bio-l1-date-from")?.addEventListener("change", () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)));
-  $("#bio-l1-date-to")?.addEventListener("change", () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)));
-  $("#bio-l1-search")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); loadBiometricsL1Attribution().catch((err) => showToast(err.message, true)); }
+  _wireSearch({
+    controls: ["#bio-l1-speaker-filter", "#bio-l1-date-from", "#bio-l1-date-to", "#bio-l1-search"],
+    button: "#btn-bio-l1-refresh",
+    onSearch: () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)),
   });
   $("#bio-l1-chk-all")?.addEventListener("change", (e) => {
     $$(".bio-l1-chk").forEach((cb) => { cb.checked = e.target.checked; });
@@ -12474,29 +12478,17 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!confirm("Czy na pewno trwale usunąć wybrane rozmowy z podanego zakresu dat? (Sejfy PRIVATE:* pozostaną nietknięte.)")) return;
     runPurge(false).catch((e) => showToast(e.message, true));
   });
-  $("#btn-browse").addEventListener("click", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
   $("#browse-layer").addEventListener("change", () => {
     try { sessionStorage.setItem("alfred_browse_layer", $("#browse-layer").value); } catch {}
     loadMemoryBrowse().catch((e) => showToast(e.message, true));
   });
-  if ($("#browse-scope")) {
-    $("#browse-scope").addEventListener("change", () => {
-      try { sessionStorage.setItem("alfred_browse_scope", $("#browse-scope").value); } catch {}
+  _wireSearch({
+    controls: ["#browse-scope", "#browse-zone", "#browse-date-from", "#browse-date-to", "#browse-q"],
+    button: "#btn-browse",
+    onSearch: () => {
+      try { if ($("#browse-scope")) sessionStorage.setItem("alfred_browse_scope", $("#browse-scope").value); } catch {}
       loadMemoryBrowse().catch((e) => showToast(e.message, true));
-    });
-  }
-  $("#browse-zone").addEventListener("change", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
-  $("#browse-q").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      loadMemoryBrowse().catch((err) => showToast(err.message, true));
-    }
-  });
-  $("#browse-q").addEventListener("input", () => {
-    clearTimeout(browseSearchTimer);
-    browseSearchTimer = setTimeout(() => {
-      if (activeTab === "memory" && debugModeEnabled) loadMemoryBrowse().catch(() => {});
-    }, 320);
+    },
   });
   $("#btn-browse-batch-clear")?.addEventListener("click", () => {
     browseSelectedIds.clear();
@@ -12533,8 +12525,6 @@ document.addEventListener("DOMContentLoaded", () => {
     await loadMemoryBrowse();
     if (window.AlfredExt?.loadKnowledgeInbox) window.AlfredExt.loadKnowledgeInbox().catch(() => {});
   });
-  $("#browse-date-from")?.addEventListener("change", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
-  $("#browse-date-to")?.addEventListener("change", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
   $("#btn-browse-batch-done")?.addEventListener("click", async () => {
     const ids = Array.from(browseSelectedIds);
     if (!ids.length) return;
@@ -12586,8 +12576,11 @@ document.addEventListener("DOMContentLoaded", () => {
     previewPersonMerge().catch(() => {});
   });
   $("#btn-person-merge-confirm")?.addEventListener("click", () => submitPersonMerge().catch((err) => showToast(err.message, true)));
-  $("#persons-search")?.addEventListener("input", _debounce(renderPersonsTable, 160));
-  $("#persons-relation-filter")?.addEventListener("change", renderPersonsTable);
+  _wireSearch({
+    controls: ["#persons-search", "#persons-relation-filter"],
+    button: "#btn-persons-search",
+    onSearch: renderPersonsTable,
+  });
   $("#btn-person-modal-close")?.addEventListener("click", closePersonModal);
   $("#btn-person-modal-cancel")?.addEventListener("click", closePersonModal);
   $("#person-modal")?.addEventListener("click", (e) => {
@@ -12637,11 +12630,10 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
   $("#btn-contacts-refresh")?.addEventListener("click", () => loadBridgeContactsDiscovery().catch((e) => showToast(e.message, true)));
-  $("#contacts-platform-filter")?.addEventListener("change", () => loadBridgeContactsDiscovery().catch(() => {}));
-  $("#contacts-only-unmapped")?.addEventListener("change", () => loadBridgeContactsDiscovery().catch(() => {}));
-  $("#contacts-search")?.addEventListener("input", () => {
-    clearTimeout(browseSearchTimer);
-    browseSearchTimer = setTimeout(() => loadBridgeContactsDiscovery().catch(() => {}), 220);
+  _wireSearch({
+    controls: ["#contacts-platform-filter", "#contacts-only-unmapped", "#contacts-search"],
+    button: "#btn-contacts-search",
+    onSearch: () => loadBridgeContactsDiscovery().catch((e) => showToast(e.message, true)),
   });
 
   // Media Lightbox Modal controls
@@ -12855,8 +12847,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Knowledge Graph Interactive Explorer & CRUD
-  $("#btn-kg-search").addEventListener("click", () => loadKG().catch((e) => showToast(e.message, true)));
+  // Knowledge Graph Interactive Explorer & CRUD (search click handled by kgMainSearchBar)
   $("#btn-kg-flyto")?.addEventListener("click", () => {
     const q = ($("#kg-filter-q").value || "").trim().toLowerCase();
     const exp = ensureKgExplorer();
@@ -12966,21 +12957,21 @@ document.addEventListener("DOMContentLoaded", () => {
     a.download = `alfred-knowledge-graph-${new Date().toISOString().slice(0, 10)}.png`;
     a.click();
   });
+  const kgMainSearchBar = _wireSearch({
+    controls: ["#kg-filter-kind", "#kg-include-vaults", "#kg-filter-q"],
+    button: "#btn-kg-search",
+    onSearch: () => loadKG().catch((e) => showToast(e.message, true)),
+  });
   $("#btn-kg-reset").addEventListener("click", () => {
     $("#kg-filter-q").value = "";
     $("#kg-filter-kind").value = "";
+    kgMainSearchBar.clearDirty();
+    if (window.AlfredListKit?.syncAllMultiFilters) window.AlfredListKit.syncAllMultiFilters();
     if (kgExplorer) {
       kgExplorer.settings.hiddenKinds.clear();
       renderKgLegend();
     }
     loadKG().catch((e) => showToast(e.message, true));
-  });
-  $("#kg-filter-kind").addEventListener("change", () => loadKG().catch((e) => showToast(e.message, true)));
-  if ($("#kg-include-vaults")) {
-    $("#kg-include-vaults").addEventListener("change", () => loadKG().catch((e) => showToast(e.message, true)));
-  }
-  $("#kg-filter-q").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); loadKG().catch((err) => showToast(err.message, true)); }
   });
   $("#btn-kg-entity-new").addEventListener("click", () => {
     switchKgSubtab("entities");
@@ -13019,11 +13010,17 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#btn-bf-sel-refresh")?.addEventListener("click", () =>
     loadBackfillChatsCatalog(true).then(() => showToast("Odświeżono listę czatów z komunikatorów")).catch((e) => showToast(e.message, true))
   );
+  const bfSelSearchBar = _wireSearch({
+    controls: ["#bf-sel-type", "#bf-sel-owner", "#bf-sel-group", "#bf-sel-person", "#bf-sel-q", "#bf-sel-hide-ignored"],
+    button: "#btn-bf-sel-search",
+    onSearch: () => renderBackfillChatsTable(),
+  });
   $("#bf-sel-platform-pills")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-bf-plat]");
     if (!btn) return;
     backfillSelPlatform = btn.getAttribute("data-bf-plat") || "";
     populateBackfillGroupAndPersonSelects();
+    bfSelSearchBar.clearDirty();
     renderBackfillChatsTable();
   });
   $("#bf-sel-type")?.addEventListener("change", () => {
@@ -13031,28 +13028,22 @@ document.addEventListener("DOMContentLoaded", () => {
     if (tv === "dm" && $("#bf-sel-group")) $("#bf-sel-group").value = "";
     if (tv === "group" && $("#bf-sel-person")) $("#bf-sel-person").value = "";
     populateBackfillGroupAndPersonSelects();
-    renderBackfillChatsTable();
   });
   $("#bf-sel-owner")?.addEventListener("change", () => {
     populateBackfillGroupAndPersonSelects();
-    renderBackfillChatsTable();
   });
   $("#bf-sel-group")?.addEventListener("change", () => {
     if ($("#bf-sel-group").value) {
       if ($("#bf-sel-person")) $("#bf-sel-person").value = "";
       if ($("#bf-sel-type") && $("#bf-sel-type").value === "dm") $("#bf-sel-type").value = "group";
     }
-    renderBackfillChatsTable();
   });
   $("#bf-sel-person")?.addEventListener("change", () => {
     if ($("#bf-sel-person").value) {
       if ($("#bf-sel-group")) $("#bf-sel-group").value = "";
       if ($("#bf-sel-type") && $("#bf-sel-type").value === "group") $("#bf-sel-type").value = "dm";
     }
-    renderBackfillChatsTable();
   });
-  $("#bf-sel-q")?.addEventListener("input", _debounce(() => renderBackfillChatsTable(), 180));
-  $("#bf-sel-hide-ignored")?.addEventListener("change", () => renderBackfillChatsTable());
   $("#bf-sel-chk-all")?.addEventListener("change", (e) => {
     const on = !!e.target.checked;
     for (const c of backfillCatalogFiltered) {
@@ -13166,24 +13157,16 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     });
   }
-  if ($("#chat-scopes-filter")) {
-    $("#chat-scopes-filter").addEventListener("input", _debounce(renderBridgeChatScopesTable, 180));
-  }
-  if ($("#chat-scopes-platform-filter")) {
-    $("#chat-scopes-platform-filter").addEventListener("change", renderBridgeChatScopesTable);
-  }
-  if ($("#chat-scopes-owner-filter")) {
-    $("#chat-scopes-owner-filter").addEventListener("change", renderBridgeChatScopesTable);
-  }
-  if ($("#chat-scopes-scope-filter")) {
-    $("#chat-scopes-scope-filter").addEventListener("change", renderBridgeChatScopesTable);
-  }
-  if ($("#chat-scopes-type-filter")) {
-    $("#chat-scopes-type-filter").addEventListener("change", renderBridgeChatScopesTable);
-  }
-  $("#ignored-plat-filter")?.addEventListener("change", renderIgnoredChatsTable);
-  $("#ignored-type-filter")?.addEventListener("change", renderIgnoredChatsTable);
-  $("#ignored-q-filter")?.addEventListener("input", _debounce(renderIgnoredChatsTable, 180));
+  _wireSearch({
+    controls: ["#chat-scopes-filter", "#chat-scopes-platform-filter", "#chat-scopes-owner-filter", "#chat-scopes-scope-filter", "#chat-scopes-type-filter"],
+    button: "#btn-chat-scopes-search",
+    onSearch: renderBridgeChatScopesTable,
+  });
+  _wireSearch({
+    controls: ["#ignored-plat-filter", "#ignored-type-filter", "#ignored-q-filter"],
+    button: "#btn-ignored-search",
+    onSearch: renderIgnoredChatsTable,
+  });
   $("#btn-ignored-goto-catalog")?.addEventListener("click", () => switchSectionSubtab("bridges", "backfill"));
   $("#btn-ign-modal-close")?.addEventListener("click", closeIgnoreChatModal);
   $("#btn-ign-modal-cancel")?.addEventListener("click", closeIgnoreChatModal);
@@ -13555,8 +13538,27 @@ document.addEventListener("DOMContentLoaded", () => {
     showToast("Zrestartowano orchestrator i audio-gateway");
   });
 
-  // Sentiment Analysis Tab (Async Search, Filters, Pagination & Manual Override)
+  // Sentiment Analysis Tab (Explicit "Szukaj" for filters; quick category/view/date-preset pills apply immediately!)
+  const sentSearchBar = _wireSearch({
+    controls: [
+      "#sent-days",
+      "#sent-date-from",
+      "#sent-date-to",
+      "#sent-platform",
+      "#sent-chat",
+      "#sent-speaker",
+      "#sent-label",
+      "#sent-arc",
+      "#sent-override-filter",
+      "#sent-sort",
+      "#sent-q",
+    ],
+    buttons: ["#btn-sent-search", "#btn-sent-threads-search"],
+    onSearch: () => triggerSentimentFilterUpdate(),
+  });
+
   const triggerSentimentFilterUpdate = () => {
+    sentSearchBar.clearDirty();
     runSentimentAsyncSearch({ append: false });
     loadSentimentTab({ skipSearchReset: true }).catch((err) => showToast(err.message, true));
   };
@@ -13566,6 +13568,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!btn) return;
     sentimentActiveCat = btn.getAttribute("data-sent-cat") || "all";
     if ($("#sent-chat")) $("#sent-chat").value = "";
+    if (window.AlfredListKit?.syncMultiFilter) window.AlfredListKit.syncMultiFilter("#sent-chat");
     triggerSentimentFilterUpdate();
   });
   $("#sent-view-pills")?.addEventListener("click", (e) => {
@@ -13577,22 +13580,6 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#sent-days")?.addEventListener("change", () => {
     if ($("#sent-date-from")) $("#sent-date-from").value = "";
     if ($("#sent-date-to")) $("#sent-date-to").value = "";
-    triggerSentimentFilterUpdate();
-  });
-  ["#sent-date-from", "#sent-date-to", "#sent-platform", "#sent-chat", "#sent-speaker", "#sent-label", "#sent-arc", "#sent-override-filter"].forEach((sel) => {
-    $(sel)?.addEventListener("change", triggerSentimentFilterUpdate);
-  });
-  $("#sent-sort")?.addEventListener("change", () => {
-    runSentimentAsyncSearch({ append: false });
-  });
-  let sentQTimer = null;
-  let sentQOverviewTimer = null;
-  $("#sent-q")?.addEventListener("input", () => {
-    clearTimeout(sentQTimer);
-    clearTimeout(sentQOverviewTimer);
-    // Instant lightweight async search (~10 ms), then sync overview KPIs smoothly
-    sentQTimer = setTimeout(() => runSentimentAsyncSearch({ append: false }), 190);
-    sentQOverviewTimer = setTimeout(() => loadSentimentTab({ skipSearchReset: true }).catch(() => {}), 420);
   });
   $("#btn-sent-reset-filters")?.addEventListener("click", () => {
     sentimentActiveCat = "all";
@@ -13828,14 +13815,24 @@ document.addEventListener("DOMContentLoaded", () => {
     triggerSentimentFilterUpdate();
   });
 
-  // Logs (filter + tail size + auto-tail)
-  $("#btn-load-logs").addEventListener("click", () => loadDockerLogs().catch((e) => showToast(e.message, true)));
-  $("#log-service")?.addEventListener("change", () => { dockerLogsRawCache = ""; loadDockerLogs().catch((e) => showToast(e.message, true)); });
-  $("#log-tail")?.addEventListener("change", () => loadDockerLogs().catch((e) => showToast(e.message, true)));
-  const _debouncedRenderLogs = _debounce(() => renderFilteredDockerLogs(), 160);
-  $("#log-filter")?.addEventListener("input", () => {
-    try { sessionStorage.setItem("alfred_log_filter", $("#log-filter").value || ""); } catch {}
-    _debouncedRenderLogs();
+  // Logs (explicit "Szukaj" on filter; quick service chips apply immediately!)
+  const logFilterSearchBar = _wireSearch({
+    controls: ["#log-filter"],
+    button: "#btn-log-filter-search",
+    onSearch: () => {
+      try { sessionStorage.setItem("alfred_log_filter", $("#log-filter")?.value || ""); } catch {}
+      renderFilteredDockerLogs();
+    },
+  });
+  const logFetchSearchBar = _wireSearch({
+    controls: ["#log-service", "#log-tail"],
+    button: "#btn-load-logs",
+    onSearch: () => {
+      logFilterSearchBar.clearDirty();
+      dockerLogsRawCache = "";
+      try { sessionStorage.setItem("alfred_log_filter", $("#log-filter")?.value || ""); } catch {}
+      loadDockerLogs().catch((e) => showToast(e.message, true));
+    },
   });
   $("#log-autotail")?.addEventListener("change", () => {
     if (logAutoTailTimer) { clearInterval(logAutoTailTimer); logAutoTailTimer = null; }

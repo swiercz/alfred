@@ -349,6 +349,7 @@
       fromInput.value = bounds.from;
       toInput.value = bounds.to;
       setActiveChip(key);
+      container.closest(".card, .subpanel, .subcard")?.querySelectorAll(".btn-search-dirty").forEach((b) => b.classList.remove("btn-search-dirty"));
       if (typeof cfg.onApply === "function") cfg.onApply(key, bounds);
     });
 
@@ -807,6 +808,63 @@
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // EXPLICIT "SZUKAJ" SEARCH-BAR HELPER (CHANGES WAIT FOR BUTTON CLICK / ENTER)
+  // ---------------------------------------------------------------------------
+
+  function wireExplicitSearchBar(cfg) {
+    const c = cfg || {};
+    const resolveEl = (x) => (typeof x === "string" ? (x.startsWith("#") ? $id(x.slice(1)) : $id(x)) : x);
+    const btnList = []
+      .concat(c.button ? [c.button] : [])
+      .concat(Array.isArray(c.buttons) ? c.buttons : [])
+      .map(resolveEl)
+      .filter(Boolean);
+    const ctrlList = (Array.isArray(c.controls) ? c.controls : []).map(resolveEl).filter(Boolean);
+
+    const setDirty = (dirty) => {
+      for (const b of btnList) {
+        b.classList.toggle("btn-search-dirty", !!dirty);
+        if (dirty) {
+          if (!b.dataset.origTitle) b.dataset.origTitle = b.title || "";
+          b.title = "Masz niezastosowane zmiany filtrów — kliknij Szukaj";
+        } else if (b.dataset.origTitle !== undefined) {
+          b.title = b.dataset.origTitle;
+        }
+      }
+    };
+
+    const runSearch = () => {
+      setDirty(false);
+      if (typeof c.onSearch === "function") return c.onSearch();
+    };
+
+    for (const el of ctrlList) {
+      const tag = (el.tagName || "").toUpperCase();
+      const typ = (el.type || "").toLowerCase();
+      const mark = () => setDirty(true);
+      if (tag === "INPUT" && (typ === "text" || typ === "search" || typ === "number")) {
+        el.addEventListener("input", mark);
+        el.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            runSearch();
+          }
+        });
+      } else {
+        el.addEventListener("change", mark);
+      }
+    }
+    for (const b of btnList) {
+      b.addEventListener("click", () => runSearch());
+    }
+    return {
+      trigger: runSearch,
+      markDirty: () => setDirty(true),
+      clearDirty: () => setDirty(false),
+    };
+  }
+
   function initAllMultiFilters() {
     const FILTER_SPECS = [
       // Shopping & Pantry & Classifier & Analytics
@@ -926,10 +984,19 @@
     // 1. Build unified toolbar (only if search, datePresets, or custom counter requested)
     let toolbarEl = null;
     let searchInput = null;
+    let searchBtn = null;
     let dateFromEl = null;
     let dateToEl = null;
     let countPill = null;
     let resetBtn = null;
+
+    const setUniSearchDirty = (dirty) => {
+      if (!searchBtn) return;
+      searchBtn.classList.toggle("btn-search-dirty", !!dirty);
+      searchBtn.title = dirty
+        ? "Masz niezastosowane zmiany filtrów — kliknij Szukaj"
+        : "Zastosuj wpisane filtry";
+    };
 
     if (showSearch || showDatePresets) {
       toolbarEl = document.createElement("div");
@@ -968,6 +1035,13 @@
         rowTop.appendChild(lblTo);
       }
 
+      searchBtn = document.createElement("button");
+      searchBtn.type = "button";
+      searchBtn.className = "btn btn-primary btn-xs uni-search-btn";
+      searchBtn.textContent = "🔎 Szukaj";
+      searchBtn.title = "Zastosuj wpisane filtry";
+      rowTop.appendChild(searchBtn);
+
       countPill = document.createElement("span");
       countPill.className = "pill pill-muted uni-count-pill";
       countPill.textContent = "0 pozycji";
@@ -1002,8 +1076,10 @@
           const b = presetToDateBounds(key);
           state.dateFrom = b.from;
           state.dateTo = b.to;
+          if (searchInput) state.query = searchInput.value || "";
           if (dateFromEl) dateFromEl.value = b.from;
           if (dateToEl) dateToEl.value = b.to;
+          setUniSearchDirty(false);
           strip.querySelectorAll("[data-uni-preset]").forEach((el) => {
             el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === key);
           });
@@ -1631,51 +1707,46 @@
       }
     }
 
-    // 8. Wire DOM events
+    // 8. Wire DOM events (explicit "Szukaj" commit — input/date changes only mark dirty)
     const emitExternalFilter = () => {
       if (externalFilter) {
         container.dispatchEvent(new CustomEvent("uni:filterchange", { detail: { query: state.query, dateFrom: state.dateFrom, dateTo: state.dateTo, preset: state.activePreset } }));
       }
     };
+    const commitUniToolbarFilters = () => {
+      state.query = searchInput ? (searchInput.value || "") : "";
+      state.dateFrom = dateFromEl ? (dateFromEl.value || "") : "";
+      state.dateTo = dateToEl ? (dateToEl.value || "") : "";
+      if (dateFromEl || dateToEl) {
+        state.activePreset = !state.dateFrom && !state.dateTo ? "all" : "";
+        if (toolbarEl) {
+          toolbarEl.querySelectorAll("[data-uni-preset]").forEach((el) => {
+            el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === state.activePreset);
+          });
+        }
+      }
+      setUniSearchDirty(false);
+      if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
+      applyClientFilters();
+      emitExternalFilter();
+    };
+    if (searchBtn) {
+      searchBtn.addEventListener("click", commitUniToolbarFilters);
+    }
     if (searchInput) {
-      let qTimer = null;
-      searchInput.addEventListener("input", () => {
-        clearTimeout(qTimer);
-        qTimer = setTimeout(() => {
-          state.query = searchInput.value || "";
-          if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
-          applyClientFilters();
-          emitExternalFilter();
-        }, 150);
+      searchInput.addEventListener("input", () => setUniSearchDirty(true));
+      searchInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commitUniToolbarFilters();
+        }
       });
     }
     if (dateFromEl) {
-      dateFromEl.addEventListener("change", () => {
-        state.dateFrom = dateFromEl.value || "";
-        state.activePreset = !state.dateFrom && !state.dateTo ? "all" : "";
-        if (toolbarEl) {
-          toolbarEl.querySelectorAll("[data-uni-preset]").forEach((el) => {
-            el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === state.activePreset);
-          });
-        }
-        if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
-        applyClientFilters();
-        emitExternalFilter();
-      });
+      dateFromEl.addEventListener("change", () => setUniSearchDirty(true));
     }
     if (dateToEl) {
-      dateToEl.addEventListener("change", () => {
-        state.dateTo = dateToEl.value || "";
-        state.activePreset = !state.dateFrom && !state.dateTo ? "all" : "";
-        if (toolbarEl) {
-          toolbarEl.querySelectorAll("[data-uni-preset]").forEach((el) => {
-            el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === state.activePreset);
-          });
-        }
-        if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
-        applyClientFilters();
-        emitExternalFilter();
-      });
+      dateToEl.addEventListener("change", () => setUniSearchDirty(true));
     }
     if (resetBtn) {
       resetBtn.addEventListener("click", () => {
@@ -1686,6 +1757,7 @@
         if (searchInput) searchInput.value = "";
         if (dateFromEl) dateFromEl.value = "";
         if (dateToEl) dateToEl.value = "";
+        setUniSearchDirty(false);
         if (toolbarEl) {
           toolbarEl.querySelectorAll("[data-uni-preset]").forEach((el) => {
             el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === "all");
@@ -3575,6 +3647,7 @@
     syncMultiFilter,
     syncAllMultiFilters,
     initAllMultiFilters,
+    wireExplicitSearchBar,
     attachServerDatePresets,
     enhanceList,
     getEnhanced: (id) => enhancedRegistry.get(id) || null,

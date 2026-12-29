@@ -394,6 +394,35 @@ class TestAdminStaticJs(unittest.TestCase):
         self.assertIn("function initAllMultiFilters(", lk_src)
         self.assertIn('keepValues: ["", "all"]', hh_src)
 
+        # 5. Explicit "Szukaj" search-button commit model (changes wait for Search; quick pills stay instant)
+        html_src = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn("function wireExplicitSearchBar(", lk_src)
+        self.assertIn("uni-search-btn", lk_src)
+        self.assertIn(".btn-search-dirty", css_src)
+        for btn_id in (
+            "btn-shop-filter-search",
+            "btn-pantry-filter-search",
+            "btn-shop-an-search",
+            "btn-exp-ov-search",
+            "btn-exp-basket-search",
+            "btn-exp-single-search",
+            "btn-rec-filter-search",
+            "btn-er-filter-search",
+            "btn-persons-search",
+            "btn-contacts-search",
+            "btn-bio-samples-search",
+            "btn-sent-search",
+            "btn-sent-threads-search",
+            "btn-chat-scopes-search",
+            "btn-ignored-search",
+            "btn-bf-sel-search",
+            "btn-cal-ev-search",
+            "btn-router-ex-search",
+            "btn-admin-jobs-hist-search",
+            "btn-agent-prop-search",
+        ):
+            self.assertIn(f'id="{btn_id}"', html_src, f"Missing explicit Search button #{btn_id}")
+
 
 if __name__ == "__main__":
     unittest.main()

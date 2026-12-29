@@ -2001,20 +2001,23 @@
       }).catch((e) => showToast(e.message, true))
     );
 
-    // Knowledge Inbox, Filtered Bulk Actions & Manual L3 Fact
+    // Knowledge Inbox, Filtered Bulk Actions & Manual L3 Fact (explicit "Szukaj"; quick date pills apply immediately)
     $("#btn-inbox-refresh")?.addEventListener("click", () => ext.loadKnowledgeInbox());
-    $("#btn-inbox-filter-apply")?.addEventListener("click", () => ext.loadKnowledgeInbox());
-    ["#inbox-f-date-from", "#inbox-f-date-to", "#inbox-f-scope", "#inbox-f-category", "#inbox-f-date-src", "#inbox-f-conf"].forEach((sel) => {
-      $(sel)?.addEventListener("change", () => ext.loadKnowledgeInbox());
-    });
-    $("#inbox-f-q")?.addEventListener("input", () => {
-      clearTimeout(inboxSearchTimer);
-      inboxSearchTimer = setTimeout(() => ext.loadKnowledgeInbox(), 280);
-    });
+    const inboxSearchBar = window.AlfredListKit?.wireExplicitSearchBar
+      ? window.AlfredListKit.wireExplicitSearchBar({
+          controls: ["#inbox-f-date-from", "#inbox-f-date-to", "#inbox-f-scope", "#inbox-f-category", "#inbox-f-date-src", "#inbox-f-conf", "#inbox-f-q"],
+          button: "#btn-inbox-filter-apply",
+          onSearch: () => ext.loadKnowledgeInbox(),
+        })
+      : { clearDirty: () => {} };
+    if (!window.AlfredListKit?.wireExplicitSearchBar) {
+      $("#btn-inbox-filter-apply")?.addEventListener("click", () => ext.loadKnowledgeInbox());
+    }
     $("#btn-inbox-filter-reset")?.addEventListener("click", () => {
       ["#inbox-f-date-from", "#inbox-f-date-to", "#inbox-f-scope", "#inbox-f-category", "#inbox-f-date-src", "#inbox-f-conf", "#inbox-f-q"].forEach((sel) => {
         if ($(sel)) $(sel).value = "";
       });
+      inboxSearchBar.clearDirty();
       if (window.AlfredListKit?.syncAllMultiFilters) window.AlfredListKit.syncAllMultiFilters();
       inboxSelectedFactIds.clear();
       ext.loadKnowledgeInbox();
@@ -2528,6 +2531,7 @@
         $$("[data-inbox-date-preset]").forEach((el) => {
           el.classList.toggle("is-active", el.dataset.inboxDatePreset === p);
         });
+        $("#btn-inbox-filter-apply")?.classList.remove("btn-search-dirty");
         ext.loadKnowledgeInbox();
         return;
       }

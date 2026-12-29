@@ -788,6 +788,7 @@
               <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 PRIVATE:przemek</option>
               <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 PRIVATE:marta</option>
             </select>
+            <button type="button" id="btn-shop-filter-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
           </div>
 
           <div class="table-wrap mt-12">
@@ -838,6 +839,7 @@
                 <option value="paused">🔕 Wyciszone</option>
               </select>
               <input type="text" id="pantry-filter-q" placeholder="🔎 Szukaj produktu, kategorii lub sklepu…" style="flex:1;min-width:190px" />
+              <button type="button" id="btn-pantry-filter-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
             </div>
 
             <div class="table-wrap mt-8" style="max-height:480px;overflow-y:auto">
@@ -1042,6 +1044,7 @@
                   <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
                   <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
                 </select>
+                <button type="button" id="btn-shop-an-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
                 <button type="button" id="btn-shop-an-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
               </div>
             </div>
@@ -1111,6 +1114,7 @@
                   <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
                   <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
                 </select>
+                <button type="button" id="btn-exp-ov-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
                 <button type="button" id="btn-exp-export-csv" class="btn btn-secondary btn-sm" title="Eksportuj wybrany okres podsumowania do CSV">⬇️ CSV</button>
                 <button type="button" id="btn-exp-sync-signal" class="btn btn-secondary btn-sm">📲 Odśwież na Signal</button>
               </div>
@@ -1161,6 +1165,7 @@
                 <select id="exp-basket-merchant" class="select-sm" title="Filtruj po sklepie">
                   <option value="">🏪 Wszystkie sklepy</option>
                 </select>
+                <button type="button" id="btn-exp-basket-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
               </div>
             </div>
             <div id="exp-basket-analytics-box" class="mt-8"></div>
@@ -1327,6 +1332,7 @@
                 <option value="signal">💬 Signal</option>
                 <option value="shopping">🛒 Lista zakupów</option>
               </select>
+              <button type="button" id="btn-exp-single-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
             </div>
 
             <div id="exp-receipt-preview" class="mt-8"></div>
@@ -1437,6 +1443,7 @@
                 <option value="active">✅ Tylko aktywne</option>
                 <option value="paused">⏸️ Tylko wstrzymane</option>
               </select>
+              <button type="button" id="btn-rec-filter-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
             </div>
 
             <div class="table-wrap mt-8">
@@ -1494,6 +1501,7 @@
                 <option value="error">🔴 Błąd</option>
                 <option value="disabled">⏸️ Auto-sync wyłączony</option>
               </select>
+              <button type="button" id="btn-er-filter-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
               <span id="er-filter-count" class="pill pill-muted">0 kont</span>
             </div>
             <div id="er-backfill-toolbar" class="quick-prompts mt-8 hidden" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
@@ -1791,7 +1799,7 @@
                   <option value="le:0.50">Pewność ≤ 0.50 (bardzo niska)</option>
                 </select>
                 <input type="search" id="inbox-f-q" placeholder="🔎 Szukaj w treści faktu…" style="min-width:170px;flex:1" />
-                <button type="button" id="btn-inbox-filter-apply" class="btn btn-secondary btn-sm">Filtruj</button>
+                <button type="button" id="btn-inbox-filter-apply" class="btn btn-primary btn-sm">🔎 Szukaj</button>
                 <button type="button" id="btn-inbox-filter-reset" class="btn btn-ghost btn-sm hidden">✖ Reset</button>
               </div>
               <div class="quick-prompts uni-preset-strip mt-4" style="align-items:center">
@@ -1973,8 +1981,8 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <input type="text" id="kg-filter-q" placeholder="Szukaj lub skocz do encji…" style="width:205px" autocomplete="off" />
                 <div id="kg-jump-dropdown" class="kg-jump-dropdown hidden"></div>
               </div>
-              <button type="button" id="btn-kg-search" class="btn btn-secondary btn-sm">Szukaj</button>
-              <button type="button" id="btn-kg-flyto" class="btn btn-primary btn-sm" title="Przeleć kamerą do pierwszej pasującej encji">🎯 Centruj</button>
+              <button type="button" id="btn-kg-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
+              <button type="button" id="btn-kg-flyto" class="btn btn-secondary btn-sm" title="Przeleć kamerą do pierwszej pasującej encji">🎯 Centruj</button>
               <button type="button" id="btn-kg-reset" class="btn btn-secondary btn-sm">Wyczyść</button>
             </div>
           </div>
@@ -1993,6 +2001,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <option value="1" selected>1 skok</option>
               <option value="2">2 skoki</option>
             </select>
+            <button type="button" id="btn-kg-time-search" class="btn btn-primary btn-xs">🔎 Szukaj</button>
             <span id="kg-ego-pill" class="pill pill-muted hidden">Ego: brak wyboru</span>
           </div>
 
@@ -2364,6 +2373,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <option value="opiekunka">🧸 Opiekunka</option>
               <option value="lekarz">🩺 Lekarz</option>
             </select>
+            <button type="button" id="btn-persons-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
             <span id="persons-filter-count" class="pill pill-muted">0 osób</span>
           </div>
           <div id="persons-action-result" class="mt-8"></div>
@@ -2419,6 +2429,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </select>
             <input type="text" id="contacts-search" placeholder="Szukaj imienia, numeru tel. lub ID Facebook…" />
             <label class="chk"><input type="checkbox" id="contacts-only-unmapped" /> Tylko niezmapowane</label>
+            <button type="button" id="btn-contacts-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
             <button type="button" id="btn-contacts-refresh" class="btn btn-secondary btn-sm">↻ Odśwież kontakty</button>
           </div>
           <div class="table-wrap mt-8" style="max-height:420px;overflow-y:auto">
@@ -2503,6 +2514,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="">Wszystkie osoby</option>
               </select>
               <input type="text" id="bio-samples-search" placeholder="Filtruj etykietę, źródło lub ID próbki…" />
+              <button type="button" id="btn-bio-samples-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
             </div>
             <div class="table-wrap mt-8" style="max-height:460px;overflow-y:auto">
               <table class="data-table">
@@ -2694,6 +2706,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <option value="neutral">⚖️ Neutralne</option>
               <option value="negative">⚡ Napięte / negatywne</option>
             </select>
+            <button type="button" id="btn-sent-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
           </div>
           <div id="sent-date-presets" class="mt-4"></div>
           </div>
@@ -2825,6 +2838,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <option value="score_desc">😊 Najbardziej pozytywne</option>
               <option value="msgs_desc">🧵 Najdłuższe wątki</option>
             </select>
+            <button type="button" id="btn-sent-threads-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
             <span id="sent-search-status" class="pill pill-muted">⚡ Gotowe</span>
             <button type="button" id="btn-sent-reset-filters" class="btn btn-secondary btn-sm hidden" title="Wyczyść wszystkie aktywne filtry i wyszukiwanie">✖ Wyczyść filtry</button>
           </div>
@@ -3040,6 +3054,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="neutral">⚖️ Neutralne</option>
                 <option value="negative">⚡ Napięte / negatywne</option>
               </select>
+              <button type="button" id="btn-sent-learn-search" class="btn btn-primary btn-xs">🔎 Szukaj</button>
             </div>
             <div class="table-wrap mt-8" style="max-height:320px;overflow-y:auto">
               <table class="data-table">
@@ -3209,6 +3224,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="group">👥 Tylko grupowe</option>
                 <option value="dm">👤 Tylko 1:1</option>
               </select>
+              <button type="button" id="btn-chat-scopes-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
               <span id="chat-scopes-summary" class="pill pill-muted">0 czatów</span>
             </div>
             <div id="chat-scopes-result" class="mt-8"></div>
@@ -3253,6 +3269,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="dm">👤 Tylko 1:1</option>
               </select>
               <input type="text" id="ignored-q-filter" placeholder="Szukaj ignorowanego czatu…" />
+              <button type="button" id="btn-ignored-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
             </div>
             <div class="table-wrap mt-8" style="max-height:360px;overflow-y:auto">
               <table class="data-table">
@@ -3318,6 +3335,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="marta">🔑 Konto: Marta</option>
               </select>
               <input type="text" id="bf-sel-q" placeholder="Szukaj grupy, osoby, nr tel. lub uczestnika…" style="min-width:210px;flex:1" />
+              <button type="button" id="btn-bf-sel-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
             </div>
 
             <!-- Window & Batch Action Bar -->
@@ -4035,6 +4053,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="romek">🧒 Romek</option>
                 <option value="household">🏠 Wspólne / Dom</option>
               </select>
+              <button type="button" id="btn-cal-ev-search" class="btn btn-primary btn-sm">🔎 Szukaj</button>
               <button type="button" id="btn-cal-ev-refresh" class="btn btn-secondary btn-sm">↻ Odśwież wydarzenia</button>
             </div>
             <div class="table-wrap mt-8" style="max-height:480px;overflow-y:auto">
@@ -4374,6 +4393,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="GEMINI_GENERAL">GEMINI_GENERAL</option>
                 <option value="GEMINI_WITH_CONTEXT">GEMINI_WITH_CONTEXT</option>
               </select>
+              <button type="button" id="btn-router-ex-search" class="btn btn-primary btn-xs">🔎 Szukaj</button>
             </div>
             <div class="table-wrap mt-8" style="max-height:280px;overflow-y:auto">
               <table class="data-table">
@@ -4455,6 +4475,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                   <option value="stt">STT / Biometria</option>
                   <option value="cpu">System / PG</option>
                 </select>
+                <button type="button" id="btn-admin-jobs-hist-search" class="btn btn-primary btn-xs">🔎 Szukaj</button>
               </div>
             </div>
             <div class="table-wrap mt-8">
@@ -4536,6 +4557,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="HOUSEHOLD">🏠 Dom (HOUSEHOLD)</option>
                 <option value="PRIVATE">🔐 Sejfy prywatne</option>
               </select>
+              <button type="button" id="btn-agent-prop-search" class="btn btn-primary btn-xs">🔎 Szukaj</button>
             </div>
             <div id="agent-proposals-list" class="kv-list mt-8">
               <div class="muted-note">Ładowanie propozycji…</div>
@@ -4748,6 +4770,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="500">500 linii</option>
               </select>
               <input type="text" id="log-filter" placeholder="Filtruj logi (np. ERROR, backfill)…" />
+              <button type="button" id="btn-log-filter-search" class="btn btn-secondary btn-sm">🔎 Szukaj</button>
               <label class="chk" title="Automatycznie odświeżaj logi co 3 sekundy">
                 <input type="checkbox" id="log-autotail" /> 🔄 Auto-tail
               </label>

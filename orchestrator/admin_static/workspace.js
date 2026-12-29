@@ -581,11 +581,14 @@
     ].join("");
   }
 
+  let _appliedJobsHistFilter = "all";
+  let _appliedJobsHistModel = "all";
+
   ws.renderAdminJobsDashboard = function renderAdminJobsDashboard(aj) {
     if (!aj) return;
     _adminJobsLastPayload = aj;
-    const stF = $("#admin-jobs-hist-filter")?.value || "all";
-    const mF = $("#admin-jobs-hist-model")?.value || "all";
+    const stF = _appliedJobsHistFilter;
+    const mF = _appliedJobsHistModel;
     const sig = JSON.stringify([stF, mF, aj.count, aj.items, aj.models, aj.priority, (aj.recent || []).slice(0, 40)]);
     if (sig === _adminJobsLastSig) return;
     _adminJobsLastSig = sig;
@@ -677,8 +680,8 @@
     const histTbody = $("#admin-recent-jobs-tbody");
     if (histTbody) {
       const recentAll = Array.isArray(aj.recent) ? aj.recent : [];
-      const stFilter = $("#admin-jobs-hist-filter")?.value || "all";
-      const mFilter = $("#admin-jobs-hist-model")?.value || "all";
+      const stFilter = _appliedJobsHistFilter;
+      const mFilter = _appliedJobsHistModel;
       const rows = recentAll.filter((r) => {
         const mf = window.AlfredListKit?.matchesMultiFilter;
         if (stFilter !== "all" && (mf ? !mf(r.status || "done", stFilter) : String(r.status || "done") !== stFilter)) return false;
@@ -2709,14 +2712,17 @@
     $("#btn-tts-ab-run")?.addEventListener("click", () => runTtsAbCompare());
     initTtsAbSelectors();
 
-    // Router E5 Examples Editor
+    // Router E5 Examples Editor (explicit "Szukaj")
     $("#btn-router-ex-refresh")?.addEventListener("click", () => ws.loadRouterExamples());
-    let rtTimer = null;
-    $("#router-ex-q")?.addEventListener("input", () => {
-      if (rtTimer) clearTimeout(rtTimer);
-      rtTimer = setTimeout(() => ws.loadRouterExamples(), 220);
-    });
-    $("#router-ex-label")?.addEventListener("change", () => ws.loadRouterExamples());
+    if (window.AlfredListKit?.wireExplicitSearchBar) {
+      window.AlfredListKit.wireExplicitSearchBar({
+        controls: ["#router-ex-q", "#router-ex-label"],
+        button: "#btn-router-ex-search",
+        onSearch: () => ws.loadRouterExamples(),
+      });
+    } else {
+      $("#btn-router-ex-search")?.addEventListener("click", () => ws.loadRouterExamples());
+    }
 
     // Schedule, Live Model Slots & Priority Center
     $("#btn-schedule-refresh")?.addEventListener("click", () => ws.loadSchedulePanel());
@@ -2784,21 +2790,36 @@
         btn.disabled = false;
       }
     });
-    ["#agent-prop-filter-agent", "#agent-prop-filter-kind", "#agent-prop-filter-scope"].forEach((sel) => {
-      $(sel)?.addEventListener("change", () => ws.renderAgentProposalsList());
-    });
+    if (window.AlfredListKit?.wireExplicitSearchBar) {
+      window.AlfredListKit.wireExplicitSearchBar({
+        controls: ["#agent-prop-filter-agent", "#agent-prop-filter-kind", "#agent-prop-filter-scope"],
+        button: "#btn-agent-prop-search",
+        onSearch: () => ws.renderAgentProposalsList(),
+      });
+    } else {
+      $("#btn-agent-prop-search")?.addEventListener("click", () => ws.renderAgentProposalsList());
+    }
     $("#btn-admin-jobs-refresh")?.addEventListener("click", () => _pollAdminJobsLiveOnce({ forceSlots: true }));
     $("#btn-admin-jobs-live-toggle")?.addEventListener("click", () => {
       _adminJobsLivePaused = !_adminJobsLivePaused;
       ws.syncScheduleLivePolling(activeTab, activeSubtabs?.system);
       if (!_adminJobsLivePaused) _pollAdminJobsLiveOnce({ forceSlots: true });
     });
-    $("#admin-jobs-hist-filter")?.addEventListener("change", () => {
+    const applyJobsHistFilter = () => {
+      _appliedJobsHistFilter = $("#admin-jobs-hist-filter")?.value || "all";
+      _appliedJobsHistModel = $("#admin-jobs-hist-model")?.value || "all";
+      _adminJobsLastSig = "";
       if (_adminJobsLastPayload) ws.renderAdminJobsDashboard(_adminJobsLastPayload);
-    });
-    $("#admin-jobs-hist-model")?.addEventListener("change", () => {
-      if (_adminJobsLastPayload) ws.renderAdminJobsDashboard(_adminJobsLastPayload);
-    });
+    };
+    if (window.AlfredListKit?.wireExplicitSearchBar) {
+      window.AlfredListKit.wireExplicitSearchBar({
+        controls: ["#admin-jobs-hist-filter", "#admin-jobs-hist-model"],
+        button: "#btn-admin-jobs-hist-search",
+        onSearch: applyJobsHistFilter,
+      });
+    } else {
+      $("#btn-admin-jobs-hist-search")?.addEventListener("click", applyJobsHistFilter);
+    }
 
     // Knowledge Inbox Hygiene Rules
     $("#btn-hygiene-save")?.addEventListener("click", () => saveHygieneRules().catch((e) => showToast(e.message, true)));
@@ -2830,12 +2851,15 @@
         testSentimentLearning();
       }
     });
-    let sentLearnTimer = null;
-    $("#sent-learn-q")?.addEventListener("input", () => {
-      if (sentLearnTimer) clearTimeout(sentLearnTimer);
-      sentLearnTimer = setTimeout(() => ws.loadSentimentLearning(), 220);
-    });
-    $("#sent-learn-filter-lbl")?.addEventListener("change", () => ws.loadSentimentLearning());
+    if (window.AlfredListKit?.wireExplicitSearchBar) {
+      window.AlfredListKit.wireExplicitSearchBar({
+        controls: ["#sent-learn-q", "#sent-learn-filter-lbl"],
+        button: "#btn-sent-learn-search",
+        onSearch: () => ws.loadSentimentLearning(),
+      });
+    } else {
+      $("#btn-sent-learn-search")?.addEventListener("click", () => ws.loadSentimentLearning());
+    }
 
     // Multi-Calendar Integrations (Google Calendar R/W + ICS)
     $("#btn-cals-refresh")?.addEventListener("click", () => ws.loadCalendarsTab(activeSubtabs.calendars || "sources"));
@@ -2900,15 +2924,18 @@
     $("#btn-gcal-sa-save")?.addEventListener("click", () => saveGoogleServiceAccountFromForm());
     $("#cal-ev-create-form")?.addEventListener("submit", createCalendarEventFromForm);
     $("#btn-cal-ev-refresh")?.addEventListener("click", () => ws.loadCalendarEvents());
-    $("#cal-ev-filter-cal")?.addEventListener("change", () => ws.loadCalendarEvents());
-    $("#cal-ev-filter-days")?.addEventListener("change", () => ws.loadCalendarEvents());
-    $("#cal-ev-filter-bucket")?.addEventListener("change", () => _renderCalendarEventsTable());
-    $("#cal-ev-filter-person")?.addEventListener("change", () => _renderCalendarEventsTable());
+    if (window.AlfredListKit?.wireExplicitSearchBar) {
+      window.AlfredListKit.wireExplicitSearchBar({
+        controls: ["#cal-ev-filter-cal", "#cal-ev-filter-days", "#cal-ev-filter-bucket", "#cal-ev-filter-person"],
+        button: "#btn-cal-ev-search",
+        onSearch: () => ws.loadCalendarEvents(),
+      });
+    } else {
+      $("#btn-cal-ev-search")?.addEventListener("click", () => ws.loadCalendarEvents());
+    }
     _syncCalSourceFormVisibility();
 
-    // KG Timeline Date Filter & Ego-Graph Isolation
-    $("#kg-date-from")?.addEventListener("change", _applyKgFiltersNow);
-    $("#kg-date-to")?.addEventListener("change", _applyKgFiltersNow);
+    // KG Timeline Date Filter & Ego-Graph Isolation (explicit "Szukaj")
     $("#kg-days-slider")?.addEventListener("input", () => {
       const days = Number($("#kg-days-slider").value || 0);
       if ($("#kg-days-slider-lbl")) {
@@ -2918,10 +2945,18 @@
         if ($("#kg-date-from")) $("#kg-date-from").value = "";
         if ($("#kg-date-to")) $("#kg-date-to").value = "";
       }
-      _applyKgFiltersNow();
+      $("#btn-kg-time-search")?.classList.add("btn-search-dirty");
     });
-    $("#kg-ego-isolate")?.addEventListener("change", _applyKgFiltersNow);
-    $("#kg-ego-hops")?.addEventListener("change", _applyKgFiltersNow);
+    const kgTimeSearchBar = window.AlfredListKit?.wireExplicitSearchBar
+      ? window.AlfredListKit.wireExplicitSearchBar({
+          controls: ["#kg-date-from", "#kg-date-to", "#kg-ego-isolate", "#kg-ego-hops"],
+          button: "#btn-kg-time-search",
+          onSearch: _applyKgFiltersNow,
+        })
+      : { clearDirty: () => {} };
+    if (!window.AlfredListKit?.wireExplicitSearchBar) {
+      $("#btn-kg-time-search")?.addEventListener("click", _applyKgFiltersNow);
+    }
     $("#btn-kg-reset")?.addEventListener("click", () => {
       if ($("#kg-date-from")) $("#kg-date-from").value = "";
       if ($("#kg-date-to")) $("#kg-date-to").value = "";
@@ -2929,6 +2964,7 @@
       if ($("#kg-days-slider-lbl")) $("#kg-days-slider-lbl").textContent = "Cała historia";
       if ($("#kg-ego-isolate")) $("#kg-ego-isolate").checked = false;
       if ($("#kg-ego-pill")) $("#kg-ego-pill").classList.add("hidden");
+      kgTimeSearchBar.clearDirty();
     });
   });
 

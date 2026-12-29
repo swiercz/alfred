@@ -935,6 +935,7 @@
         <option value="rule">📏 Reguła słownikowa</option>
         <option value="fallback">📦 Inne / bez reguły</option>
       </select>
+      <button type="button" class="btn btn-primary btn-xs basket-items-filter-apply" data-basket-ctx="${esc(contextKey)}">🔎 Szukaj</button>
       <span class="pill pill-muted basket-items-filter-count" data-basket-ctx="${esc(contextKey)}">Rozwiń kategorię lub wpisz frazę</span>
     </div>
     <div class="uni-bulk-bar hidden mt-8" data-basket-bulk-bar="${esc(contextKey)}">
@@ -2083,8 +2084,13 @@
       }
     });
 
-    ["#shop-filter-status", "#shop-filter-cat", "#shop-filter-store", "#shop-filter-scope"].forEach((sel) => {
-      $(sel)?.addEventListener("change", () => loadShoppingTab());
+    const _wireExplicit = (cfg) =>
+      window.AlfredListKit?.wireExplicitSearchBar ? window.AlfredListKit.wireExplicitSearchBar(cfg) : { clearDirty: () => {} };
+
+    _wireExplicit({
+      controls: ["#shop-filter-status", "#shop-filter-cat", "#shop-filter-store", "#shop-filter-scope"],
+      button: "#btn-shop-filter-search",
+      onSearch: () => loadShoppingTab(),
     });
 
     $("#btn-shop-sync-signal")?.addEventListener("click", async () => {
@@ -2098,23 +2104,26 @@
       }
     });
 
-    // Overview independent period & scope controls (never alter single-receipts filters!)
+    // Overview independent period & scope controls (wait for explicit "Szukaj"; quick preset pills apply immediately!)
     $("#exp-ov-period-mode")?.addEventListener("change", () => {
       syncOverviewPeriodControls();
       highlightOverviewPreset("");
-      loadExpensesOverviewOnly();
     });
     ["#exp-month-picker", "#exp-year-picker", "#exp-ov-date-from", "#exp-ov-date-to"].forEach((sel) => {
       $(sel)?.addEventListener("change", () => {
         highlightOverviewPreset("");
-        loadExpensesOverviewOnly();
       });
     });
-    $("#exp-filter-scope")?.addEventListener("change", () => loadExpensesOverviewOnly());
+    const expOvSearchBar = _wireExplicit({
+      controls: ["#exp-ov-period-mode", "#exp-month-picker", "#exp-year-picker", "#exp-ov-date-from", "#exp-ov-date-to", "#exp-filter-scope"],
+      button: "#btn-exp-ov-search",
+      onSearch: () => loadExpensesOverviewOnly(),
+    });
 
     $("#exp-ov-presets")?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-exp-preset]");
       if (!btn) return;
+      expOvSearchBar.clearDirty();
       applyOverviewPreset(btn.dataset.expPreset);
     });
 
@@ -2125,6 +2134,7 @@
         el.value = shiftMonthIso(el.value || currentMonthIso(), -1);
         syncOverviewPeriodControls();
         highlightOverviewPreset(el.value === shiftMonthIso(currentMonthIso(), -1) ? "prev_month" : el.value === currentMonthIso() ? "cur_month" : "");
+        expOvSearchBar.clearDirty();
         loadExpensesOverviewOnly();
       }
     });
@@ -2135,6 +2145,7 @@
         el.value = shiftMonthIso(el.value || currentMonthIso(), 1);
         syncOverviewPeriodControls();
         highlightOverviewPreset(el.value === currentMonthIso() ? "cur_month" : el.value === shiftMonthIso(currentMonthIso(), -1) ? "prev_month" : "");
+        expOvSearchBar.clearDirty();
         loadExpensesOverviewOnly();
       }
     });
@@ -2146,6 +2157,7 @@
         el.value = String(Math.max(2020, curY - 1));
         syncOverviewPeriodControls();
         highlightOverviewPreset(Number(el.value) === new Date().getFullYear() - 1 ? "prev_year" : Number(el.value) === new Date().getFullYear() ? "cur_year" : "");
+        expOvSearchBar.clearDirty();
         loadExpensesOverviewOnly();
       }
     });
@@ -2157,18 +2169,23 @@
         el.value = String(Math.min(2035, curY + 1));
         syncOverviewPeriodControls();
         highlightOverviewPreset(Number(el.value) === new Date().getFullYear() ? "cur_year" : Number(el.value) === new Date().getFullYear() - 1 ? "prev_year" : "");
+        expOvSearchBar.clearDirty();
         loadExpensesOverviewOnly();
       }
     });
 
-    // Single Expenses independent filters (never alter overview period!)
-    ["#exp-single-filter-scope", "#exp-filter-cat", "#exp-filter-payer", "#exp-filter-ben", "#exp-filter-source"].forEach((sel) => {
-      $(sel)?.addEventListener("change", () => loadSingleExpensesOnly());
+    // Single & Recurring Expenses independent filters (explicit "Szukaj")
+    _wireExplicit({
+      controls: ["#exp-single-filter-scope", "#exp-filter-cat", "#exp-filter-payer", "#exp-filter-ben", "#exp-filter-source"],
+      button: "#btn-exp-single-search",
+      onSearch: () => loadSingleExpensesOnly(),
     });
-    ["#rec-filter-payer", "#rec-filter-ben", "#rec-filter-type"].forEach((sel) => {
-      $(sel)?.addEventListener("change", () => {
+    _wireExplicit({
+      controls: ["#rec-filter-payer", "#rec-filter-ben", "#rec-filter-type"],
+      button: "#btn-rec-filter-search",
+      onSearch: () => {
         if (expensesCache) renderRecurringExpensesTable(expensesCache);
-      });
+      },
     });
 
     $("#btn-exp-export-csv")?.addEventListener("click", () => exportExpensesCsv("overview"));
@@ -2841,10 +2858,15 @@
     }
     window._renderFilteredEReceiptAccounts = renderFilteredEReceiptAccounts;
 
-    ["#er-filter-provider", "#er-filter-status"].forEach((sel) => {
-      $(sel)?.addEventListener("change", renderFilteredEReceiptAccounts);
-    });
-    $("#er-filter-q")?.addEventListener("input", typeof _debounce === "function" ? _debounce(renderFilteredEReceiptAccounts, 140) : renderFilteredEReceiptAccounts);
+    if (window.AlfredListKit?.wireExplicitSearchBar) {
+      window.AlfredListKit.wireExplicitSearchBar({
+        controls: ["#er-filter-q", "#er-filter-provider", "#er-filter-status"],
+        button: "#btn-er-filter-search",
+        onSearch: renderFilteredEReceiptAccounts,
+      });
+    } else {
+      $("#btn-er-filter-search")?.addEventListener("click", renderFilteredEReceiptAccounts);
+    }
 
     $("#er-backfill-toolbar")?.addEventListener("click", async (e) => {
       const bulkBtn = e.target.closest?.("[data-er-bulk-act]");
@@ -3477,6 +3499,7 @@
                 <div class="dbg-sec-title" style="margin:0">🤖 Sugestie zakupów do zatwierdzenia (${props.length})</div>
                 <div class="btn-row" style="gap:6px;flex-wrap:wrap;align-items:center">
                   <input type="text" class="input-sm pantry-prop-filter-q" placeholder="🔎 Filtruj sugestie…" style="width:170px" />
+                  <button type="button" class="btn btn-primary btn-xs pantry-prop-filter-apply">🔎 Szukaj</button>
                   <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;cursor:pointer;margin:0"><input type="checkbox" class="pantry-prop-selall" /> Zaznacz widoczne</label>
                   <button type="button" class="btn btn-primary btn-xs" data-pan-prop-bulk="accept">🛒 Zatwierdź zazn./wszystkie</button>
                   <button type="button" class="btn btn-secondary btn-xs" data-pan-prop-bulk="dismiss">✖ Pomiń zazn./wszystkie</button>
@@ -3549,24 +3572,47 @@
         if (btn) btn.disabled = false;
       }
     });
-    $("#pantry-filter-urgency")?.addEventListener("change", () => _renderPantryTable(false));
-    const _debouncedRenderPantry = typeof _debounce === "function" ? _debounce(() => _renderPantryTable(false), 160) : () => _renderPantryTable(false);
-    $("#pantry-filter-q")?.addEventListener("input", _debouncedRenderPantry);
+    if (window.AlfredListKit?.wireExplicitSearchBar) {
+      window.AlfredListKit.wireExplicitSearchBar({
+        controls: ["#pantry-filter-urgency", "#pantry-filter-q"],
+        button: "#btn-pantry-filter-search",
+        onSearch: () => _renderPantryTable(false),
+      });
+    } else {
+      $("#btn-pantry-filter-search")?.addEventListener("click", () => _renderPantryTable(false));
+    }
     $("#pantry-products-tbody")?.addEventListener("uni:filterchange", () => _renderPantryTable(false));
     $("#expenses-single-tbody")?.addEventListener("uni:filterchange", () => {
       expensesSingleRenderLimit = EXP_SINGLE_CHUNK;
       _paintSingleExpensesChunk();
     });
 
+    const _applyPantryPropFilter = () => {
+      const box = $("#pantry-proposals-box");
+      if (!box) return;
+      const inp = box.querySelector(".pantry-prop-filter-q");
+      const btn = box.querySelector(".pantry-prop-filter-apply");
+      if (btn) btn.classList.remove("btn-search-dirty");
+      const q = (inp?.value || "").trim().toLowerCase();
+      box.querySelectorAll(".pantry-prop-items > .home-att-row").forEach((row) => {
+        row.classList.toggle("uni-row-hidden", Boolean(q && !String(row.dataset.panPropHay || "").includes(q)));
+      });
+    };
     $("#pantry-proposals-box")?.addEventListener("input", (e) => {
       const inp = e.target.closest(".pantry-prop-filter-q");
       if (!inp) return;
-      const q = (inp.value || "").trim().toLowerCase();
-      $("#pantry-proposals-box")
-        ?.querySelectorAll(".pantry-prop-items > .home-att-row")
-        .forEach((row) => {
-          row.classList.toggle("uni-row-hidden", Boolean(q && !String(row.dataset.panPropHay || "").includes(q)));
-        });
+      $("#pantry-proposals-box")?.querySelector(".pantry-prop-filter-apply")?.classList.add("btn-search-dirty");
+    });
+    $("#pantry-proposals-box")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target.closest(".pantry-prop-filter-q")) {
+        e.preventDefault();
+        _applyPantryPropFilter();
+      }
+    });
+    $("#pantry-proposals-box")?.addEventListener("click", (e) => {
+      if (e.target.closest(".pantry-prop-filter-apply")) {
+        _applyPantryPropFilter();
+      }
     });
     $("#pantry-proposals-box")?.addEventListener("change", (e) => {
       const selAll = e.target.closest(".pantry-prop-selall");
@@ -3737,40 +3783,57 @@
       }
     });
 
-    // Purchase & receipt basket category analytics controls
-    ["#exp-basket-group", "#exp-basket-merchant"].forEach((sel) => {
-      $(sel)?.addEventListener("change", () => {
+    // Purchase & receipt basket category analytics controls (explicit "Szukaj"; quick preset pills apply immediately!)
+    if (window.AlfredListKit?.wireExplicitSearchBar) {
+      window.AlfredListKit.wireExplicitSearchBar({
+        controls: ["#exp-basket-group", "#exp-basket-merchant"],
+        button: "#btn-exp-basket-search",
+        onSearch: () => {
+          const an = expensesCache?.analytics || {};
+          renderExpensesBasketSection(an.items_analytics || null, an.period_label || an.month || "");
+        },
+      });
+    } else {
+      $("#btn-exp-basket-search")?.addEventListener("click", () => {
         const an = expensesCache?.analytics || {};
         renderExpensesBasketSection(an.items_analytics || null, an.period_label || an.month || "");
       });
-    });
+    }
+
+    const shopAnSearchBar = window.AlfredListKit?.wireExplicitSearchBar
+      ? window.AlfredListKit.wireExplicitSearchBar({
+          controls: ["#shop-an-group", "#shop-an-merchant", "#shop-an-scope", "#shop-an-date-from", "#shop-an-date-to"],
+          button: "#btn-shop-an-search",
+          onSearch: () => {
+            const df = ($("#shop-an-date-from")?.value || "").trim();
+            const dtVal = ($("#shop-an-date-to")?.value || "").trim();
+            if (df !== (shoppingAnalyticsState.date_from || "") || dtVal !== (shoppingAnalyticsState.date_to || "")) {
+              shoppingAnalyticsState.preset = "custom";
+              shoppingAnalyticsState.period_mode = df || dtVal ? "range" : "all";
+              shoppingAnalyticsState.month = "";
+              shoppingAnalyticsState.date_from = df;
+              shoppingAnalyticsState.date_to = dtVal;
+              document.querySelectorAll("[data-shop-an-preset]").forEach((b) => {
+                b.classList.remove("btn-primary");
+                b.classList.add("btn-secondary");
+              });
+            }
+            loadShoppingAnalyticsPanel();
+          },
+        })
+      : { clearDirty: () => {} };
 
     document.querySelectorAll("[data-shop-an-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        shopAnSearchBar.clearDirty();
         applyShoppingAnalyticsPreset(btn.dataset.shopAnPreset || "all");
         loadShoppingAnalyticsPanel();
       });
     });
-    ["#shop-an-date-from", "#shop-an-date-to"].forEach((sel) => {
-      $(sel)?.addEventListener("change", () => {
-        const df = ($("#shop-an-date-from")?.value || "").trim();
-        const dtVal = ($("#shop-an-date-to")?.value || "").trim();
-        shoppingAnalyticsState.preset = "custom";
-        shoppingAnalyticsState.period_mode = df || dtVal ? "range" : "all";
-        shoppingAnalyticsState.month = "";
-        shoppingAnalyticsState.date_from = df;
-        shoppingAnalyticsState.date_to = dtVal;
-        document.querySelectorAll("[data-shop-an-preset]").forEach((b) => {
-          b.classList.remove("btn-primary");
-          b.classList.add("btn-secondary");
-        });
-        loadShoppingAnalyticsPanel();
-      });
+    $("#btn-shop-an-refresh")?.addEventListener("click", () => {
+      shopAnSearchBar.clearDirty();
+      loadShoppingAnalyticsPanel();
     });
-    ["#shop-an-group", "#shop-an-merchant", "#shop-an-scope"].forEach((sel) => {
-      $(sel)?.addEventListener("change", () => loadShoppingAnalyticsPanel());
-    });
-    $("#btn-shop-an-refresh")?.addEventListener("click", () => loadShoppingAnalyticsPanel());
 
     // Product Classifier (Local ML + Batched Gemini Teacher) events
     ["#prod-clf-mode", "#prod-clf-batch-size", "#prod-clf-max-batches", "#prod-clf-active-learning"].forEach((sel) => {
@@ -3795,24 +3858,17 @@
     $("#prod-clf-dict-details")?.addEventListener("toggle", (e) => {
       if (e.target.open) loadProductClassifierDictionary();
     });
-    $("#btn-prod-clf-dict-search")?.addEventListener("click", () => loadProductClassifierDictionary());
-    $("#prod-clf-dict-q")?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        loadProductClassifierDictionary();
-      }
-    });
-    ["#prod-clf-dict-src", "#prod-clf-dict-cat", "#prod-clf-dict-date-from", "#prod-clf-dict-date-to"].forEach((sel) => {
-      $(sel)?.addEventListener("change", () => loadProductClassifierDictionary());
-    });
-    $("#prod-clf-dict-merch")?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        loadProductClassifierDictionary();
-      }
-    });
+    if (window.AlfredListKit?.wireExplicitSearchBar) {
+      window.AlfredListKit.wireExplicitSearchBar({
+        controls: ["#prod-clf-dict-q", "#prod-clf-dict-src", "#prod-clf-dict-cat", "#prod-clf-dict-merch", "#prod-clf-dict-date-from", "#prod-clf-dict-date-to"],
+        button: "#btn-prod-clf-dict-search",
+        onSearch: () => loadProductClassifierDictionary(),
+      });
+    } else {
+      $("#btn-prod-clf-dict-search")?.addEventListener("click", () => loadProductClassifierDictionary());
+    }
 
-    // Basket items lazy open + live filter + multi-select + bulk recategorization (Shopping & Expenses tabs)
+    // Basket items lazy open + explicit "Szukaj" filter + multi-select + bulk recategorization
     document.addEventListener(
       "toggle",
       (e) => {
@@ -3825,6 +3881,14 @@
       true
     );
     document.addEventListener("click", (e) => {
+      const applyFiltBtn = e.target?.closest?.(".basket-items-filter-apply");
+      if (applyFiltBtn) {
+        applyFiltBtn.classList.remove("btn-search-dirty");
+        const ctxKey = applyFiltBtn.dataset.basketCtx || "shopping";
+        const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
+        applyBasketItemsFilter(containerEl, ctxKey);
+        return;
+      }
       const moreBtn = e.target?.closest?.(".basket-lazy-more, .basket-lazy-all");
       if (!moreBtn) return;
       const det = moreBtn.closest(".basket-cat-details");
@@ -3841,6 +3905,16 @@
       if (!inp) return;
       const ctxKey = inp.dataset.basketCtx || "shopping";
       const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
+      containerEl?.querySelector(`.basket-items-filter-apply[data-basket-ctx="${ctxKey}"]`)?.classList.add("btn-search-dirty");
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      const inp = e.target?.closest?.(".basket-items-filter-q");
+      if (!inp) return;
+      e.preventDefault();
+      const ctxKey = inp.dataset.basketCtx || "shopping";
+      const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
+      containerEl?.querySelector(`.basket-items-filter-apply[data-basket-ctx="${ctxKey}"]`)?.classList.remove("btn-search-dirty");
       applyBasketItemsFilter(containerEl, ctxKey);
     });
     document.addEventListener("change", (e) => {
@@ -3848,7 +3922,7 @@
       if (srcSel) {
         const ctxKey = srcSel.dataset.basketCtx || "shopping";
         const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
-        applyBasketItemsFilter(containerEl, ctxKey);
+        containerEl?.querySelector(`.basket-items-filter-apply[data-basket-ctx="${ctxKey}"]`)?.classList.add("btn-search-dirty");
         return;
       }
       const catSelAll = e.target?.closest?.(".basket-cat-selall");

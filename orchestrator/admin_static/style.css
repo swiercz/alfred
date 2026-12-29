@@ -4222,3 +4222,25 @@ body.mobile-drawer-open {
   padding-top: 4px;
   border-top: 1px solid var(--border);
 }
+
+/* Explicit Search button dirty state (unapplied filter changes waiting for "Szukaj") */
+.btn-search-dirty {
+  position: relative;
+  border-color: #f59e0b !important;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.32);
+}
+.btn-search-dirty::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f59e0b;
+  border: 1px solid #0b1120;
+}
+.uni-search-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
