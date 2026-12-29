@@ -123,6 +123,7 @@ let backfillPollTimer = null;
 let sentimentPollTimer = null;
 let sentimentActiveCat = "all";
 let sentimentActiveView = "threads";
+let sentimentHeaderSortOverride = "";
 let sentimentLastOverview = null;
 let sentimentBackfillTargetsCache = [];
 let sentimentSearchAbort = null;
@@ -9887,7 +9888,7 @@ function getSentimentQueryParams() {
     label: ($("#sent-label")?.value || "").trim(),
     arc: ($("#sent-arc")?.value || "").trim(),
     override_filter: ($("#sent-override-filter")?.value || "").trim(),
-    sort: ($("#sent-sort")?.value || "date_desc").trim(),
+    sort: (sentimentHeaderSortOverride || $("#sent-sort")?.value || "date_desc").trim(),
     q: ($("#sent-q")?.value || "").trim(),
   };
 }
@@ -13562,6 +13563,23 @@ document.addEventListener("DOMContentLoaded", () => {
     runSentimentAsyncSearch({ append: false });
     loadSentimentTab({ skipSearchReset: true }).catch((err) => showToast(err.message, true));
   };
+  $("#sent-sort")?.addEventListener("change", () => {
+    sentimentHeaderSortOverride = "";
+  });
+  $("#sent-items-tbody")?.addEventListener("uni:sortchange", (e) => {
+    const d = e.detail || {};
+    const colKeys = ["date", "platform", "speaker", "score", "topic"];
+    const key = colKeys[Number(d.dataColIndex ?? -1)] || "";
+    const nextSort = key && d.dir ? `${key}_${d.dir}` : "";
+    sentimentHeaderSortOverride = nextSort;
+    const sortSel = $("#sent-sort");
+    if (sortSel && nextSort && Array.from(sortSel.options).some((o) => o.value === nextSort)) {
+      sortSel.value = nextSort;
+    } else if (sortSel && !nextSort) {
+      sortSel.value = "date_desc";
+    }
+    runSentimentAsyncSearch({ append: false });
+  });
 
   $("#sent-cat-pills")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-sent-cat]");
@@ -13588,6 +13606,8 @@ document.addEventListener("DOMContentLoaded", () => {
       if ($(s)) $(s).value = "";
     });
     if ($("#sent-sort")) $("#sent-sort").value = "date_desc";
+    sentimentHeaderSortOverride = "";
+    window.AlfredListKit?.getEnhanced?.("sent-items-tbody")?.sortHandle?.clearSort?.();
     if (window.AlfredListKit?.syncAllMultiFilters) window.AlfredListKit.syncAllMultiFilters();
     triggerSentimentFilterUpdate();
   });

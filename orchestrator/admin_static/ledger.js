@@ -1234,7 +1234,7 @@
   }
 
   const PROD_CLF_DICT_PAGE_SIZE = 40;
-  const prodClfDictState = { offset: 0, total: 0, loaded: 0, loading: false, bySource: {} };
+  const prodClfDictState = { offset: 0, total: 0, loaded: 0, loading: false, bySource: {}, sort: "" };
 
   function _ensureLazyFooterAfterTable(tbodyEl, footerId) {
     let foot = document.getElementById(footerId);
@@ -1295,6 +1295,7 @@
     if (merch) qs.set("merchant", merch);
     if (dateFrom) qs.set("date_from", dateFrom);
     if (dateTo) qs.set("date_to", dateTo);
+    if (prodClfDictState.sort) qs.set("sort", prodClfDictState.sort);
     qs.set("limit", String(PROD_CLF_DICT_PAGE_SIZE));
     qs.set("offset", String(reqOffset));
 
@@ -1442,6 +1443,7 @@
   const EXP_SINGLE_CHUNK = 40;
   let expensesSingleRowsCache = [];
   let expensesSingleRenderLimit = EXP_SINGLE_CHUNK;
+  let expensesSingleSort = { dataColIndex: -1, dir: "" };
 
   function _expenseSingleRowHtml(ex) {
     const hasItems = Array.isArray(ex.items) && ex.items.length > 0;
@@ -1501,6 +1503,21 @@
       }
       return true;
     });
+
+    if (expensesSingleSort.dir && expensesSingleSort.dataColIndex >= 0) {
+      const col = expensesSingleSort.dataColIndex;
+      const mul = expensesSingleSort.dir === "desc" ? -1 : 1;
+      const strCmp = (a, b) => String(a || "").localeCompare(String(b || ""), "pl", { numeric: true, sensitivity: "base" }) * mul;
+      matched.sort((a, b) => {
+        if (col === 0) return strCmp(a.expense_date || "", b.expense_date || "");
+        if (col === 1) return strCmp(`${a.title || ""} ${a.merchant || ""}`, `${b.title || ""} ${b.merchant || ""}`);
+        if (col === 2) return ((Number(a.amount || 0) - Number(b.amount || 0)) * mul);
+        if (col === 3) return strCmp(a.category || "", b.category || "");
+        if (col === 4) return strCmp(`${payerLbl(a.paid_by)} ${benLbl(a.beneficiary, a.beneficiary_label)}`, `${payerLbl(b.paid_by)} ${benLbl(b.beneficiary, b.beneficiary_label)}`);
+        if (col === 5) return strCmp(`${a.scope || ""} ${SOURCE_LABELS[a.source] || a.source || ""}`, `${b.scope || ""} ${SOURCE_LABELS[b.source] || b.source || ""}`);
+        return 0;
+      });
+    }
 
     if (!matched.length) {
       tbody.innerHTML = `<tr><td colspan="7" class="muted-note">Brak wydatków spełniających filtry. Dodaj wydatek ręcznie, wgraj paragon powyżej lub wyślij zdjęcie paragonu na Signalu!</td></tr>`;
@@ -3291,6 +3308,7 @@
   const PANTRY_CHUNK = 40;
   let pantryOverviewCache = null;
   let pantryRenderLimit = PANTRY_CHUNK;
+  let pantrySort = { dataColIndex: -1, dir: "" };
 
   function _pantryMatchesUrgencyToken(p, tok) {
     const dp = p.detected_pattern || "recurring";
@@ -3329,6 +3347,28 @@
       }
       return true;
     });
+
+    if (pantrySort.dir && pantrySort.dataColIndex >= 0) {
+      const col = pantrySort.dataColIndex;
+      const mul = pantrySort.dir === "desc" ? -1 : 1;
+      const strCmp = (a, b) => String(a || "").localeCompare(String(b || ""), "pl", { numeric: true, sensitivity: "base" }) * mul;
+      const numCmp = (a, b) => {
+        const na = a === null || a === undefined || Number.isNaN(Number(a)) ? null : Number(a);
+        const nb = b === null || b === undefined || Number.isNaN(Number(b)) ? null : Number(b);
+        if (na === null && nb === null) return 0;
+        if (na === null) return 1;
+        if (nb === null) return -1;
+        return (na - nb) * mul;
+      };
+      rows.sort((a, b) => {
+        if (col === 0) return strCmp(a.display_name || "", b.display_name || "");
+        if (col === 1) return numCmp(a.days_until_runout, b.days_until_runout);
+        if (col === 2) return strCmp(a.last_purchased_at || "", b.last_purchased_at || "");
+        if (col === 3) return numCmp(a.manual_cadence_days ?? a.avg_interval_days, b.manual_cadence_days ?? b.avg_interval_days);
+        if (col === 4) return strCmp(a.reasoning || "", b.reasoning || "");
+        return 0;
+      });
+    }
 
     if (!rows.length) {
       tbody.innerHTML = '<tr><td colspan="6" class="muted-note">Brak produktów pasujących do filtra. Zmień filtr na <strong>„🌐 Wszystkie produkty”</strong> lub kliknij <strong>„🔄 Przelicz z paragonów i kalendarza”</strong>.</td></tr>';
@@ -3582,9 +3622,27 @@
       $("#btn-pantry-filter-search")?.addEventListener("click", () => _renderPantryTable(false));
     }
     $("#pantry-products-tbody")?.addEventListener("uni:filterchange", () => _renderPantryTable(false));
+    $("#pantry-products-tbody")?.addEventListener("uni:sortchange", (e) => {
+      const d = e.detail || {};
+      pantrySort = { dataColIndex: Number(d.dataColIndex ?? -1), dir: String(d.dir || "") };
+      _renderPantryTable(false);
+    });
     $("#expenses-single-tbody")?.addEventListener("uni:filterchange", () => {
       expensesSingleRenderLimit = EXP_SINGLE_CHUNK;
       _paintSingleExpensesChunk();
+    });
+    $("#expenses-single-tbody")?.addEventListener("uni:sortchange", (e) => {
+      const d = e.detail || {};
+      expensesSingleSort = { dataColIndex: Number(d.dataColIndex ?? -1), dir: String(d.dir || "") };
+      expensesSingleRenderLimit = EXP_SINGLE_CHUNK;
+      _paintSingleExpensesChunk();
+    });
+    $("#prod-clf-dict-tbody")?.addEventListener("uni:sortchange", (e) => {
+      const d = e.detail || {};
+      const colKeys = ["name", "merchant", "seen", "updated", "category"];
+      const key = colKeys[Number(d.dataColIndex ?? -1)] || "";
+      prodClfDictState.sort = key && d.dir ? `${key}_${d.dir}` : "";
+      loadProductClassifierDictionary({ append: false });
     });
 
     const _applyPantryPropFilter = () => {

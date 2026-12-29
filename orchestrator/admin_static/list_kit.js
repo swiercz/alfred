@@ -865,6 +865,387 @@
     };
   }
 
+  // ---------------------------------------------------------------------------
+  // UNIVERSAL POLISH-AWARE CLICKABLE TABLE COLUMN SORTING ENGINE
+  // ---------------------------------------------------------------------------
+
+  const NON_SORTABLE_HEADERS = new Set([
+    "akcje",
+    "akcja",
+    "mapuj (1 klik)",
+    "przypisz kontakt (1 klik)",
+    "ignorowanie",
+    "odsłuch / wav",
+    "zakres pamięci (1 klik)",
+  ]);
+
+  function _stripSortEmoji(s) {
+    return String(s ?? "")
+      .replace(/^[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D•·▪▸▾►◄★☆✓✔✖✗✕⚡⚙️🔔🔕⏳🕒📅📆🗓️☀️🌅🟢🔵🟣🟠🟡🔴⚪🌐🏠🔐👤👥👨👩🧒💬💚💙🧾🛒🔁🏷️🏪✨🤖📌📏📦🎯🔄🎭🌊⚖️😊✍️🧠🔍📞]+/gu, "")
+      .trim();
+  }
+
+  function _isNonSortableTh(th) {
+    if (!th) return true;
+    if (th.classList.contains("uni-chk-th")) return true;
+    if (th.dataset.noSort === "1") return true;
+    if (th.querySelector("input[type='checkbox']")) return true;
+    const raw = (th.dataset.uniSortOrigLabel || th.textContent || "").replace(/[⇅▲▼]/g, "").trim().toLowerCase();
+    if (!raw || NON_SORTABLE_HEADERS.has(raw)) return true;
+    return false;
+  }
+
+  function _defaultDirForHeader(label) {
+    const low = String(label || "").toLowerCase();
+    if (/(data|czas|kiedy|dodano|ostatni|zaktualiz|zakończ|termin|start|kwota|koszt|wystąp|wiadomoś|rozmiar|szybkość|wynik|sentyment|ilość|postęp|przetworz)/.test(low)) {
+      return "desc";
+    }
+    return "asc";
+  }
+
+  function extractSortKey(td, tr) {
+    if (!td) return { empty: true, kind: "str", val: "" };
+    if (td.dataset.sortValue !== undefined && td.dataset.sortValue !== "") {
+      const sv = td.dataset.sortValue.trim();
+      const num = Number(sv);
+      if (Number.isFinite(num) && /^-?\d+(\.\d+)?$/.test(sv)) {
+        return { empty: false, kind: "num", val: num };
+      }
+      return { empty: false, kind: "str", val: sv.toLowerCase() };
+    }
+    // If cell's primary value is a <select> (e.g. category picker), use selected option text
+    const sel = td.querySelector("select");
+    let raw = "";
+    if (sel && sel.selectedOptions && sel.selectedOptions[0]) {
+      raw = sel.selectedOptions[0].textContent || "";
+    } else {
+      raw = td.textContent || "";
+    }
+    raw = raw.replace(/\s+/g, " ").trim();
+    const cleaned = _stripSortEmoji(raw);
+    const low = cleaned.toLowerCase();
+    if (!cleaned || cleaned === "—" || cleaned === "-" || cleaned === "·" || low === "brak" || low === "brak danych") {
+      return { empty: true, kind: "str", val: "" };
+    }
+
+    // 1. Dates / timestamps (only when cell looks like a date/time, not prose)
+    if (
+      /\b\d{4}-\d{2}-\d{2}\b/.test(raw) ||
+      /\b\d{1,2}\.\d{1,2}\.\d{4}\b/.test(raw) ||
+      /^(dziś|dzisiaj|jutro|pojutrze|wczoraj|trwa\s+dziś|trwa\s+teraz)\b/i.test(cleaned)
+    ) {
+      const ms = parseAnyDateMs(raw);
+      if (ms !== null && Number.isFinite(ms)) {
+        return { empty: false, kind: "num", val: ms };
+      }
+    }
+
+    // 2. Pantry / countdown urgency ("Po terminie (5 dn.)", "Kończy się dziś", "Za 3 dn.", "co 7 dn.")
+    const overdueM = low.match(/po terminie\s*\((\d+)\s*dn/);
+    if (overdueM) return { empty: false, kind: "num", val: -Number(overdueM[1]) };
+    if (low.includes("kończy się dziś")) return { empty: false, kind: "num", val: 0 };
+    const zaDnM = low.match(/^(?:~?\s*)?(?:za|co)\s+(\d+(?:[.,]\d+)?)\s*dn/);
+    if (zaDnM) return { empty: false, kind: "num", val: Number(zaDnM[1].replace(",", ".")) };
+
+    // 3. File sizes ("12.4 MB", "850 KB", "1,2 GB")
+    const sizeM = cleaned.match(/^(\d+(?:[.,]\d+)?)\s*(b|kb|mb|gb|tb)\b/i);
+    if (sizeM) {
+      const mult = { b: 1, kb: 1024, mb: 1048576, gb: 1073741824, tb: 1099511627776 }[sizeM[2].toLowerCase()] || 1;
+      return { empty: false, kind: "num", val: Number(sizeM[1].replace(",", ".")) * mult };
+    }
+
+    // 4. Durations ("350 ms", "14,2 s", "2,5 min")
+    const durM = cleaned.match(/^(\d+(?:[.,]\d+)?)\s*(ms|s|sek|min|h)\b/i);
+    if (durM) {
+      const mult = { ms: 0.001, s: 1, sek: 1, min: 60, h: 3600 }[durM[2].toLowerCase()] || 1;
+      return { empty: false, kind: "num", val: Number(durM[1].replace(",", ".")) * mult };
+    }
+
+    // 5. Leading Polish number / currency / percentage / count / score ("1 234,56 zł", "+0.82", "42×", "95%")
+    const numM = cleaned.match(/^~?\s*([+-]?\d{1,3}(?:[\s\u00A0]\d{3})*(?:[.,]\d+)?|[+-]?\d+(?:[.,]\d+)?)\s*(zł|pln|eur|usd|gbp|chf|%|×|x\b|szt|kg|g|l|ml|wąt|wiad|poz|\/|\(|$)/i);
+    if (numM) {
+      const parsed = Number(numM[1].replace(/[\s\u00A0]/g, "").replace(",", "."));
+      if (Number.isFinite(parsed)) {
+        return { empty: false, kind: "num", val: parsed };
+      }
+    }
+
+    // 6. Fallback: Polish case-insensitive natural text (without leading emojis)
+    return { empty: false, kind: "str", val: cleaned.toLowerCase() };
+  }
+
+  function _compareSortKeys(ka, kb, dir) {
+    if (ka.empty && kb.empty) return 0;
+    if (ka.empty) return 1; // Always sink empty/"—" to bottom
+    if (kb.empty) return -1;
+    const mul = dir === "desc" ? -1 : 1;
+    if (ka.kind === "num" && kb.kind === "num") {
+      if (ka.val === kb.val) return 0;
+      return (ka.val < kb.val ? -1 : 1) * mul;
+    }
+    const sa = ka.kind === "num" ? String(ka.val) : ka.val;
+    const sb = kb.kind === "num" ? String(kb.val) : kb.val;
+    return sa.localeCompare(sb, "pl", { numeric: true, sensitivity: "base" }) * mul;
+  }
+
+  const tableSortRegistry = new WeakMap();
+
+  function attachTableSorting(tableOrTbody, opts) {
+    const el = typeof tableOrTbody === "string" ? $id(tableOrTbody) : tableOrTbody;
+    if (!el) return null;
+    const tableEl = el.tagName === "TABLE" ? el : el.closest("table");
+    const tbody = el.tagName === "TBODY" ? el : tableEl?.querySelector("tbody");
+    const thead = tableEl?.querySelector("thead");
+    if (!tableEl || !tbody || !thead) return null;
+
+    if (tableSortRegistry.has(tableEl)) {
+      const existing = tableSortRegistry.get(tableEl);
+      if (opts) existing.updateOpts(opts);
+      existing.decorateHeaders();
+      return existing;
+    }
+
+    let cfg = { ...(opts || {}) };
+    const sortState = {
+      colIndex: -1, // DOM column index in current <tr>
+      dataColIndex: -1, // 0-based index ignoring leading checkbox column
+      dir: "", // "", "asc", "desc"
+      label: "",
+      mutatingHead: false,
+    };
+    let headObs = null;
+
+    function getHeaderCells() {
+      const row = thead.querySelector("tr");
+      return row ? Array.from(row.children).filter((c) => c.tagName === "TH") : [];
+    }
+
+    function computeDataColIndex(ths, domIdx) {
+      let dataIdx = 0;
+      for (let i = 0; i < domIdx; i++) {
+        const h = ths[i];
+        if (!h || h.classList.contains("uni-chk-th") || h.querySelector("input[type='checkbox']")) continue;
+        dataIdx += 1;
+      }
+      return dataIdx;
+    }
+
+    function updateHeaderIndicators() {
+      const ths = getHeaderCells();
+      ths.forEach((th, idx) => {
+        if (!th.classList.contains("uni-sortable-th")) return;
+        const dIdx = computeDataColIndex(ths, idx);
+        const active = sortState.dir && sortState.dataColIndex === dIdx;
+        th.classList.toggle("is-sort-asc", Boolean(active && sortState.dir === "asc"));
+        th.classList.toggle("is-sort-desc", Boolean(active && sortState.dir === "desc"));
+        th.setAttribute("aria-sort", active ? (sortState.dir === "asc" ? "ascending" : "descending") : "none");
+        const ind = th.querySelector(".uni-sort-ind");
+        if (ind) {
+          ind.textContent = active ? (sortState.dir === "asc" ? "▲" : "▼") : "⇅";
+        }
+      });
+    }
+
+    function decorateHeaders() {
+      if (sortState.mutatingHead) return;
+      sortState.mutatingHead = true;
+      try {
+        const ths = getHeaderCells();
+        ths.forEach((th) => {
+          if (_isNonSortableTh(th)) {
+            th.classList.remove("uni-sortable-th", "is-sort-asc", "is-sort-desc");
+            th.removeAttribute("aria-sort");
+            th.querySelector(".uni-sort-ind")?.remove();
+            return;
+          }
+          if (!th.dataset.uniSortOrigLabel) {
+            th.dataset.uniSortOrigLabel = (th.textContent || "").replace(/[⇅▲▼]/g, "").trim();
+          }
+          th.classList.add("uni-sortable-th");
+          if (!th.title) th.title = `Kliknij, aby sortować po: ${th.dataset.uniSortOrigLabel}`;
+          if (!th.querySelector(".uni-sort-ind")) {
+            const sp = document.createElement("span");
+            sp.className = "uni-sort-ind";
+            sp.setAttribute("aria-hidden", "true");
+            sp.textContent = "⇅";
+            th.appendChild(sp);
+          }
+        });
+        updateHeaderIndicators();
+      } finally {
+        if (headObs) headObs.takeRecords();
+        sortState.mutatingHead = false;
+      }
+    }
+
+    function isPlaceholderTr(tr) {
+      if (!tr || tr.tagName !== "TR") return true;
+      if (tr.classList.contains("cal-day-group-row")) return true;
+      if (tr.cells.length === 0) return true;
+      if (tr.cells.length === 1 && tr.cells[0].hasAttribute("colspan")) return true;
+      return false;
+    }
+
+    function applyDomSort() {
+      if (cfg.externalSort) return;
+      const allRows = Array.from(tbody.querySelectorAll(":scope > tr"));
+      if (!allRows.length) return;
+
+      const groupRows = allRows.filter((r) => r.classList.contains("cal-day-group-row"));
+      const dataRows = allRows.filter((r) => !isPlaceholderTr(r));
+      if (!dataRows.length) return;
+
+      // Stamp original order lazily so 3rd click restores exact initial order
+      dataRows.forEach((r, idx) => {
+        if (r._uniOrigOrder === undefined) r._uniOrigOrder = idx;
+      });
+
+      const ths = getHeaderCells();
+      let targetDomIdx = sortState.colIndex;
+      if (sortState.dataColIndex >= 0) {
+        let seen = 0;
+        for (let i = 0; i < ths.length; i++) {
+          const h = ths[i];
+          if (h.classList.contains("uni-chk-th") || h.querySelector("input[type='checkbox']")) continue;
+          if (seen === sortState.dataColIndex) {
+            targetDomIdx = i;
+            break;
+          }
+          seen += 1;
+        }
+      }
+
+      if (typeof cfg.onBeforeDomSort === "function") cfg.onBeforeDomSort();
+      try {
+        if (!sortState.dir || targetDomIdx < 0) {
+          // Restore original order (and unhide calendar day-group rows if any)
+          groupRows.forEach((g) => g.classList.remove("uni-sort-group-hidden"));
+          if (groupRows.length) {
+            // Re-sort all rows by original DOM stamp if available
+            const sortedAll = allRows.slice().sort((a, b) => (a._uniFullOrigOrder ?? a._uniOrigOrder ?? 0) - (b._uniFullOrigOrder ?? b._uniOrigOrder ?? 0));
+            const frag = document.createDocumentFragment();
+            sortedAll.forEach((r) => frag.appendChild(r));
+            tbody.appendChild(frag);
+          } else {
+            const sorted = dataRows.slice().sort((a, b) => (a._uniOrigOrder ?? 0) - (b._uniOrigOrder ?? 0));
+            const frag = document.createDocumentFragment();
+            sorted.forEach((r) => frag.appendChild(r));
+            tbody.appendChild(frag);
+          }
+          return;
+        }
+
+        if (groupRows.length) {
+          allRows.forEach((r, idx) => {
+            if (r._uniFullOrigOrder === undefined) r._uniFullOrigOrder = idx;
+          });
+          groupRows.forEach((g) => g.classList.add("uni-sort-group-hidden"));
+        }
+
+        const keyed = dataRows.map((tr) => ({
+          tr,
+          key: extractSortKey(tr.cells[targetDomIdx], tr),
+          orig: tr._uniOrigOrder ?? 0,
+        }));
+        keyed.sort((a, b) => {
+          const cmp = _compareSortKeys(a.key, b.key, sortState.dir);
+          return cmp !== 0 ? cmp : a.orig - b.orig;
+        });
+        const frag = document.createDocumentFragment();
+        keyed.forEach((item) => frag.appendChild(item.tr));
+        groupRows.forEach((g) => frag.appendChild(g));
+        tbody.appendChild(frag);
+      } finally {
+        if (typeof cfg.onAfterDomSort === "function") cfg.onAfterDomSort();
+      }
+    }
+
+    thead.addEventListener("click", (e) => {
+      const th = e.target?.closest?.("th.uni-sortable-th");
+      if (!th || !thead.contains(th)) return;
+      if (e.target.closest("input, button, select, a")) return;
+      const ths = getHeaderCells();
+      const domIdx = ths.indexOf(th);
+      if (domIdx < 0) return;
+      const dataIdx = computeDataColIndex(ths, domIdx);
+      const label = th.dataset.uniSortOrigLabel || (th.textContent || "").replace(/[⇅▲▼]/g, "").trim();
+      const defDir = _defaultDirForHeader(label);
+      const oppDir = defDir === "desc" ? "asc" : "desc";
+
+      if (sortState.dataColIndex !== dataIdx) {
+        sortState.colIndex = domIdx;
+        sortState.dataColIndex = dataIdx;
+        sortState.dir = defDir;
+        sortState.label = label;
+      } else if (sortState.dir === defDir) {
+        sortState.dir = oppDir;
+      } else if (sortState.dir === oppDir) {
+        sortState.colIndex = -1;
+        sortState.dataColIndex = -1;
+        sortState.dir = "";
+        sortState.label = "";
+      } else {
+        sortState.dir = defDir;
+      }
+
+      updateHeaderIndicators();
+      if (cfg.externalSort) {
+        tbody.dispatchEvent(
+          new CustomEvent("uni:sortchange", {
+            detail: {
+              colIndex: sortState.colIndex,
+              dataColIndex: sortState.dataColIndex,
+              dir: sortState.dir,
+              label: sortState.label,
+            },
+          })
+        );
+      } else {
+        applyDomSort();
+      }
+    });
+
+    headObs = new MutationObserver(() => {
+      if (!sortState.mutatingHead) decorateHeaders();
+    });
+    headObs.observe(thead, { childList: true, subtree: true });
+
+    decorateHeaders();
+
+    const handle = {
+      table: tableEl,
+      tbody,
+      decorateHeaders,
+      applyDomSort,
+      getSort: () => ({ ...sortState }),
+      setSortState: (dataColIndex, dir) => {
+        sortState.dataColIndex = dataColIndex;
+        sortState.dir = dir || "";
+        updateHeaderIndicators();
+      },
+      clearSort: () => {
+        sortState.colIndex = -1;
+        sortState.dataColIndex = -1;
+        sortState.dir = "";
+        sortState.label = "";
+        updateHeaderIndicators();
+      },
+      updateOpts: (nextOpts) => {
+        cfg = { ...cfg, ...(nextOpts || {}) };
+      },
+    };
+    tableSortRegistry.set(tableEl, handle);
+    return handle;
+  }
+
+  function initAllTableSorting() {
+    document.querySelectorAll("table").forEach((tbl) => {
+      if (tbl.dataset.noSort === "1") return;
+      if (!tbl.querySelector("thead") || !tbl.querySelector("tbody")) return;
+      attachTableSorting(tbl);
+    });
+  }
+
   function initAllMultiFilters() {
     const FILTER_SPECS = [
       // Shopping & Pantry & Classifier & Analytics
@@ -966,6 +1347,7 @@
     const presets = cfg.futureDates ? FUTURE_DATE_PRESETS : DATE_PRESETS;
     const itemSelector = isTable ? ":scope > tr" : (cfg.itemSelector || ":scope > div");
     const externalFilter = !!cfg.externalFilter;
+    const externalSort = !!cfg.externalSort;
     const lazyPageSize = cfg.lazyPageSize !== undefined ? Math.max(0, Number(cfg.lazyPageSize || 0)) : 40;
 
     const state = {
@@ -1807,6 +2189,22 @@
     }
 
     // 9. Observe dynamic re-renders of tbody / list (and thead if requested)
+    let sortHandle = null;
+    if (isTable && tableEl) {
+      sortHandle = attachTableSorting(tableEl, {
+        externalSort,
+        onBeforeDomSort: () => {
+          state.mutating = true;
+        },
+        onAfterDomSort: () => {
+          flushSelfMutations();
+          state.mutating = false;
+          if (lazyPageSize > 0) state.lazyLimit = lazyPageSize;
+          applyClientFilters();
+        },
+      });
+    }
+
     let syncTimer = null;
     const scheduleSync = () => {
       if (state.mutating) return;
@@ -1814,6 +2212,9 @@
       syncTimer = requestAnimationFrame(() => {
         syncTimer = null;
         syncRows();
+        if (sortHandle && !externalSort && sortHandle.getSort().dir) {
+          sortHandle.applyDomSort();
+        }
       });
     };
 
@@ -1837,6 +2238,8 @@
       clearSelection,
       applyFilters: applyClientFilters,
       getFilter: () => ({ query: state.query, dateFrom: state.dateFrom, dateTo: state.dateTo, preset: state.activePreset }),
+      getSort: () => (sortHandle ? sortHandle.getSort() : { colIndex: -1, dataColIndex: -1, dir: "", label: "" }),
+      sortHandle,
       setExternalCount,
       getSelected: () => Array.from(state.selected.values()),
     };
@@ -1921,6 +2324,7 @@
       id: "sent-items-tbody",
       showSearch: false,
       showDatePresets: false,
+      externalSort: true,
       lazyPageSize: 0,
       observeThead: true,
       extractItem: (tr) => {
@@ -3189,6 +3593,7 @@
       showSearch: true,
       showDatePresets: true,
       externalFilter: true,
+      externalSort: true,
       lazyPageSize: 0,
       dateCol: 0,
       searchPlaceholder: "🔎 Filtruj wydatki (opis, sklep, kategoria, płatnik, dotyczy)…",
@@ -3371,6 +3776,7 @@
       id: "prod-clf-dict-tbody",
       showSearch: false,
       showDatePresets: false,
+      externalSort: true,
       lazyPageSize: 0,
       targetPicker: "purchase_category",
       targetPickerTitle: "Docelowa kategoria dla zaznaczonych wzorców",
@@ -3442,6 +3848,7 @@
       showSearch: false,
       showDatePresets: true,
       externalFilter: true,
+      externalSort: true,
       lazyPageSize: 0,
       dateCol: 2, // Ostatni zakup
       targetPicker: "pantry_pattern",
@@ -3628,6 +4035,8 @@
 
     // Activate "Wszyscy" + Multi-Select popovers across all filter <select> controls
     initAllMultiFilters();
+    // Activate clickable Polish-aware column sorting on every remaining <table>
+    initAllTableSorting();
   }
 
   window.AlfredListKit = {
@@ -3648,6 +4057,9 @@
     syncAllMultiFilters,
     initAllMultiFilters,
     wireExplicitSearchBar,
+    extractSortKey,
+    attachTableSorting,
+    initAllTableSorting,
     attachServerDatePresets,
     enhanceList,
     getEnhanced: (id) => enhancedRegistry.get(id) || null,

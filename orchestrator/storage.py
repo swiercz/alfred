@@ -12135,6 +12135,13 @@ class PostgresStore:
                 "score_asc": "st.score ASC, st.ended_at DESC",
                 "score_desc": "st.score DESC, st.ended_at DESC",
                 "msgs_desc": "st.message_count DESC, st.ended_at DESC",
+                "msgs_asc": "st.message_count ASC, st.ended_at DESC",
+                "platform_asc": "LOWER(COALESCE(st.platform, '')) ASC, LOWER(COALESCE(st.chat_name, '')) ASC, st.ended_at DESC",
+                "platform_desc": "LOWER(COALESCE(st.platform, '')) DESC, LOWER(COALESCE(st.chat_name, '')) DESC, st.ended_at DESC",
+                "speaker_asc": "LOWER(COALESCE(st.participants::text, '')) ASC, st.ended_at DESC",
+                "speaker_desc": "LOWER(COALESCE(st.participants::text, '')) DESC, st.ended_at DESC",
+                "topic_asc": "LOWER(COALESCE(st.topic, st.dialogue_preview, '')) ASC, st.ended_at DESC",
+                "topic_desc": "LOWER(COALESCE(st.topic, st.dialogue_preview, '')) DESC, st.ended_at DESC",
             }
             return mapping.get(s, mapping["date_desc"])
         mapping_sr = {
@@ -12143,6 +12150,12 @@ class PostgresStore:
             "score_asc": "sr.score ASC, sr.occurred_at DESC",
             "score_desc": "sr.score DESC, sr.occurred_at DESC",
             "msgs_desc": "sr.occurred_at DESC, sr.sentiment_id DESC",
+            "platform_asc": "LOWER(COALESCE(sr.platform, '')) ASC, LOWER(COALESCE(sr.chat_name, '')) ASC, sr.occurred_at DESC",
+            "platform_desc": "LOWER(COALESCE(sr.platform, '')) DESC, LOWER(COALESCE(sr.chat_name, '')) DESC, sr.occurred_at DESC",
+            "speaker_asc": "LOWER(COALESCE(sr.speaker_name, '')) ASC, sr.occurred_at DESC",
+            "speaker_desc": "LOWER(COALESCE(sr.speaker_name, '')) DESC, sr.occurred_at DESC",
+            "topic_asc": "LOWER(COALESCE(sr.excerpt, '')) ASC, sr.occurred_at DESC",
+            "topic_desc": "LOWER(COALESCE(sr.excerpt, '')) DESC, sr.occurred_at DESC",
         }
         return mapping_sr.get(s, mapping_sr["date_desc"])
 
@@ -14144,11 +14157,28 @@ class PostgresStore:
         merchant: str = "",
         date_from: str = "",
         date_to: str = "",
+        sort: str = "",
         limit: int = 80,
         offset: int = 0,
     ) -> dict[str, Any]:
         lim = max(1, min(300, int(limit or 80)))
         off = max(0, int(offset or 0))
+        sort_map = {
+            "name_asc": "LOWER(COALESCE(sample_raw_name, norm_name)) ASC, norm_name ASC",
+            "name_desc": "LOWER(COALESCE(sample_raw_name, norm_name)) DESC, norm_name DESC",
+            "merchant_asc": "LOWER(COALESCE(sample_merchant, '')) ASC, seen_count DESC",
+            "merchant_desc": "LOWER(COALESCE(sample_merchant, '')) DESC, seen_count DESC",
+            "seen_asc": "seen_count ASC, updated_at DESC",
+            "seen_desc": "seen_count DESC, updated_at DESC",
+            "updated_asc": "updated_at ASC NULLS LAST, seen_count DESC",
+            "updated_desc": "updated_at DESC NULLS LAST, seen_count DESC",
+            "category_asc": "LOWER(category) ASC, seen_count DESC",
+            "category_desc": "LOWER(category) DESC, seen_count DESC",
+        }
+        order_sql = sort_map.get(
+            (sort or "").strip().lower(),
+            "CASE WHEN source = 'manual' THEN 0 ELSE 1 END, seen_count DESC, updated_at DESC",
+        )
         clauses: list[str] = []
         params: list[Any] = []
         if (q or "").strip():
@@ -14182,7 +14212,7 @@ class PostgresStore:
                        source, confidence, model_name, seen_count, updated_at
                 FROM product_category_examples
                 {where_sql}
-                ORDER BY CASE WHEN source = 'manual' THEN 0 ELSE 1 END, seen_count DESC, updated_at DESC
+                ORDER BY {order_sql}
                 LIMIT %s OFFSET %s
                 """,
                 (*params, lim, off),

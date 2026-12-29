@@ -423,6 +423,14 @@ class TestAdminStaticJs(unittest.TestCase):
         ):
             self.assertIn(f'id="{btn_id}"', html_src, f"Missing explicit Search button #{btn_id}")
 
+        # 6. Universal clickable column sorting + chunked/server uni:sortchange wiring
+        self.assertIn("function extractSortKey(", lk_src)
+        self.assertIn("function attachTableSorting(", lk_src)
+        self.assertIn("function initAllTableSorting(", lk_src)
+        self.assertIn("th.uni-sortable-th", css_src)
+        self.assertIn("uni:sortchange", led_src)
+        self.assertIn("uni:sortchange", app_src)
+
 
 if __name__ == "__main__":
     unittest.main()

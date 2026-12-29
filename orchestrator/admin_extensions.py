@@ -4867,6 +4867,7 @@ class AdminExtensions:
         merchant: str = "",
         date_from: str = "",
         date_to: str = "",
+        sort: str = "",
         limit: int = 80,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -4879,6 +4880,7 @@ class AdminExtensions:
             merchant=merchant,
             date_from=date_from,
             date_to=date_to,
+            sort=sort,
             limit=limit,
             offset=offset,
         )

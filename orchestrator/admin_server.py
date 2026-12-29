@@ -11626,6 +11626,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             merchant=(qs.get("merchant") or [""])[0],
                             date_from=(qs.get("date_from") or [""])[0],
                             date_to=(qs.get("date_to") or [""])[0],
+                            sort=(qs.get("sort") or [""])[0],
                             limit=int((qs.get("limit") or ["120"])[0] or 120),
                             offset=int((qs.get("offset") or ["0"])[0] or 0),
                         )

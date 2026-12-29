@@ -538,8 +538,12 @@ class SentimentManualOverrideAndSearchTests(unittest.TestCase):
         # Safe sort SQL mapping (rejects arbitrary/injected sort values)
         self.assertIn("st.score ASC", PostgresStore._sentiment_order_sql("threads", "score_asc"))
         self.assertIn("st.message_count DESC", PostgresStore._sentiment_order_sql("threads", "msgs_desc"))
+        self.assertIn("st.platform", PostgresStore._sentiment_order_sql("threads", "platform_asc"))
+        self.assertIn("st.participants", PostgresStore._sentiment_order_sql("threads", "speaker_desc"))
+        self.assertIn("st.topic", PostgresStore._sentiment_order_sql("threads", "topic_asc"))
         self.assertIn("st.ended_at DESC", PostgresStore._sentiment_order_sql("threads", "DROP TABLE; --"))
         self.assertIn("sr.score DESC", PostgresStore._sentiment_order_sql("messages", "score_desc"))
+        self.assertIn("sr.speaker_name", PostgresStore._sentiment_order_sql("messages", "speaker_asc"))
 
     def test_admin_context_search_and_override_endpoints_flow(self) -> None:
         from orchestrator.admin_server import AlfredAdminContext
