@@ -1216,9 +1216,15 @@ def _http_request_json(
         except Exception:
             pass
         err_txt = err_raw.decode("utf-8", errors="replace").strip()
+        err_low = err_txt.lower()
         if exc.code in (401, 403):
-            cf_hint = " (ochrona Cloudflare / WAF — odśwież token sesji lub użyj synchronizacji IMAP / importu JSON)" if ("cloudflare" in err_txt.lower() or "just a moment" in err_txt.lower() or exc.code == 403) else ""
+            cf_hint = " (ochrona Cloudflare / WAF — odśwież token sesji lub użyj synchronizacji IMAP / importu JSON)" if ("cloudflare" in err_low or "just a moment" in err_low or exc.code == 403) else ""
             raise EReceiptAuthError(f"HTTP {exc.code}: brak autoryzacji lub sesja wygasła{cf_hint}") from exc
+        if exc.code == 400 and any(
+            tok in err_low
+            for tok in ("invalid_grant", "session not active", "token is not active", "invalid_token", "expired_token")
+        ):
+            raise EReceiptAuthError(f"Sesja OAuth wygasła (HTTP 400: {err_txt[:180]}) — odnów połączenie w Połączonych kontach") from exc
         raise EReceiptError(f"HTTP {exc.code} dla {url}: {err_txt[:220]}") from exc
     except Exception as exc:
         raise EReceiptError(f"Błąd połączenia z {url}: {exc}") from exc
@@ -1782,6 +1788,7 @@ def build_biedronka_pkce_auth(*, client_id: str = BIEDRONKA_CLIENT_ID) -> dict[s
             "response_type": "code",
             "client_id": cid,
             "redirect_uri": BIEDRONKA_REDIRECT_URI,
+            "scope": "openid offline_access",
             "code_challenge": challenge,
             "code_challenge_method": "S256",
         }
@@ -3154,7 +3161,14 @@ class EReceiptSyncService:
             "shopping_checked_off": shopping_checked,
         }
 
-    def _ensure_account_access_token(self, account: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    BIEDRONKA_PROACTIVE_REFRESH_MARGIN_S = 12 * 3600
+
+    def _ensure_account_access_token(
+        self,
+        account: Mapping[str, Any],
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[str, dict[str, Any]]:
         creds = dict(account.get("credentials") or {})
         provider = str(account.get("provider") or "").lower()
         now_ts = int(time.time())
@@ -3162,11 +3176,15 @@ class EReceiptSyncService:
         refresh_token = str(creds.get("refresh_token") or "").strip()
         expires_at = int(creds.get("expires_at") or 0)
 
-        if access_token and (expires_at == 0 or expires_at > now_ts + 120):
+        # Biedronka Keycloak access JWT lives 24h while online SSO idle timeout is also ~24h:
+        # waiting until the last 2 min guarantees `Session not active` whenever hourly sync lands >24h after login.
+        # Refreshing proactively once <12h remain keeps the Keycloak session sliding indefinitely!
+        margin_s = self.BIEDRONKA_PROACTIVE_REFRESH_MARGIN_S if (provider == "biedronka" and refresh_token) else 120
+        if not force_refresh and access_token and (expires_at == 0 or expires_at > now_ts + margin_s):
             return access_token, creds
 
         if not refresh_token:
-            if access_token:
+            if access_token and not force_refresh:
                 return access_token, creds
             raise EReceiptAuthError("Brak aktywnego tokenu dostępu ani refresh_token — odnów połączenie konta")
 
@@ -3974,7 +3992,9 @@ class EReceiptSyncService:
                 except tc.MojTauronError as exc:
                     raise EReceiptError(str(exc)) from exc
             else:  # biedronka v8 API (modeled on home-assistant-mojabiedronka)
+                orig_access = str(creds.get("access_token") or "").strip()
                 token, creds = self._ensure_account_access_token(acc)
+                already_refreshed = token != orig_access
 
                 def _persist_bied_ver(new_ver: str) -> None:
                     creds["app_version"] = new_ver
@@ -3988,13 +4008,26 @@ class EReceiptSyncService:
                     app_version=str(creds.get("app_version") or BIEDRONKA_DEFAULT_APP_VERSION),
                     on_app_version_upgraded=_persist_bied_ver,
                 )
-                raw_list = bied.list_receipts(
-                    token,
-                    max_pages=eff_max_pages,
-                    cutoff_date=cutoff_date if raw_days > 0 else None,
-                    include_archived=(raw_days <= 0 or eff_days > 10),
-                    progress_cb=progress_cb,
-                )
+                try:
+                    raw_list = bied.list_receipts(
+                        token,
+                        max_pages=eff_max_pages,
+                        cutoff_date=cutoff_date if raw_days > 0 else None,
+                        include_archived=(raw_days <= 0 or eff_days > 10),
+                        progress_cb=progress_cb,
+                    )
+                except EReceiptAuthError:
+                    if not already_refreshed and str(creds.get("refresh_token") or "").strip():
+                        token, creds = self._ensure_account_access_token({**acc, "credentials": creds}, force_refresh=True)
+                        raw_list = bied.list_receipts(
+                            token,
+                            max_pages=eff_max_pages,
+                            cutoff_date=cutoff_date if raw_days > 0 else None,
+                            include_archived=(raw_days <= 0 or eff_days > 10),
+                            progress_cb=progress_cb,
+                        )
+                    else:
+                        raise
                 tot_b = len(raw_list)
                 if progress_cb:
                     progress_cb({"stage": "Pobieranie paragonów Biedronka", "done": 0, "total": tot_b, "unit": "paragonów", "detail": f"Znaleziono {tot_b} transakcji Moja Biedronka…"})

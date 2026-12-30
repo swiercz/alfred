@@ -1000,7 +1000,7 @@ def run_daemon(
                                     ),
                                 )
                                 for item_r in res.get("results") or []:
-                                    if item_r.get("newly_expired") and item_r.get("provider") in ("myorlen", "tauron"):
+                                    if item_r.get("newly_expired"):
                                         _notify_session_expired(item_r)
                                 saved_n = int(res.get("saved_new") or 0)
                                 prepaid_n = int(res.get("auto_booked_prepaid_count") or 0)

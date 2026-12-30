@@ -551,6 +551,8 @@ class TestEReceiptsOAuthAndParsers(unittest.TestCase):
         self.assertEqual(bied["provider"], "biedronka")
         self.assertEqual(bied["redirect_uri"], BIEDRONKA_REDIRECT_URI)
         self.assertIn("konto.biedronka.pl/realms/loyalty", bied["auth_url"])
+        bqs = urllib.parse.parse_qs(urllib.parse.urlparse(bied["auth_url"]).query)
+        self.assertIn("offline_access", (bqs.get("scope") or [""])[0].split())
 
     def test_extract_oauth_code_variants(self) -> None:
         self.assertEqual(extract_oauth_code("com.lidlplus.app://callback?code=ABC123&state=xyz"), "ABC123")
@@ -2568,6 +2570,71 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         self.assertTrue(r_api["ok"])
         self.assertEqual(r_api["keepalive_ok_streak"], 2)
         self.assertIsNotNone(r_api["account"])
+
+    def test_biedronka_proactive_early_refresh_and_invalid_grant_marks_needs_reauth(self) -> None:
+        """Biedronka refreshes proactively once <12h remain (avoiding 24h Keycloak idle eviction) and classifies HTTP 400 invalid_grant as EReceiptAuthError."""
+        pg = _FakePg()
+        svc = EReceiptSyncService(pg=pg)
+        now_ts = int(dt.datetime.now(dt.timezone.utc).timestamp())
+
+        # 1. Token with 20h remaining (> 12h margin) -> reuses cached access_token without calling Keycloak
+        a_fresh = pg.upsert_receipt_provider_account(
+            provider="biedronka",
+            label="Biedronka Fresh",
+            owner_id="marta",
+            auth_mode="oauth_token",
+            credentials={"access_token": "acc_fresh", "refresh_token": "rt_fresh", "expires_at": now_ts + 20 * 3600},
+            status="connected",
+        )
+        with patch("orchestrator.ereceipts.refresh_biedronka_token") as mock_ref:
+            tok, _ = svc._ensure_account_access_token(pg.get_receipt_provider_account(int(a_fresh["account_id"]), include_secrets=True))  # type: ignore[arg-type]
+        self.assertEqual(tok, "acc_fresh")
+        mock_ref.assert_not_called()
+
+        # 2. Token with 9h remaining (< 12h margin) -> proactively refreshes BEFORE 24h SSO idle timeout!
+        a_mid = pg.upsert_receipt_provider_account(
+            provider="biedronka",
+            label="Biedronka Mid",
+            owner_id="marta",
+            auth_mode="oauth_token",
+            credentials={"access_token": "acc_mid", "refresh_token": "rt_mid", "expires_at": now_ts + 9 * 3600},
+            status="connected",
+        )
+        mid_id = int(a_mid["account_id"])
+        with patch(
+            "orchestrator.ereceipts.refresh_biedronka_token",
+            return_value={"access_token": "acc_rotated", "refresh_token": "rt_rotated", "expires_at": now_ts + 24 * 3600},
+        ) as mock_ref2:
+            tok2, creds2 = svc._ensure_account_access_token(pg.get_receipt_provider_account(mid_id, include_secrets=True))  # type: ignore[arg-type]
+        self.assertEqual(tok2, "acc_rotated")
+        self.assertEqual(creds2["refresh_token"], "rt_rotated")
+        mock_ref2.assert_called_once()
+        self.assertEqual(pg.accounts[mid_id]["credentials"]["access_token"], "acc_rotated")
+
+        # 3. HTTP 400 invalid_grant ("Session not active") raises EReceiptAuthError -> marks status=needs_reauth + newly_expired=True!
+        a_dead = pg.upsert_receipt_provider_account(
+            provider="biedronka",
+            label="Biedronka Dead",
+            owner_id="przemek",
+            auth_mode="oauth_token",
+            credentials={"access_token": "acc_old", "refresh_token": "rt_dead", "expires_at": now_ts - 60},
+            status="connected",
+        )
+        dead_id = int(a_dead["account_id"])
+        http_400_err = urllib.error.HTTPError(
+            url="https://konto.biedronka.pl/realms/loyalty/protocol/openid-connect/token",
+            code=400,
+            msg="Bad Request",
+            hdrs=None,  # type: ignore[arg-type]
+            fp=io.BytesIO(b'{"error":"invalid_grant","error_description":"Session not active"}'),
+        )
+        with patch("urllib.request.urlopen", side_effect=http_400_err):
+            res_due = svc.sync_all_due(force=True, account_ids=[dead_id])
+        self.assertEqual(pg.accounts[dead_id]["status"], "needs_reauth")
+        self.assertEqual(len(res_due["results"]), 1)
+        self.assertFalse(res_due["results"][0]["ok"])
+        self.assertTrue(res_due["results"][0]["expired"])
+        self.assertTrue(res_due["results"][0]["newly_expired"])
 
 
 if __name__ == "__main__":
