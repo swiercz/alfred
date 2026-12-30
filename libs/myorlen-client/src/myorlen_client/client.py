@@ -449,11 +449,15 @@ class MyOrlenClient:
         login_form = next(((a, f) for a, f in forms if "password" in f), None)
         if login_form is None:
             raise MyOrlenAuthError("Nie znaleziono formularza logowania OrlenID.")
-        action, _ = login_form
+        action, login_fields = login_form
+        login_payload = {"username": u, "password": password, "credentialId": ""}
+        for fk in login_fields:
+            if fk.lower() == "rememberme":
+                login_payload[fk] = "on"
         _, cur_url, _, raw = self._raw_request(
             "POST",
             action,
-            form_data={"username": u, "password": password, "credentialId": ""},
+            form_data=login_payload,
             headers={"Accept": "text/html,*/*", "Referer": sso_url},
         )
         cur_html = raw.decode("utf-8", errors="replace")
@@ -557,23 +561,85 @@ class MyOrlenClient:
                     new_auto = str(data.get("AutomaticLoginToken") or "").strip()
                     if new_auto:
                         self.session.automatic_login_token = new_auto
+                    self.session.cookies = self._export_cookies()
                     self._notify_session()
                     return self.session
 
         if self.session.auth_method == "orlenid" or self.session.cookies:
             tok = self._fetch_orlenid_api_token(dev_id)
             if tok:
+                self.session.cookies = self._export_cookies()
+                self._notify_session()
                 return self.session
             try:
                 _, sso_url, _ = self._start_orlenid_sso(dev_id)
                 if sso_url.startswith(f"{self.base_url}/home"):
                     tok2 = self._fetch_orlenid_api_token(dev_id)
                     if tok2:
+                        self.session.cookies = self._export_cookies()
+                        self._notify_session()
                         return self.session
             except MyOrlenError:
                 pass
 
         raise MyOrlenAuthError("Sesja eBOK myORLEN wygasła — zaloguj się ponownie w panelu Alfreda.")
+
+    def keepalive_session(self, *, touch_sso: bool = True) -> MyOrlenSession:
+        """Lightweight keep-alive ping that slides eBOK `AuthToken` and OrlenID Keycloak SSO idle windows.
+
+        Does NOT fetch invoices or PDFs and never uses passwords. Preserves an active `AuthToken`
+        even if the upstream Keycloak SSO session has already hit its server-side max age.
+        """
+        dev_id = self.session.device_id or stable_device_id(self.session.username)
+        if dev_id:
+            self._set_device_cookie(dev_id)
+
+        # Layer 1: Slide eBOK API AuthToken (GET /crm/get-user-data updates TokenExpireDateUtc)
+        if self.session.auth_token and not self.session.is_expired(leeway_seconds=120):
+            status, final_url, _, raw = self._raw_request(
+                "GET",
+                self._api_url("/crm/get-user-data"),
+                headers={"AuthToken": self.session.auth_token},
+            )
+            if status == 200:
+                self._parse_json_envelope(raw, status, final_url)
+            elif status == 401:
+                self.refresh_session()
+            else:
+                raise MyOrlenAPIError(
+                    f"Keep-alive eBOK myORLEN zwrócił HTTP {status}",
+                    status_code=status,
+                    url=final_url,
+                )
+        else:
+            self.refresh_session()
+
+        # Layer 2: Non-destructively touch OrlenID Keycloak SSO so KEYCLOAK_IDENTITY idle timeout also slides
+        has_kc = any("keycloak" in str(c.get("name") or "").lower() for c in (self.session.cookies or []))
+        if touch_sso and (self.session.auth_method == "orlenid" or has_kc):
+            saved_cookies = self._export_cookies()
+            saved_tok = self.session.auth_token
+            saved_exp = self.session.expires_at
+            try:
+                _, sso_url, _ = self._start_orlenid_sso(dev_id)
+                if sso_url.startswith(f"{self.base_url}/home"):
+                    tok_new = self._fetch_orlenid_api_token(dev_id)
+                    if not tok_new:
+                        self.session.auth_token = saved_tok
+                        self.session.expires_at = saved_exp
+                else:
+                    # Keycloak SSO already expired — restore valid eBOK cookies so AuthToken keeps working
+                    self._restore_cookies(saved_cookies)
+                    self.session.auth_token = saved_tok
+                    self.session.expires_at = saved_exp
+            except MyOrlenError:
+                self._restore_cookies(saved_cookies)
+                self.session.auth_token = saved_tok
+                self.session.expires_at = saved_exp
+
+        self.session.cookies = self._export_cookies()
+        self._notify_session()
+        return self.session
 
     def _ensure_token(self) -> str:
         if self.session.is_expired():

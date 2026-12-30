@@ -900,6 +900,35 @@ def run_daemon(
             asset_store=get_default_asset_store(),
             on_changed=hot_cache.invalidate_l3,
         )
+        def _notify_session_expired(exp_item: dict[str, Any]) -> None:
+            try:
+                from .proactive import ProactiveAlert  # noqa: PLC0415
+
+                aid = int(exp_item.get("account_id") or 0)
+                lbl = str(exp_item.get("label") or f"konto #{aid}")
+                prov = str(exp_item.get("provider") or "")
+                recip = str(exp_item.get("owner_id") or "household")
+                proactive_broker.dispatch(
+                    ProactiveAlert(
+                        source="system_health",
+                        title=f"Sesja {lbl} wygasła",
+                        spoken_text=f"Sesja konta {lbl} wygasła po stronie portalu. Odnów logowanie w Połączonych kontach.",
+                        signal_text=(
+                            f"🔐 Sesja konta {lbl} wygasła (limit czasu sesji po stronie portalu).\n"
+                            f"Odnów jednorazowo logowanie w panelu Alfreda: Źródła i Integracje → Połączone konta."
+                        ),
+                        recipient=recip,
+                        scope="HOUSEHOLD",
+                        severity="normal",
+                        desired_channel="signal",
+                        dedup_key=f"ereceipt_reauth:{aid}:{dt.date.today().isoformat()}",
+                        dedup_hours=24,
+                        metadata={"account_id": aid, "provider": prov},
+                    )
+                )
+            except Exception as _nexc:
+                log.debug("Could not send session expiry notification: %s", _nexc)
+
         while not stop.is_set():
             try:
                 accs = pg.list_receipt_provider_accounts(enabled_only=True, include_secrets=False)
@@ -908,22 +937,39 @@ def run_daemon(
                     continue
                 now_utc = dt.datetime.now(dt.timezone.utc)
                 has_due = False
+                has_keepalive_due = False
                 for a in accs:
-                    if str(a.get("status") or "") == "needs_reauth":
+                    st_a = str(a.get("status") or "")
+                    prov_a = str(a.get("provider") or "").lower()
+                    if st_a == "connected" and prov_a in ("myorlen", "tauron") and str(a.get("auth_mode") or "") != "imap_email":
+                        cm_a = a.get("credentials_meta") if isinstance(a.get("credentials_meta"), dict) else {}
+                        if cm_a.get("session_keepalive_enabled") is not False:
+                            ka_iv = max(5, min(60, int(cm_a.get("keepalive_interval_minutes") or 10)))
+                            ka_anchor = cm_a.get("last_keepalive_at") or a.get("last_sync_at") or a.get("updated_at")
+                            if not ka_anchor:
+                                has_keepalive_due = True
+                            else:
+                                try:
+                                    kdt = dt.datetime.fromisoformat(str(ka_anchor))
+                                    if kdt.tzinfo is None:
+                                        kdt = kdt.replace(tzinfo=dt.timezone.utc)
+                                    if (now_utc - kdt).total_seconds() >= ka_iv * 60:
+                                        has_keepalive_due = True
+                                except Exception:
+                                    has_keepalive_due = True
+                    if st_a == "needs_reauth":
                         continue
                     if not a.get("last_sync_at"):
                         has_due = True
-                        break
+                        continue
                     try:
                         ldt = dt.datetime.fromisoformat(str(a["last_sync_at"]))
                         if ldt.tzinfo is None:
                             ldt = ldt.replace(tzinfo=dt.timezone.utc)
                         if (now_utc - ldt).total_seconds() >= max(5, int(a.get("auto_sync_interval_minutes") or 60)) * 60:
                             has_due = True
-                            break
                     except Exception:
                         has_due = True
-                        break
                 if has_due:
                     owner = f"orchestrator:ereceipts:{time.time_ns()}"
                     if try_acquire_ereceipts_lock(tts_bus._r, owner, ttl_s=600):
@@ -953,6 +999,9 @@ def run_daemon(
                                         stage=p.get("stage"),
                                     ),
                                 )
+                                for item_r in res.get("results") or []:
+                                    if item_r.get("newly_expired") and item_r.get("provider") in ("myorlen", "tauron"):
+                                        _notify_session_expired(item_r)
                                 saved_n = int(res.get("saved_new") or 0)
                                 prepaid_n = int(res.get("auto_booked_prepaid_count") or 0)
                                 if saved_n > 0 or prepaid_n > 0:
@@ -972,6 +1021,23 @@ def run_daemon(
                                     log.info("Auto e-receipts sync archived %d new doc(s) (prepaid_forecasts=%d)", saved_n, prepaid_n)
                         finally:
                             release_ereceipts_lock(tts_bus._r, owner)
+                elif has_keepalive_due:
+                    # Silent, lightweight keep-alive for connected utility portals (no invoice fetch, no modal noise)
+                    ka_owner = f"orchestrator:ereceipts_ka:{time.time_ns()}"
+                    if try_acquire_ereceipts_lock(tts_bus._r, ka_owner, ttl_s=120):
+                        try:
+                            ka_res = ereceipt_svc.keepalive_all_due(force=False)
+                            if ka_res.get("checked_accounts"):
+                                log.info(
+                                    "Utility session keep-alive checked=%d alive=%d expired=%d",
+                                    int(ka_res.get("checked_accounts") or 0),
+                                    int(ka_res.get("alive_count") or 0),
+                                    int(ka_res.get("expired_count") or 0),
+                                )
+                            for exp_item in ka_res.get("newly_expired") or []:
+                                _notify_session_expired(exp_item)
+                        finally:
+                            release_ereceipts_lock(tts_bus._r, ka_owner)
             except Exception as exc:
                 from .job_tracker import JobCancelledError  # noqa: PLC0415
 

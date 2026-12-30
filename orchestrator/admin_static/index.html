@@ -4609,6 +4609,11 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <div class="controls-toggles mt-8" style="display:flex;flex-direction:column;gap:6px">
                   <label class="chk"><input type="checkbox" id="er-myorlen-auto-prepaid" checked /> ⚡ Automatycznie księguj opłacone do przodu prognozy (od razu w Zaksięgowanych opłatach)</label>
                   <label class="chk"><input type="checkbox" id="er-myorlen-forecasts" checked /> 📊 Śledź również nieopłacone prognozy w harmonogramie i Analizie mediów (księgowanie dopiero po opłaceniu)</label>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <label class="chk" style="margin:0"><input type="checkbox" id="er-myorlen-keepalive" checked /> 💓 Podtrzymuj sesję w tle (keep-alive, bez zapisywania hasła) co</label>
+                    <input type="number" id="er-myorlen-keepalive-min" value="10" min="5" max="60" style="width:68px;padding:3px 6px" title="Interwał lekkiego pingu utrzymującego sesję (5–60 min)" />
+                    <span class="muted-note" style="font-size:12px">min + powiadomienie na Signal, gdy wygaśnie</span>
+                  </div>
                 </div>
                 <div class="btn-row mt-8">
                   <button type="button" id="btn-er-myorlen-login" class="btn btn-primary btn-sm">🔥 Zaloguj do eBOK myORLEN i połącz konto</button>
@@ -4659,6 +4664,11 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <div class="controls-toggles mt-8" style="display:flex;flex-direction:column;gap:6px">
                   <label class="chk"><input type="checkbox" id="er-tauron-auto-prepaid" checked /> ⚡ Automatycznie księguj opłacone do przodu prognozy (od razu w Zaksięgowanych opłatach)</label>
                   <label class="chk"><input type="checkbox" id="er-tauron-forecasts" checked /> 📊 Śledź również nieopłacone prognozy 6m w harmonogramie i Analizie mediów (księgowanie dopiero po opłaceniu)</label>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <label class="chk" style="margin:0"><input type="checkbox" id="er-tauron-keepalive" checked /> 💓 Podtrzymuj sesję w tle (keep-alive, bez zapisywania hasła) co</label>
+                    <input type="number" id="er-tauron-keepalive-min" value="10" min="5" max="60" style="width:68px;padding:3px 6px" title="Interwał lekkiego pingu utrzymującego sesję (5–60 min)" />
+                    <span class="muted-note" style="font-size:12px">min + powiadomienie na Signal, gdy wygaśnie</span>
+                  </div>
                 </div>
                 <div class="btn-row mt-8">
                   <button type="button" id="btn-er-tauron-login" class="btn btn-primary btn-sm">⚡ Zaloguj do Mój TAURON i połącz konto</button>

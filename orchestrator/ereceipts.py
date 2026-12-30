@@ -62,6 +62,8 @@ from .household_ledger import (
 log = logging.getLogger("alfred.ereceipts")
 
 VALID_ERECEIPT_PROVIDERS: tuple[str, ...] = ("lidl", "biedronka", "rossmann", "myorlen", "tauron")
+KEEPALIVE_ERECEIPT_PROVIDERS: tuple[str, ...] = ("myorlen", "tauron")
+DEFAULT_KEEPALIVE_INTERVAL_MINUTES: int = 10
 VALID_ERECEIPT_AUTH_MODES: tuple[str, ...] = ("oauth_token", "session_token", "imap_email", "credentials")
 
 ERECEIPTS_SYNC_LOCK_KEY = "alfred:ereceipts:sync_lock"
@@ -4101,6 +4103,18 @@ class EReceiptSyncService:
                     last_error="",
                     added_count=int(res["saved_new"]),
                 )
+            if provider in KEEPALIVE_ERECEIPT_PROVIDERS and hasattr(self.pg, "update_receipt_provider_account_tokens"):
+                try:
+                    self.pg.update_receipt_provider_account_tokens(
+                        int(account_id),
+                        {
+                            "last_keepalive_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                            "last_keepalive_status": "ok",
+                            "last_keepalive_error": "",
+                        },
+                    )
+                except Exception:
+                    pass
             dates_seen = [r.purchase_date for r in receipts if r.purchase_date]
             return {
                 "ok": True,
@@ -4231,12 +4245,17 @@ class EReceiptSyncService:
                 raise
             except Exception as exc:
                 log.warning("E-receipt sync failed for account #%s (%s): %s", acc.get("account_id"), acc.get("label"), exc)
+                is_auth_err = isinstance(exc, EReceiptAuthError)
+                was_conn = str(acc.get("status") or "") == "connected"
                 results.append(
                     {
                         "ok": False,
                         "account_id": int(acc["account_id"]),
                         "provider": acc.get("provider"),
                         "label": acc.get("label"),
+                        "owner_id": acc.get("owner_id"),
+                        "expired": is_auth_err,
+                        "newly_expired": bool(is_auth_err and was_conn),
                         "error": str(exc)[:220],
                     }
                 )
@@ -4267,5 +4286,270 @@ class EReceiptSyncService:
             "skipped_duplicate": total_dup,
             "auto_booked_prepaid_count": total_prepaid,
             "pending_forecasts_count": total_pending_fc,
+            "results": results,
+        }
+
+    def keepalive_account(self, account_id: int, *, touch_sso: bool = True) -> dict[str, Any]:
+        """Lightweight session keep-alive for utility portal accounts (`myorlen`, `tauron`) without storing passwords.
+
+        Touches both the portal session (`AuthToken` / `ASP.NET_SessionId`) and Keycloak SSO cookies so idle
+        timeouts slide forward without downloading invoices or touching `last_sync_at`.
+        """
+        acc = self.pg.get_receipt_provider_account(int(account_id), include_secrets=True)
+        if acc is None:
+            raise FileNotFoundError(f"Nie znaleziono konta #{account_id}")
+        provider = str(acc.get("provider") or "").strip().lower()
+        mode = str(acc.get("auth_mode") or "").strip().lower()
+        if provider not in KEEPALIVE_ERECEIPT_PROVIDERS:
+            return {
+                "ok": False,
+                "skipped": True,
+                "account_id": int(account_id),
+                "provider": provider,
+                "label": acc.get("label"),
+                "reason": "keepalive_not_supported",
+                "error": f"Keep-alive dotyczy wyłącznie kont mediów (Mój TAURON / eBOK myORLEN), nie {provider}.",
+            }
+        if mode == "imap_email":
+            return {
+                "ok": False,
+                "skipped": True,
+                "account_id": int(account_id),
+                "provider": provider,
+                "label": acc.get("label"),
+                "reason": "imap_no_keepalive_needed",
+            }
+        creds = dict(acc.get("credentials") or {})
+        prev_status = str(acc.get("status") or "")
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        streak = int(creds.get("keepalive_ok_streak") or 0)
+
+        def _update_status_only(st: str, err: str) -> None:
+            if not hasattr(self.pg, "update_receipt_provider_account_sync"):
+                return
+            try:
+                self.pg.update_receipt_provider_account_sync(
+                    int(account_id),
+                    status=st,
+                    last_error=err,
+                    added_count=0,
+                    touch_last_sync=False,
+                )
+            except TypeError:
+                # Backward compatibility with test doubles lacking `touch_last_sync` kwarg
+                self.pg.update_receipt_provider_account_sync(
+                    int(account_id),
+                    status=st,
+                    last_error=err,
+                    added_count=0,
+                )
+
+        try:
+            if provider == "myorlen":
+                mc = _import_myorlen_client()
+                api_base = str(creds.get("api_base_url") or MYORLEN_DEFAULT_BASE_URL).strip() or MYORLEN_DEFAULT_BASE_URL
+                if not (creds.get("access_token") or creds.get("automatic_login_token") or creds.get("cookies")):
+                    raise EReceiptAuthError("Brak aktywnej sesji eBOK myORLEN — zaloguj się ponownie w Połączonych kontach.")
+
+                def _persist_myorlen_ka(new_sess: Any) -> None:
+                    d_s = new_sess.to_dict() if hasattr(new_sess, "to_dict") else {}
+                    patch = {
+                        "access_token": d_s.get("access_token") or creds.get("access_token") or "",
+                        "expires_at": d_s.get("expires_at") or creds.get("expires_at"),
+                        "automatic_login_token": d_s.get("automatic_login_token") or creds.get("automatic_login_token") or "",
+                        "device_id": d_s.get("device_id") or creds.get("device_id") or "",
+                        "username": d_s.get("username") or creds.get("username") or "",
+                        "auth_method": d_s.get("auth_method") or creds.get("auth_method") or "",
+                        "cookies": d_s.get("cookies") if isinstance(d_s.get("cookies"), list) else (creds.get("cookies") or []),
+                        "api_base_url": api_base,
+                    }
+                    if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+                        self.pg.update_receipt_provider_account_tokens(int(account_id), patch)
+
+                try:
+                    with mc.MyOrlenClient.from_session_dict(
+                        creds,
+                        base_url=api_base,
+                        on_session_update=_persist_myorlen_ka,
+                    ) as mcli:
+                        sess = mcli.keepalive_session(touch_sso=touch_sso)
+                except mc.MyOrlenAuthError as exc:
+                    raise EReceiptAuthError(str(exc)) from exc
+                except mc.MyOrlenError as exc:
+                    raise EReceiptError(str(exc)) from exc
+
+                exp_iso = sess.expires_at.isoformat() if getattr(sess, "expires_at", None) else None
+            else:  # tauron
+                tc = _import_mojtauron_client()
+                portal_base = str(creds.get("portal_base_url") or creds.get("api_base_url") or TAURON_DEFAULT_PORTAL_URL).strip() or TAURON_DEFAULT_PORTAL_URL
+                login_base = str(creds.get("login_base_url") or TAURON_DEFAULT_LOGIN_URL).strip() or TAURON_DEFAULT_LOGIN_URL
+                if not (creds.get("cookies") or creds.get("cookie")):
+                    raise EReceiptAuthError("Brak aktywnej sesji Mój TAURON — zaloguj się ponownie w Połączonych kontach.")
+
+                def _persist_tauron_ka(new_sess: Any) -> None:
+                    d_s = new_sess.to_dict() if hasattr(new_sess, "to_dict") else {}
+                    patch = {
+                        "cookies": d_s.get("cookies") if isinstance(d_s.get("cookies"), list) else (creds.get("cookies") or []),
+                        "username": d_s.get("username") or creds.get("username") or "",
+                        "portal_base_url": portal_base,
+                        "login_base_url": login_base,
+                        "updated_at": d_s.get("updated_at") or time.time(),
+                    }
+                    if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+                        self.pg.update_receipt_provider_account_tokens(int(account_id), patch)
+
+                sess_seed = dict(creds)
+                if not sess_seed.get("cookies") and sess_seed.get("cookie"):
+                    sess_seed["cookies"] = _parse_cookie_header_to_list(str(sess_seed["cookie"]), domain="moj.tauron.pl")
+                try:
+                    with tc.MojTauronClient.from_session_dict(
+                        sess_seed,
+                        on_session_update=_persist_tauron_ka,
+                    ) as tcli:
+                        sess = tcli.keepalive_session(touch_sso=touch_sso)
+                except tc.MojTauronAuthError as exc:
+                    raise EReceiptAuthError(str(exc)) from exc
+                except tc.MojTauronError as exc:
+                    raise EReceiptError(str(exc)) from exc
+
+                exp_iso = None
+                for ck in getattr(sess, "cookies", []) or []:
+                    if isinstance(ck, Mapping) and str(ck.get("name") or "").upper() in ("KEYCLOAK_SESSION", "KEYCLOAK_IDENTITY") and ck.get("expires"):
+                        try:
+                            exp_iso = dt.datetime.fromtimestamp(int(ck["expires"]), tz=dt.timezone.utc).isoformat()
+                            break
+                        except (OverflowError, OSError, ValueError):
+                            pass
+
+            if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+                self.pg.update_receipt_provider_account_tokens(
+                    int(account_id),
+                    {
+                        "last_keepalive_at": now_iso,
+                        "last_keepalive_status": "ok",
+                        "last_keepalive_error": "",
+                        "keepalive_ok_streak": streak + 1,
+                    },
+                )
+            if prev_status != "connected":
+                _update_status_only("connected", "")
+            return {
+                "ok": True,
+                "account_id": int(account_id),
+                "provider": provider,
+                "label": acc.get("label"),
+                "owner_id": acc.get("owner_id"),
+                "last_keepalive_at": now_iso,
+                "keepalive_ok_streak": streak + 1,
+                "session_expires_hint": exp_iso,
+            }
+        except EReceiptAuthError as exc:
+            err_msg = str(exc)[:300]
+            if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+                try:
+                    self.pg.update_receipt_provider_account_tokens(
+                        int(account_id),
+                        {
+                            "last_keepalive_at": now_iso,
+                            "last_keepalive_status": "expired",
+                            "last_keepalive_error": err_msg[:220],
+                            "keepalive_ok_streak": 0,
+                        },
+                    )
+                except Exception:
+                    pass
+            _update_status_only("needs_reauth", err_msg)
+            return {
+                "ok": False,
+                "expired": True,
+                "newly_expired": prev_status == "connected",
+                "account_id": int(account_id),
+                "provider": provider,
+                "label": acc.get("label"),
+                "owner_id": acc.get("owner_id"),
+                "error": err_msg,
+            }
+        except Exception as exc:
+            # Transient network / 5xx error: do NOT mark account as needs_reauth! Retry on next tick.
+            err_msg = str(exc)[:220]
+            if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+                try:
+                    self.pg.update_receipt_provider_account_tokens(
+                        int(account_id),
+                        {
+                            "last_keepalive_at": now_iso,
+                            "last_keepalive_status": "error",
+                            "last_keepalive_error": err_msg,
+                        },
+                    )
+                except Exception:
+                    pass
+            log.debug("Keep-alive transient error for account #%s (%s): %s", account_id, acc.get("label"), err_msg)
+            return {
+                "ok": False,
+                "expired": False,
+                "newly_expired": False,
+                "transient": True,
+                "account_id": int(account_id),
+                "provider": provider,
+                "label": acc.get("label"),
+                "owner_id": acc.get("owner_id"),
+                "error": err_msg,
+            }
+
+    def keepalive_all_due(self, *, force: bool = False) -> dict[str, Any]:
+        """Run lightweight keep-alive pings for all enabled connected utility accounts whose interval elapsed."""
+        if not hasattr(self.pg, "list_receipt_provider_accounts"):
+            return {"ok": True, "checked_accounts": 0, "alive_count": 0, "expired_count": 0, "results": []}
+        accounts = self.pg.list_receipt_provider_accounts(enabled_only=True, include_secrets=False)
+        now_utc = dt.datetime.now(dt.timezone.utc)
+        due: list[dict[str, Any]] = []
+        for acc in accounts:
+            prov = str(acc.get("provider") or "").strip().lower()
+            if prov not in KEEPALIVE_ERECEIPT_PROVIDERS:
+                continue
+            if str(acc.get("auth_mode") or "").strip().lower() == "imap_email":
+                continue
+            if str(acc.get("status") or "") != "connected" and not force:
+                continue
+            cm = acc.get("credentials_meta") if isinstance(acc.get("credentials_meta"), Mapping) else (acc.get("credentials") if isinstance(acc.get("credentials"), Mapping) else {})
+            if cm.get("session_keepalive_enabled") is False and not force:
+                continue
+            try:
+                iv_min = max(5, min(60, int(cm.get("keepalive_interval_minutes") or DEFAULT_KEEPALIVE_INTERVAL_MINUTES)))
+            except (TypeError, ValueError):
+                iv_min = DEFAULT_KEEPALIVE_INTERVAL_MINUTES
+            anchor_raw = cm.get("last_keepalive_at") or acc.get("last_sync_at") or acc.get("updated_at")
+            if force or not anchor_raw:
+                due.append(acc)
+                continue
+            try:
+                adt = dt.datetime.fromisoformat(str(anchor_raw))
+                if adt.tzinfo is None:
+                    adt = adt.replace(tzinfo=dt.timezone.utc)
+                if (now_utc - adt).total_seconds() >= iv_min * 60:
+                    due.append(acc)
+            except Exception:
+                due.append(acc)
+
+        results: list[dict[str, Any]] = []
+        alive_cnt = 0
+        expired_cnt = 0
+        newly_expired: list[dict[str, Any]] = []
+        for acc in due:
+            res = self.keepalive_account(int(acc["account_id"]), touch_sso=True)
+            results.append(res)
+            if res.get("ok"):
+                alive_cnt += 1
+            elif res.get("expired"):
+                expired_cnt += 1
+                if res.get("newly_expired"):
+                    newly_expired.append(res)
+        return {
+            "ok": True,
+            "checked_accounts": len(due),
+            "alive_count": alive_cnt,
+            "expired_count": expired_cnt,
+            "newly_expired": newly_expired,
             "results": results,
         }

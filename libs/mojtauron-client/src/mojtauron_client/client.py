@@ -607,6 +607,8 @@ class MojTauronClient:
         if form is None:
             raise MojTauronPortalError("Nie rozpoznano formularza logowania Keycloak Mój TAURON.")
         payload = {**form.hidden, "username": user, "password": password}
+        if "rememberme" in resp.text.lower() and 'name="rememberme"' in resp.text.lower():
+            payload["rememberMe"] = "on"
         post_resp = self._raw_request("POST", form.action, form_data=payload, referer=resp.url)
         return self._finish_login_response(post_resp, username=user)
 
@@ -683,6 +685,34 @@ class MojTauronClient:
             self._save_session()
             return
         raise MojTauronAuthError("Sesja Mój TAURON wygasła — zaloguj się ponownie w Połączonych kontach.")
+
+    def keepalive_session(self, *, touch_sso: bool = True) -> MojTauronSession:
+        """Lightweight keep-alive ping that refreshes both `moj.tauron.pl` (ASP.NET) and Keycloak SSO cookies.
+
+        Does NOT download invoices or PDFs and never uses passwords. If `moj.tauron.pl` is still active
+        while Keycloak SSO already hit its max age, non-destructively preserves the active portal cookies.
+        """
+        resp = self._raw_request("GET", self.portal_base_url)
+        portal_ok = self._is_authenticated_response(resp) and has_portal_session_marker(resp.text)
+        if not portal_ok:
+            sso_resp = self._raw_request("GET", f"{self.login_base_url}/login", params={"service": self.portal_base_url})
+            if self._is_authenticated_response(sso_resp) and has_portal_session_marker(sso_resp.text):
+                self._save_session()
+                return self.session
+            raise MojTauronAuthError("Sesja Mój TAURON wygasła — zaloguj się ponownie w Połączonych kontach.")
+
+        if touch_sso:
+            saved_cookies = self._dump_cookies()
+            try:
+                sso_resp = self._raw_request("GET", f"{self.login_base_url}/login", params={"service": self.portal_base_url})
+                if not (self._is_authenticated_response(sso_resp) and has_portal_session_marker(sso_resp.text)):
+                    # Keycloak SSO already expired — restore valid ASP.NET portal cookies
+                    self._load_cookies(saved_cookies)
+            except MojTauronError:
+                self._load_cookies(saved_cookies)
+
+        self._save_session()
+        return self.session
 
     def _get_portal(
         self,

@@ -6545,6 +6545,42 @@
         return;
       }
 
+      const erKeepalive = t.closest("[data-er-keepalive]");
+      if (erKeepalive) {
+        const aid = Number(erKeepalive.dataset.erKeepalive);
+        const box = $("#ereceipts-sync-banner");
+        erKeepalive.disabled = true;
+        if (box) box.innerHTML = `<div class="muted-note">💓 Wysyłam lekki ping podtrzymujący sesję konta #${aid}…</div>`;
+        try {
+          const r = await apiJson("/api/expenses/ereceipts/keepalive", {
+            method: "POST",
+            body: JSON.stringify({ account_id: aid }),
+          });
+          if (r.skipped) {
+            showToast(`⏳ ${r.error || "Operacja już trwa"}`, true);
+            if (box) box.innerHTML = `<div class="alert alert-warn">⏳ ${esc(r.error || "Operacja już trwa")}</div>`;
+          } else if (r.ok) {
+            const expBit = r.session_expires_hint ? ` • okno SSO/tokenu do ~${esc(fmtTime(r.session_expires_hint))}` : "";
+            const streakBit = r.keepalive_ok_streak ? ` • seria pingów: <strong>${r.keepalive_ok_streak}×</strong>` : "";
+            showToast(`💓 Sesja aktywna: ${r.label || `#${aid}`}`);
+            if (box) box.innerHTML = `<div class="alert alert-ok">💓 <strong>${esc(r.label || `#${aid}`)}</strong>: sesja podtrzymana i odświeżona${streakBit}${expBit}.</div>`;
+          } else if (r.expired) {
+            showToast(`🔐 Sesja ${r.label || `#${aid}`} wygasła — kliknij „Edytuj / Odnów”`, true);
+            if (box) box.innerHTML = `<div class="alert alert-warn">🔐 <strong>${esc(r.label || `#${aid}`)}</strong>: sesja wygasła (${esc(r.error || "wymagane ponowne logowanie")}). Kliknij <strong>✏️ Edytuj / Odnów</strong> i zaloguj się ponownie.</div>`;
+          } else {
+            showToast(`⚠️ Chwilowy błąd sieci (sesja nie została oznaczona jako wygasła): ${r.error || ""}`, true);
+            if (box) box.innerHTML = `<div class="alert alert-warn">⚠️ <strong>${esc(r.label || `#${aid}`)}</strong>: chwilowy błąd keep-alive (${esc(r.error || "brak odpowiedzi")}) — kolejna próba za chwilę.</div>`;
+          }
+          await loadEReceiptsPanel();
+        } catch (err) {
+          showToast(err.message, true);
+          if (box) box.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+        } finally {
+          erKeepalive.disabled = false;
+        }
+        return;
+      }
+
       const erEdit = t.closest("[data-er-edit]");
       if (erEdit) {
         populateEReceiptFormForEdit(Number(erEdit.dataset.erEdit));
@@ -6856,6 +6892,8 @@
         agreement_number: ($("#er-myorlen-agreement")?.value || "").trim(),
         include_forecasts: !!$("#er-myorlen-forecasts")?.checked,
         auto_book_prepaid_forecasts: $("#er-myorlen-auto-prepaid") ? !!$("#er-myorlen-auto-prepaid").checked : true,
+        session_keepalive_enabled: $("#er-myorlen-keepalive") ? !!$("#er-myorlen-keepalive").checked : true,
+        keepalive_interval_minutes: Math.max(5, Math.min(60, Number($("#er-myorlen-keepalive-min")?.value || 10))),
         api_base_url: ($("#er-myorlen-base")?.value || "").trim(),
         sync_now: true,
       };
@@ -6928,6 +6966,8 @@
         client_number: ($("#er-tauron-client")?.value || "").trim(),
         include_forecasts: !!$("#er-tauron-forecasts")?.checked,
         auto_book_prepaid_forecasts: $("#er-tauron-auto-prepaid") ? !!$("#er-tauron-auto-prepaid").checked : true,
+        session_keepalive_enabled: $("#er-tauron-keepalive") ? !!$("#er-tauron-keepalive").checked : true,
+        keepalive_interval_minutes: Math.max(5, Math.min(60, Number($("#er-tauron-keepalive-min")?.value || 10))),
         api_base_url: ($("#er-tauron-base")?.value || "").trim(),
         sync_now: true,
       };
@@ -7015,6 +7055,8 @@
         payload.login_mode = $("#er-myorlen-login-mode")?.value || "auto";
         payload.include_forecasts = !!$("#er-myorlen-forecasts")?.checked;
         payload.auto_book_prepaid_forecasts = $("#er-myorlen-auto-prepaid") ? !!$("#er-myorlen-auto-prepaid").checked : true;
+        payload.session_keepalive_enabled = $("#er-myorlen-keepalive") ? !!$("#er-myorlen-keepalive").checked : true;
+        payload.keepalive_interval_minutes = Math.max(5, Math.min(60, Number($("#er-myorlen-keepalive-min")?.value || 10)));
       } else if (mode === "credentials" && prov === "tauron") {
         const tu = ($("#er-tauron-user")?.value || "").trim();
         const tp = $("#er-tauron-pass")?.value || "";
@@ -7030,6 +7072,8 @@
         if (tcli) payload.client_number = tcli;
         payload.include_forecasts = !!$("#er-tauron-forecasts")?.checked;
         payload.auto_book_prepaid_forecasts = $("#er-tauron-auto-prepaid") ? !!$("#er-tauron-auto-prepaid").checked : true;
+        payload.session_keepalive_enabled = $("#er-tauron-keepalive") ? !!$("#er-tauron-keepalive").checked : true;
+        payload.keepalive_interval_minutes = Math.max(5, Math.min(60, Number($("#er-tauron-keepalive-min")?.value || 10)));
       } else if (mode === "credentials") {
         const ru = ($("#er-rossmann-user")?.value || "").trim();
         const rp = $("#er-rossmann-pass")?.value || "";
@@ -7217,6 +7261,38 @@
         const utilForecastPills = (a.provider === "myorlen" || a.provider === "tauron")
           ? `${cm.auto_book_prepaid_forecasts !== false ? '<span class="pill pill-ok" title="Opłacone do przodu prognozy są automatycznie księgowane w Zaksięgowanych opłatach">⚡ Auto-prognozy</span>' : ""}${cm.pending_forecasts_count > 0 ? `<span class="pill pill-warn" title="Nieopłacone prognozy w harmonogramie (zaksięgują się automatycznie po opłaceniu)">⏳ ${cm.pending_forecasts_count} do zapł. (${fmtPln(cm.pending_forecasts_total_pln || 0)})</span>` : ""}`
           : "";
+        const isKaUtil = (a.provider === "myorlen" || a.provider === "tauron") && a.auth_mode !== "imap_email";
+        let keepalivePill = "";
+        let keepaliveLine = "";
+        if (isKaUtil) {
+          const kaOn = cm.session_keepalive_enabled !== false;
+          const kaMin = Math.max(5, Math.min(60, Number(cm.keepalive_interval_minutes || 10)));
+          const kaStreak = Number(cm.keepalive_ok_streak || 0);
+          const kaSt = cm.last_keepalive_status || "";
+          const kaTipBits = [kaOn ? `Podtrzymywanie sesji w tle co ${kaMin} min (bez zapisywania hasła)` : "Podtrzymywanie sesji w tle wyłączone"];
+          if (cm.last_keepalive_at) kaTipBits.push(`ostatni ping: ${fmtTime(cm.last_keepalive_at)}`);
+          if (kaStreak > 0) kaTipBits.push(`seria OK: ${kaStreak}×`);
+          if (cm.session_expires_hint) kaTipBits.push(`okno SSO/tokenu do ~${fmtTime(cm.session_expires_hint)}`);
+          if (cm.last_keepalive_error) kaTipBits.push(`ostatni komunikat: ${cm.last_keepalive_error}`);
+          if (!kaOn) {
+            keepalivePill = `<span class="pill pill-muted" title="${esc(kaTipBits.join(" • "))}">💓 Keep-alive: WYŁ.</span>`;
+          } else {
+            const kaCls = (kaSt === "expired" || a.status === "needs_reauth" || kaSt === "error")
+              ? "pill-warn"
+              : (kaSt === "ok" && a.status === "connected" ? "pill-ok" : "pill-blue");
+            keepalivePill = `<span class="pill ${kaCls}" title="${esc(kaTipBits.join(" • "))}">💓 Keep-alive: co ${kaMin} min${kaStreak > 0 ? ` (${kaStreak}×)` : ""}</span>`;
+          }
+          const metaBits = [];
+          if (cm.last_keepalive_at) {
+            const stIco = kaSt === "ok" ? "✓" : (kaSt === "expired" ? "wygasła" : (kaSt === "error" ? "błąd sieci" : ""));
+            metaBits.push(`Keep-alive: ${fmtTime(cm.last_keepalive_at)}${stIco ? ` (${stIco})` : ""}`);
+          }
+          if (cm.session_expires_hint && a.status === "connected") {
+            metaBits.push(`okno SSO/tokenu ~${fmtTime(cm.session_expires_hint)}`);
+          }
+          if (metaBits.length) keepaliveLine = metaBits.join(" • ");
+        }
+        const timingLine = [a.last_sync_at ? `Ostatni sync: ${fmtTime(a.last_sync_at)}` : "", keepaliveLine].filter(Boolean).join(" • ");
         return `<div class="subcard er-acc-card uni-card-item" style="display:flex;flex-direction:column;gap:6px;${isChecked ? "border-color:rgba(56,189,248,0.65)" : ""}">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
             <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;flex:1;min-width:0">
@@ -7236,11 +7312,13 @@
             <span class="pill pill-muted">🧾 ${a.receipts_synced_count || 0} pobranych</span>
             ${linkedBillPill}
             ${utilForecastPills}
+            ${keepalivePill}
           </div>
-          ${a.last_sync_at ? `<div class="muted-note" style="font-size:11px">Ostatni sync: ${esc(fmtTime(a.last_sync_at))}</div>` : ""}
+          ${timingLine ? `<div class="muted-note" style="font-size:11px">${esc(timingLine)}</div>` : ""}
           ${a.last_error ? `<div class="alert alert-warn" style="padding:5px 8px;font-size:11.5px;margin:0">⚠️ ${esc(a.last_error)}</div>` : ""}
           <div class="btn-row mt-4">
             <button type="button" class="btn btn-primary btn-xs" data-er-sync="${aid}">🔄 Synchronizuj</button>
+            ${isKaUtil ? `<button type="button" class="btn btn-secondary btn-xs" data-er-keepalive="${aid}" title="Wyślij lekki ping podtrzymujący sesję w portalu i SSO (bez pobierania faktur)">💓 Odśwież sesję</button>` : ""}
             <button type="button" class="btn btn-secondary btn-xs" data-er-edit="${aid}">✏️ Edytuj / Odnów</button>
             <button type="button" class="btn btn-danger btn-xs" data-er-del="${aid}">🗑️ Usuń</button>
           </div>
@@ -7373,9 +7451,13 @@
     if ($("#er-myorlen-linked-rec")) $("#er-myorlen-linked-rec").value = "";
     if ($("#er-myorlen-forecasts")) $("#er-myorlen-forecasts").checked = true;
     if ($("#er-myorlen-auto-prepaid")) $("#er-myorlen-auto-prepaid").checked = true;
+    if ($("#er-myorlen-keepalive")) $("#er-myorlen-keepalive").checked = true;
+    if ($("#er-myorlen-keepalive-min")) $("#er-myorlen-keepalive-min").value = "10";
     if ($("#er-tauron-linked-rec")) $("#er-tauron-linked-rec").value = "";
     if ($("#er-tauron-forecasts")) $("#er-tauron-forecasts").checked = true;
     if ($("#er-tauron-auto-prepaid")) $("#er-tauron-auto-prepaid").checked = true;
+    if ($("#er-tauron-keepalive")) $("#er-tauron-keepalive").checked = true;
+    if ($("#er-tauron-keepalive-min")) $("#er-tauron-keepalive-min").value = "10";
     syncEReceiptModeVisibility();
     if (returnToList && typeof window.switchTab === "function") {
       window.switchTab("accounts", "list");
@@ -7410,6 +7492,8 @@
     if ($("#er-myorlen-linked-rec")) $("#er-myorlen-linked-rec").value = cm.linked_recurring_id ? String(cm.linked_recurring_id) : "";
     if ($("#er-myorlen-forecasts")) $("#er-myorlen-forecasts").checked = cm.include_forecasts !== false;
     if ($("#er-myorlen-auto-prepaid")) $("#er-myorlen-auto-prepaid").checked = cm.auto_book_prepaid_forecasts !== false;
+    if ($("#er-myorlen-keepalive")) $("#er-myorlen-keepalive").checked = cm.session_keepalive_enabled !== false;
+    if ($("#er-myorlen-keepalive-min")) $("#er-myorlen-keepalive-min").value = String(cm.keepalive_interval_minutes || 10);
     $("#er-myorlen-mfa-box")?.classList.add("hidden");
     if ($("#er-tauron-user")) $("#er-tauron-user").value = cm.username || "";
     if ($("#er-tauron-pass")) $("#er-tauron-pass").value = "";
@@ -7419,6 +7503,8 @@
     if ($("#er-tauron-linked-rec")) $("#er-tauron-linked-rec").value = cm.linked_recurring_id ? String(cm.linked_recurring_id) : "";
     if ($("#er-tauron-forecasts")) $("#er-tauron-forecasts").checked = cm.include_forecasts !== false;
     if ($("#er-tauron-auto-prepaid")) $("#er-tauron-auto-prepaid").checked = cm.auto_book_prepaid_forecasts !== false;
+    if ($("#er-tauron-keepalive")) $("#er-tauron-keepalive").checked = cm.session_keepalive_enabled !== false;
+    if ($("#er-tauron-keepalive-min")) $("#er-tauron-keepalive-min").value = String(cm.keepalive_interval_minutes || 10);
     $("#er-tauron-mfa-box")?.classList.add("hidden");
     if ($("#er-api-base")) $("#er-api-base").value = cm.api_base_url || "";
     if ($("#er-receipts-ep")) $("#er-receipts-ep").value = cm.receipts_endpoint || "";

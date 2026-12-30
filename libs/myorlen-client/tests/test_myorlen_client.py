@@ -307,6 +307,72 @@ class TestMyOrlenClient(unittest.TestCase):
         self.assertEqual(inv_nov.effective_date, dt.date(2026, 11, 30))
         self.assertEqual(inv_nov.issue_date, dt.date(2026, 12, 2))
 
+    def test_keepalive_session_slides_token_touches_sso_and_preserves_valid_session(self) -> None:
+        # 1. Portal token active + silent SSO touch succeeds -> updates token & fires callback
+        updates: list[dict] = []
+
+        def _fake_ok(self_cli, method, url, *, headers=None, json_body=None, form_data=None):
+            if "/crm/get-user-data" in url:
+                return 200, url, {}, json.dumps({"Code": 0, "Email": "u@example.com", "TokenExpireDateUtc": "2099-01-01T10:00:00Z"}).encode("utf-8")
+            if url == "https://ebok.myorlen.pl":
+                return 200, url, {}, b"<html>ebok</html>"
+            if "/auth/oid/init-login" in url:
+                return 200, url, {}, json.dumps({"RedirectUrl": "https://oid-ws.orlen.pl/auth"}).encode("utf-8")
+            if url == "https://oid-ws.orlen.pl/auth":
+                return 200, "https://ebok.myorlen.pl/home", {}, b"<html>ok</html>"
+            if "/auth/get-auth-token-v2" in url:
+                return 200, url, {}, json.dumps({"Code": 0, "Token": "tok_sso_fresh", "DateExpirationUtc": "2099-01-01T12:00:00Z"}).encode("utf-8")
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        cli = MyOrlenClient.from_session_dict(
+            {"access_token": "tok_1", "username": "u@example.com", "auth_method": "orlenid"},
+            on_session_update=lambda s: updates.append(s.to_dict()),
+        )
+        cli.request_delay_seconds = 0.0
+        with patch.object(MyOrlenClient, "_raw_request", _fake_ok):
+            sess = cli.keepalive_session(touch_sso=True)
+        self.assertEqual(sess.auth_token, "tok_sso_fresh")
+        self.assertGreaterEqual(len(updates), 1)
+
+        # 2. Portal token still active, but Keycloak SSO already asks for password -> MUST preserve valid portal token!
+        def _fake_sso_expired_portal_ok(self_cli, method, url, *, headers=None, json_body=None, form_data=None):
+            if "/crm/get-user-data" in url:
+                return 200, url, {}, json.dumps({"Code": 0, "Email": "u@example.com", "TokenExpireDateUtc": "2099-02-01T10:00:00Z"}).encode("utf-8")
+            if url == "https://ebok.myorlen.pl":
+                return 200, url, {}, b"<html>ebok</html>"
+            if "/auth/oid/init-login" in url:
+                return 200, url, {}, json.dumps({"RedirectUrl": "https://oid-ws.orlen.pl/auth"}).encode("utf-8")
+            if url == "https://oid-ws.orlen.pl/auth":
+                html = '<form action="/auth"><input name="username"/><input name="password" type="password"/></form>'
+                return 200, "https://oid-ws.orlen.pl/login", {}, html.encode("utf-8")
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        cli2 = MyOrlenClient.from_session_dict({"access_token": "tok_still_valid", "username": "u@example.com", "auth_method": "orlenid"})
+        cli2.request_delay_seconds = 0.0
+        with patch.object(MyOrlenClient, "_raw_request", _fake_sso_expired_portal_ok):
+            sess2 = cli2.keepalive_session(touch_sso=True)
+        self.assertEqual(sess2.auth_token, "tok_still_valid")
+        self.assertIsNotNone(sess2.expires_at)
+
+        # 3. Both portal token (401) and SSO fail -> raises MyOrlenAuthError
+        def _fake_both_dead(self_cli, method, url, *, headers=None, json_body=None, form_data=None):
+            if "/crm/get-user-data" in url or "/auth/get-auth-token-v2" in url:
+                return 401, url, {}, b'{"Code":401}'
+            if url == "https://ebok.myorlen.pl":
+                return 200, url, {}, b"<html>ebok</html>"
+            if "/auth/oid/init-login" in url:
+                return 200, url, {}, json.dumps({"RedirectUrl": "https://oid-ws.orlen.pl/auth"}).encode("utf-8")
+            if url == "https://oid-ws.orlen.pl/auth":
+                html = '<form action="/auth"><input name="username"/><input name="password" type="password"/></form>'
+                return 200, "https://oid-ws.orlen.pl/login", {}, html.encode("utf-8")
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        cli3 = MyOrlenClient.from_session_dict({"access_token": "tok_dead", "username": "u@example.com", "auth_method": "orlenid"})
+        cli3.request_delay_seconds = 0.0
+        with patch.object(MyOrlenClient, "_raw_request", _fake_both_dead):
+            with self.assertRaises(MyOrlenAuthError):
+                cli3.keepalive_session(touch_sso=True)
+
 
 if __name__ == "__main__":
     unittest.main()

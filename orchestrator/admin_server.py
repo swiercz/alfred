@@ -13426,6 +13426,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.delete_ereceipt_account(int(body.get("account_id") or 0)))
                 elif path == "/api/expenses/ereceipts/accounts/bulk":
                     self._send_json(ctx.ext.bulk_ereceipt_accounts_action(body))
+                elif path == "/api/expenses/ereceipts/keepalive":
+                    self._send_json(ctx.ext.keepalive_ereceipt_account(body))
                 elif path == "/api/expenses/ereceipts/sync":
                     aid_raw = body.get("account_id")
                     aids_raw = body.get("account_ids")

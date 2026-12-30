@@ -452,9 +452,11 @@ class _FakePg:
                 continue
             row = dict(acc)
             if not include_secrets:
-                row["credentials"] = PostgresStore._redact_receipt_credentials(
+                redacted = PostgresStore._redact_receipt_credentials(
                     json.dumps(row.get("credentials") or {}), str(row.get("auth_mode") or "oauth_token")
                 )
+                row["credentials"] = redacted
+                row["credentials_meta"] = redacted
             out.append(row)
         return out
 
@@ -464,9 +466,11 @@ class _FakePg:
             return None
         row = dict(acc)
         if not include_secrets:
-            row["credentials"] = PostgresStore._redact_receipt_credentials(
+            redacted = PostgresStore._redact_receipt_credentials(
                 json.dumps(row.get("credentials") or {}), str(row.get("auth_mode") or "oauth_token")
             )
+            row["credentials"] = redacted
+            row["credentials_meta"] = redacted
         return row
 
     def upsert_receipt_provider_account(self, **kwargs) -> dict:
@@ -515,12 +519,14 @@ class _FakePg:
         status: str,
         last_error: str = "",
         added_count: int = 0,
+        touch_last_sync: bool = True,
     ) -> None:
         if int(account_id) in self.accounts:
             acc = self.accounts[int(account_id)]
             acc["status"] = status
             acc["last_error"] = last_error
-            acc["last_sync_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+            if touch_last_sync:
+                acc["last_sync_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
             acc["receipts_imported_total"] = int(acc.get("receipts_imported_total") or 0) + int(added_count or 0)
 
     def delete_receipt_provider_account(self, account_id: int) -> dict:
@@ -2382,6 +2388,186 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         )
         self.assertTrue(next_prepaid)
         self.assertEqual(det_iso, "2026-12-29")
+
+    def test_utility_session_keepalive_transient_vs_expiry_and_admin_endpoint(self) -> None:
+        """Option 1 keep-alive slides sessions without touching last_sync_at, ignores transient errors, and flags newly_expired once."""
+        from orchestrator.ereceipts import _import_mojtauron_client, _import_myorlen_client
+
+        mc = _import_myorlen_client()
+        tc = _import_mojtauron_client()
+
+        pg = _FakePg()
+        old_ka = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=20)).isoformat()
+        orig_sync = "2026-12-28T09:00:00+00:00"
+        kc_exp_ts = int((dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=2)).timestamp())
+
+        acc_orlen = pg.upsert_receipt_provider_account(
+            provider="myorlen",
+            label="eBOK myORLEN",
+            owner_id="przemek",
+            default_scope="HOUSEHOLD",
+            default_beneficiary="dom",
+            auth_mode="credentials",
+            credentials={
+                "access_token": "tok_old",
+                "username": "p@example.com",
+                "auth_method": "orlenid",
+                "session_keepalive_enabled": True,
+                "keepalive_interval_minutes": 10,
+                "last_keepalive_at": old_ka,
+            },
+            status="connected",
+        )
+        acc_tauron = pg.upsert_receipt_provider_account(
+            provider="tauron",
+            label="Mój TAURON",
+            owner_id="przemek",
+            default_scope="HOUSEHOLD",
+            default_beneficiary="dom",
+            auth_mode="credentials",
+            credentials={
+                "username": "p@example.com",
+                "cookies": [{"name": "ASP.NET_SessionId", "value": "sid1", "domain": "moj.tauron.pl", "path": "/"}],
+                "session_keepalive_enabled": True,
+                "keepalive_interval_minutes": 10,
+                "last_keepalive_at": old_ka,
+            },
+            status="connected",
+        )
+        oid = int(acc_orlen["account_id"])
+        tid = int(acc_tauron["account_id"])
+        pg.accounts[oid]["last_sync_at"] = orig_sync
+        pg.accounts[tid]["last_sync_at"] = orig_sync
+
+        class _FakeOrlenKa:
+            def __init__(self, on_session_update=None):
+                self._upd = on_session_update
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+            def keepalive_session(self, *, touch_sso=True):
+                s = mc.MyOrlenSession(
+                    auth_token="tok_slid",
+                    expires_at=dt.datetime(2099, 1, 1, 12, 0, tzinfo=dt.timezone.utc),
+                    username="p@example.com",
+                    auth_method="orlenid",
+                )
+                if self._upd:
+                    self._upd(s)
+                return s
+
+        class _FakeTauronKa:
+            def __init__(self, on_session_update=None):
+                self._upd = on_session_update
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+            def keepalive_session(self, *, touch_sso=True):
+                s = tc.MojTauronSession(
+                    username="p@example.com",
+                    cookies=[
+                        {"name": "ASP.NET_SessionId", "value": "sid2", "domain": "moj.tauron.pl", "path": "/"},
+                        {"name": "KEYCLOAK_SESSION", "value": "kc2", "domain": "logowanie.tauron.pl", "path": "/", "expires": kc_exp_ts},
+                    ],
+                )
+                if self._upd:
+                    self._upd(s)
+                return s
+
+        svc = EReceiptSyncService(pg=pg)
+        with (
+            patch.object(mc.MyOrlenClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeOrlenKa(on_session_update=kw.get("on_session_update"))),
+            patch.object(tc.MojTauronClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeTauronKa(on_session_update=kw.get("on_session_update"))),
+        ):
+            r_all = svc.keepalive_all_due(force=False)
+            self.assertTrue(r_all["ok"])
+            self.assertEqual(r_all["checked_accounts"], 2)
+            self.assertEqual(r_all["alive_count"], 2)
+            self.assertEqual(r_all["expired_count"], 0)
+            self.assertEqual(r_all["newly_expired"], [])
+
+            # Immediately calling keepalive_all_due again skips both because < 10 min elapsed
+            r_skip = svc.keepalive_all_due(force=False)
+            self.assertEqual(r_skip["checked_accounts"], 0)
+
+        # Verify persisted tokens, streak=1, expires hint, and untouched last_sync_at
+        self.assertEqual(pg.accounts[oid]["last_sync_at"], orig_sync)
+        self.assertEqual(pg.accounts[tid]["last_sync_at"], orig_sync)
+        self.assertEqual(pg.accounts[oid]["credentials"]["access_token"], "tok_slid")
+        self.assertEqual(pg.accounts[oid]["credentials"]["keepalive_ok_streak"], 1)
+        red_t = pg.get_receipt_provider_account(tid, include_secrets=False)
+        assert red_t is not None
+        self.assertTrue(red_t["credentials_meta"]["session_keepalive_enabled"])
+        self.assertEqual(red_t["credentials_meta"]["keepalive_ok_streak"], 1)
+        self.assertIsNotNone(red_t["credentials_meta"]["session_expires_hint"])
+
+        # Transient network error MUST NOT downgrade status to needs_reauth
+        class _FakeTauronNetErr:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+            def keepalive_session(self, *, touch_sso=True):
+                raise RuntimeError("temporary DNS timeout")
+
+        with patch.object(tc.MojTauronClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeTauronNetErr()):
+            r_net = svc.keepalive_account(tid)
+        self.assertFalse(r_net["ok"])
+        self.assertTrue(r_net["transient"])
+        self.assertFalse(r_net["expired"])
+        self.assertFalse(r_net["newly_expired"])
+        self.assertEqual(pg.accounts[tid]["status"], "connected")
+
+        # Real auth expiry transitions connected -> needs_reauth with newly_expired=True ONCE
+        class _FakeTauronAuthErr:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+            def keepalive_session(self, *, touch_sso=True):
+                raise tc.MojTauronAuthError("Sesja Mój TAURON wygasła")
+
+        with patch.object(tc.MojTauronClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeTauronAuthErr()):
+            r_exp1 = svc.keepalive_account(tid)
+            r_exp2 = svc.keepalive_account(tid)
+        self.assertFalse(r_exp1["ok"])
+        self.assertTrue(r_exp1["expired"])
+        self.assertTrue(r_exp1["newly_expired"])
+        self.assertEqual(pg.accounts[tid]["status"], "needs_reauth")
+        self.assertEqual(pg.accounts[tid]["last_sync_at"], orig_sync)
+        self.assertEqual(pg.accounts[tid]["credentials"]["keepalive_ok_streak"], 0)
+        # Second check on already-expired account must NOT re-trigger Signal alert!
+        self.assertTrue(r_exp2["expired"])
+        self.assertFalse(r_exp2["newly_expired"])
+
+        # AdminExtensions manual keepalive endpoint works cleanly
+        ctx = types.SimpleNamespace(
+            pg=pg,
+            debug_mode=True,
+            asset_store=_FakeAssetStore(),
+            privacy_store=types.SimpleNamespace(_r=_FakeRedis()),
+            hot_cache=None,
+            _job_tracker=None,
+            signal_connector=None,
+        )
+        ext = AdminExtensions(ctx)  # type: ignore[arg-type]
+        with patch.object(mc.MyOrlenClient, "from_session_dict", side_effect=lambda *a, **kw: _FakeOrlenKa(on_session_update=kw.get("on_session_update"))):
+            r_api = ext.keepalive_ereceipt_account({"account_id": oid})
+        self.assertTrue(r_api["ok"])
+        self.assertEqual(r_api["keepalive_ok_streak"], 2)
+        self.assertIsNotNone(r_api["account"])
 
 
 if __name__ == "__main__":

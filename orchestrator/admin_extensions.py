@@ -7379,6 +7379,13 @@ class AdminExtensions:
             extra_meta["include_forecasts"] = bool(body.get("include_forecasts", True))
         if "auto_book_prepaid_forecasts" in body:
             extra_meta["auto_book_prepaid_forecasts"] = bool(body.get("auto_book_prepaid_forecasts", True))
+        if "session_keepalive_enabled" in body:
+            extra_meta["session_keepalive_enabled"] = bool(body.get("session_keepalive_enabled", True))
+        if body.get("keepalive_interval_minutes") not in (None, ""):
+            try:
+                extra_meta["keepalive_interval_minutes"] = max(5, min(60, int(body["keepalive_interval_minutes"])))
+            except (TypeError, ValueError):
+                pass
 
         if mfa_state_id:
             st_rec = self._myorlen_mfa_states.get(mfa_state_id)
@@ -7423,6 +7430,14 @@ class AdminExtensions:
             creds = {**dict(res["credentials"]), **extra_meta}
             aid_raw = body.get("account_id")
             form_ctx = body
+
+        now_ka_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        creds.setdefault("session_keepalive_enabled", True)
+        creds.setdefault("keepalive_interval_minutes", 10)
+        creds["last_keepalive_at"] = now_ka_iso
+        creds["last_keepalive_status"] = "ok"
+        creds["last_keepalive_error"] = ""
+        creds["keepalive_ok_streak"] = 0
 
         aid = int(aid_raw) if aid_raw not in (None, "", 0, "0") else None
         acc = self.ctx.pg.upsert_receipt_provider_account(
@@ -7479,6 +7494,13 @@ class AdminExtensions:
             extra_meta["include_forecasts"] = bool(body.get("include_forecasts", True))
         if "auto_book_prepaid_forecasts" in body:
             extra_meta["auto_book_prepaid_forecasts"] = bool(body.get("auto_book_prepaid_forecasts", True))
+        if "session_keepalive_enabled" in body:
+            extra_meta["session_keepalive_enabled"] = bool(body.get("session_keepalive_enabled", True))
+        if body.get("keepalive_interval_minutes") not in (None, ""):
+            try:
+                extra_meta["keepalive_interval_minutes"] = max(5, min(60, int(body["keepalive_interval_minutes"])))
+            except (TypeError, ValueError):
+                pass
 
         if mfa_state_id:
             st_rec = self._tauron_mfa_states.get(mfa_state_id)
@@ -7522,6 +7544,14 @@ class AdminExtensions:
             creds = {**dict(res["credentials"]), **extra_meta}
             aid_raw = body.get("account_id")
             form_ctx = body
+
+        now_ka_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        creds.setdefault("session_keepalive_enabled", True)
+        creds.setdefault("keepalive_interval_minutes", 10)
+        creds["last_keepalive_at"] = now_ka_iso
+        creds["last_keepalive_status"] = "ok"
+        creds["last_keepalive_error"] = ""
+        creds["keepalive_ok_streak"] = 0
 
         aid = int(aid_raw) if aid_raw not in (None, "", 0, "0") else None
         acc = self.ctx.pg.upsert_receipt_provider_account(
@@ -7587,6 +7617,13 @@ class AdminExtensions:
             creds["include_forecasts"] = bool(body.get("include_forecasts", True))
         if "auto_book_prepaid_forecasts" in body:
             creds["auto_book_prepaid_forecasts"] = bool(body.get("auto_book_prepaid_forecasts", True))
+        if "session_keepalive_enabled" in body:
+            creds["session_keepalive_enabled"] = bool(body.get("session_keepalive_enabled", True))
+        if body.get("keepalive_interval_minutes") not in (None, ""):
+            try:
+                creds["keepalive_interval_minutes"] = max(5, min(60, int(body["keepalive_interval_minutes"])))
+            except (TypeError, ValueError):
+                pass
         acc = self.ctx.pg.upsert_receipt_provider_account(
             account_id=aid,
             provider=prov,
@@ -7780,6 +7817,32 @@ class AdminExtensions:
                 except Exception:
                     pass
             return res
+        finally:
+            release_ereceipts_lock(r_cli, owner)
+
+    def keepalive_ereceipt_account(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Trigger a lightweight session keep-alive ping for one utility account or all due accounts."""
+        from orchestrator.ereceipts import release_ereceipts_lock, try_acquire_ereceipts_lock  # noqa: PLC0415
+
+        r_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+        aid_raw = body.get("account_id")
+        touch_sso = bool(body.get("touch_sso", True))
+        owner = f"admin-ui:ereceipts-ka:{aid_raw or 'all'}:{time.time_ns()}"
+        if not try_acquire_ereceipts_lock(r_cli, owner, ttl_s=120):
+            return {
+                "ok": False,
+                "skipped": True,
+                "reason": "already_running",
+                "error": "Synchronizacja lub odświeżanie sesji już trwa — spróbuj za chwilę.",
+            }
+        svc = self._ereceipt_sync_service()
+        try:
+            if aid_raw not in (None, "", 0, "0"):
+                aid = int(aid_raw)
+                res = svc.keepalive_account(aid, touch_sso=touch_sso)
+                acc = self.ctx.pg.get_receipt_provider_account(aid, include_secrets=False)
+                return {**res, "account": acc}
+            return svc.keepalive_all_due(force=bool(body.get("force", True)))
         finally:
             release_ereceipts_lock(r_cli, owner)
 

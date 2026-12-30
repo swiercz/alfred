@@ -14710,6 +14710,28 @@ class PostgresStore:
             for p in raw_pending
             if isinstance(p, Mapping) and (p.get("external_key") or p.get("document_number"))
         ]
+        ka_iv_raw = data.get("keepalive_interval_minutes")
+        try:
+            ka_iv = max(5, min(60, int(ka_iv_raw))) if ka_iv_raw not in (None, "") else 10
+        except (TypeError, ValueError):
+            ka_iv = 10
+        sess_exp_ts = int(data.get("expires_at") or 0) or None
+        if not sess_exp_ts and isinstance(data.get("cookies"), list):
+            for ck in data["cookies"]:
+                if isinstance(ck, Mapping) and str(ck.get("name") or "").upper() in ("KEYCLOAK_SESSION", "KEYCLOAK_IDENTITY") and ck.get("expires"):
+                    try:
+                        cand_ts = int(ck["expires"])
+                        if cand_ts > 0:
+                            sess_exp_ts = cand_ts
+                            break
+                    except (TypeError, ValueError):
+                        pass
+        sess_exp_iso: str | None = None
+        if sess_exp_ts:
+            try:
+                sess_exp_iso = dt.datetime.fromtimestamp(sess_exp_ts, tz=dt.timezone.utc).isoformat()
+            except (OverflowError, OSError, ValueError):
+                sess_exp_iso = None
         return {
             "auth_mode": auth_mode,
             "has_refresh_token": bool(str(data.get("refresh_token") or "").strip()),
@@ -14726,6 +14748,13 @@ class PostgresStore:
             "ppe_numbers": [str(x) for x in (data.get("ppe_numbers") or []) if str(x).strip()] if isinstance(data.get("ppe_numbers"), list) else [],
             "include_forecasts": bool(data.get("include_forecasts", True)),
             "auto_book_prepaid_forecasts": bool(data.get("auto_book_prepaid_forecasts", True)),
+            "session_keepalive_enabled": bool(data.get("session_keepalive_enabled", True)),
+            "keepalive_interval_minutes": ka_iv,
+            "last_keepalive_at": str(data.get("last_keepalive_at") or "").strip() or None,
+            "last_keepalive_status": str(data.get("last_keepalive_status") or "").strip(),
+            "last_keepalive_error": str(data.get("last_keepalive_error") or "").strip()[:220],
+            "keepalive_ok_streak": int(data.get("keepalive_ok_streak") or 0),
+            "session_expires_hint": sess_exp_iso,
             "pending_forecasts": pending_clean,
             "pending_forecasts_count": len(pending_clean),
             "pending_forecasts_total_pln": round(sum(float(p["amount"]) for p in pending_clean), 2),
@@ -14953,21 +14982,34 @@ class PostgresStore:
         status: str = "connected",
         last_error: str = "",
         added_count: int = 0,
+        touch_last_sync: bool = True,
     ) -> None:
         eff_st = status if status in ("pending", "connected", "needs_reauth", "error") else "connected"
         with self._tx() as cur:
-            cur.execute(
-                """
-                UPDATE receipt_provider_accounts
-                SET status = %s,
-                    last_error = %s,
-                    last_sync_at = NOW(),
-                    receipts_synced_count = receipts_synced_count + %s,
-                    updated_at = NOW()
-                WHERE account_id = %s
-                """,
-                (eff_st, (last_error or "")[:400], max(0, int(added_count or 0)), int(account_id)),
-            )
+            if touch_last_sync:
+                cur.execute(
+                    """
+                    UPDATE receipt_provider_accounts
+                    SET status = %s,
+                        last_error = %s,
+                        last_sync_at = NOW(),
+                        receipts_synced_count = receipts_synced_count + %s,
+                        updated_at = NOW()
+                    WHERE account_id = %s
+                    """,
+                    (eff_st, (last_error or "")[:400], max(0, int(added_count or 0)), int(account_id)),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE receipt_provider_accounts
+                    SET status = %s,
+                        last_error = %s,
+                        updated_at = NOW()
+                    WHERE account_id = %s
+                    """,
+                    (eff_st, (last_error or "")[:400], int(account_id)),
+                )
 
     def delete_receipt_provider_account(self, account_id: int) -> dict[str, Any]:
         with self._tx() as cur:

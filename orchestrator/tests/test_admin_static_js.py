@@ -780,6 +780,33 @@ class TestAdminStaticJs(unittest.TestCase):
         ):
             self.assertIn(sym, led_src, f"Missing utilities/overview symbol {sym!r} in ledger.js")
 
+    def test_utility_session_keepalive_ui_and_endpoint_contracts(self) -> None:
+        html_src = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        led_src = (STATIC_DIR / "ledger.js").read_text(encoding="utf-8")
+        srv_src = (STATIC_DIR.parent / "admin_server.py").read_text(encoding="utf-8")
+
+        for dom_id in (
+            "er-myorlen-keepalive",
+            "er-myorlen-keepalive-min",
+            "er-tauron-keepalive",
+            "er-tauron-keepalive-min",
+        ):
+            self.assertIn(f'id="{dom_id}"', html_src, f"Missing keep-alive control #{dom_id}")
+
+        for sym in (
+            "data-er-keepalive",
+            "/api/expenses/ereceipts/keepalive",
+            "session_keepalive_enabled",
+            "keepalive_interval_minutes",
+            "last_keepalive_at",
+            "keepalive_ok_streak",
+            "session_expires_hint",
+        ):
+            self.assertIn(sym, led_src, f"Missing keep-alive symbol {sym!r} in ledger.js")
+
+        self.assertIn('elif path == "/api/expenses/ereceipts/keepalive":', srv_src)
+        self.assertIn("keepalive_ereceipt_account", srv_src)
+
 
 if __name__ == "__main__":
     unittest.main()

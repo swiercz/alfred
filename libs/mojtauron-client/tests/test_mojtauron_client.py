@@ -424,6 +424,64 @@ class TestMojTauronClient(unittest.TestCase):
         self.assertTrue(by_num["NB/2026/04/1"].is_zero_net_adjustment)
         self.assertTrue(by_num["FK/2026/04/1"].is_zero_net_adjustment)
 
+    def test_keepalive_session_slides_portal_and_sso_without_clobbering_valid_session(self) -> None:
+        # 1. Portal active + silent CAS SSO touch succeeds -> refreshes session & invokes callback
+        updates: list[dict] = []
+
+        def _fake_ok(self_cli, method, url, *, params=None, form_data=None, accept="", referer=""):
+            if url.startswith("https://logowanie.tauron.pl"):
+                return _HttpResponse(200, "https://moj.tauron.pl/", HOME_HTML.encode("utf-8"))
+            if url.startswith("https://moj.tauron.pl"):
+                return _HttpResponse(200, "https://moj.tauron.pl/", HOME_HTML.encode("utf-8"))
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        cli = MojTauronClient.from_session_dict(
+            {
+                "username": "u@example.com",
+                "cookies": [{"name": "ASP.NET_SessionId", "value": "sid1", "domain": "moj.tauron.pl", "path": "/"}],
+            },
+            on_session_update=lambda s: updates.append(s.to_dict()),
+        )
+        cli.request_delay_seconds = 0.0
+        with patch.object(MojTauronClient, "_raw_request", _fake_ok):
+            sess = cli.keepalive_session(touch_sso=True)
+        self.assertEqual(sess.username, "u@example.com")
+        self.assertGreaterEqual(len(updates), 1)
+
+        # 2. Portal active, but Keycloak CAS SSO returns LOGIN_HTML -> preserves active portal cookies!
+        def _fake_portal_ok_sso_expired(self_cli, method, url, *, params=None, form_data=None, accept="", referer=""):
+            if url.startswith("https://logowanie.tauron.pl"):
+                return _HttpResponse(200, "https://logowanie.tauron.pl/login", LOGIN_HTML.encode("utf-8"))
+            if url.startswith("https://moj.tauron.pl"):
+                return _HttpResponse(200, "https://moj.tauron.pl/", HOME_HTML.encode("utf-8"))
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        cli2 = MojTauronClient.from_session_dict(
+            {
+                "username": "u@example.com",
+                "cookies": [{"name": "ASP.NET_SessionId", "value": "sid_good", "domain": "moj.tauron.pl", "path": "/"}],
+            }
+        )
+        cli2.request_delay_seconds = 0.0
+        with patch.object(MojTauronClient, "_raw_request", _fake_portal_ok_sso_expired):
+            sess2 = cli2.keepalive_session(touch_sso=True)
+        self.assertTrue(any(c.get("name") == "ASP.NET_SessionId" and c.get("value") == "sid_good" for c in sess2.cookies))
+
+        # 3. Both portal and CAS SSO redirect to login -> raises MojTauronAuthError
+        def _fake_both_expired(self_cli, method, url, *, params=None, form_data=None, accept="", referer=""):
+            return _HttpResponse(200, "https://logowanie.tauron.pl/login", LOGIN_HTML.encode("utf-8"))
+
+        cli3 = MojTauronClient.from_session_dict(
+            {
+                "username": "u@example.com",
+                "cookies": [{"name": "ASP.NET_SessionId", "value": "sid_dead", "domain": "moj.tauron.pl", "path": "/"}],
+            }
+        )
+        cli3.request_delay_seconds = 0.0
+        with patch.object(MojTauronClient, "_raw_request", _fake_both_expired):
+            with self.assertRaises(MojTauronAuthError):
+                cli3.keepalive_session(touch_sso=True)
+
 
 if __name__ == "__main__":
     unittest.main()
